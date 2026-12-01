@@ -12,14 +12,15 @@ rebuild is the only update, and a generation artifact comes later.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import threading
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,8 @@ from cfr_v2.llm.embeddings import EmbeddingSettings, embed_allowing_blocks
 from cfr_v2.telemetry import get_logger, record_passages, record_stage, set_attributes, span
 
 from .search import Passage
-from .stores import STORE_MARKER
+from .stores import APPENDING, COMPLETE, STORE_MARKER, read_marker, write_marker
+from .stores import state as store_state
 
 logger = get_logger(__name__)
 
@@ -81,35 +83,60 @@ class StoreMismatchError(RuntimeError):
 
 
 def read_store_marker(workdir: Path) -> dict[str, Any] | None:
-    path = workdir / STORE_MARKER
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    return read_marker(workdir)
 
 
 def check_store(workdir: Path, procedures_ref: str) -> dict[str, Any]:
-    """The store's marker, if it was built from ``procedures_ref``; otherwise ``StoreMismatchError``.
+    """The store's marker, if it holds ``procedures_ref`` whole; otherwise ``StoreMismatchError``.
     A store without a marker predates it: rebuild it from the snapshot (passages already in the
-    graph are skipped), which writes one."""
+    graph are skipped), which writes one. A store part-way through an append (LDR-0043) holds
+    neither snapshot whole, so nothing searches it until the append finishes."""
     if not workdir.is_dir():
         raise StoreMismatchError(f"no LightRAG store at {workdir}: run lightrag-build {procedures_ref} to build it")
-    marker = read_store_marker(workdir)
+    marker = read_marker(workdir)
     if marker is None:
         raise StoreMismatchError(
             f"{workdir} has no {STORE_MARKER}: run lightrag-build {procedures_ref} on it to record its snapshot"
+        )
+    if store_state(marker) == APPENDING:
+        raise StoreMismatchError(
+            f"{workdir} is part-way through an append from {marker.get('procedures_ref')} to "
+            f"{marker.get('appending_to')}: run lightrag-append again to finish it"
         )
     if marker.get("procedures_ref") != procedures_ref:
         raise StoreMismatchError(f"{workdir} was built from {marker.get('procedures_ref')}, not {procedures_ref}")
     return marker
 
 
-def _write_store_marker(workdir: Path, procedures_ref: str, build: LightRagBuild) -> None:
-    marker = {
-        "procedures_ref": procedures_ref,
-        "program_version": PROGRAM_VERSION,
-        "passages": build.passages,
-        "processed": build.processed,
-        "failed": build.failed,
-    }
-    (workdir / STORE_MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
+def embedding_of(embedder: EmbeddingClient) -> dict[str, Any]:
+    return {"model": getattr(embedder, "model_id", None), "dimensions": embedder.dimensions}
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _write_store_marker(workdir: Path, procedures_ref: str, build: LightRagBuild, embedder: EmbeddingClient) -> None:
+    """After a build: the snapshot, the counts, the embedding model, and a lineage entry (one per
+    snapshot built: a build resumed again only updates its own)."""
+    previous = read_marker(workdir) or {}
+    lineage = [dict(step) for step in previous.get("lineage") or ()]
+    if not (lineage and lineage[-1].get("made") == "build" and lineage[-1].get("procedures_ref") == procedures_ref):
+        lineage.append({"made": "build", "procedures_ref": procedures_ref, "at": _now()})
+    lineage[-1].update(passages=build.passages, processed=build.processed, failed=build.failed)
+    write_marker(
+        workdir,
+        {
+            "procedures_ref": procedures_ref,
+            "program_version": PROGRAM_VERSION,
+            "state": COMPLETE,
+            "embedding": embedding_of(embedder),
+            "passages": build.passages,
+            "processed": build.processed,
+            "failed": build.failed,
+            "lineage": lineage,
+        },
+    )
 
 
 class NoTextInLightRagLogs(logging.Filter):
@@ -133,6 +160,22 @@ def passage_id(passage: Passage) -> str:
     return f"p-{passage.document.source_sha256[:16]}-{passage.section.index:04d}"
 
 
+# One search's own count of gateway blocks (a one-item list, so the calls LightRAG runs in copies of
+# the search's context add to it). The counters on ``GatewayLlm`` are the whole process's: searches
+# run at once, so a change in them can't say whose call was blocked.
+_SEARCH_BLOCKS: ContextVar[list[int] | None] = ContextVar("lightrag_search_blocks", default=None)
+
+
+def _count_search_block() -> None:
+    if (blocks := _SEARCH_BLOCKS.get()) is not None:
+        blocks[0] += 1
+
+
+# A case's query vectors, embedded together before its searches (``search_many``, LDR-0044): the
+# query embedding function looks each text up here first. Per call, so cases never share vectors.
+_QUERY_VECTORS: ContextVar[dict[str, np.ndarray] | None] = ContextVar("lightrag_query_vectors", default=None)
+
+
 class GatewayLlm:
     """LightRAG's model function over our client. A blocked call gives an empty answer, so one
     firewall block costs that chunk's graph entries, not the build."""
@@ -142,6 +185,8 @@ class GatewayLlm:
         self.calls = 0
         self.blocked = 0
         self.blocked_embeddings = 0
+        self.query_embedding_calls = 0  # gateway calls for query vectors
+        self.query_vector_misses = 0  # query texts a case's lookup didn't hold: should stay 0
         self.reset_timings()
 
     def reset_timings(self) -> None:
@@ -174,6 +219,7 @@ class GatewayLlm:
         except ModelBlockedError:
             outcome = "blocked"
             self.blocked += 1
+            _count_search_block()
             logger.warning(
                 "lightrag: the gateway blocked a model call (%d so far); it gives an empty answer", self.blocked
             )
@@ -197,7 +243,17 @@ def _embedding_func(embedder: EmbeddingClient, llm: GatewayLlm):
 
     async def embed(texts: list[str], context: str | None = None, **_: Any) -> np.ndarray:
         if context == "query":
-            return np.asarray(await embedder.embed(texts, purpose=QUERY_PURPOSE, redacted=True), dtype=np.float32)
+            known = _QUERY_VECTORS.get()
+            if known is None:
+                llm.query_embedding_calls += 1
+                return np.asarray(await embedder.embed(texts, purpose=QUERY_PURPOSE, redacted=True), dtype=np.float32)
+            missing = list(dict.fromkeys(t for t in texts if t not in known))
+            if missing:  # costs a call, never a wrong vector
+                llm.query_vector_misses += len(missing)
+                llm.query_embedding_calls += 1
+                fresh = await embedder.embed(missing, purpose=QUERY_PURPOSE, redacted=True)
+                known = {**known, **{t: np.asarray(v, dtype=np.float32) for t, v in zip(missing, fresh, strict=True)}}
+            return np.stack([known[t] for t in texts])
         started = time.monotonic()
         found = await embed_allowing_blocks(embedder, texts, purpose=BUILD_PURPOSE, redacted=True)
         took = time.monotonic() - started
@@ -404,8 +460,12 @@ def _import_lightrag() -> Any:
 
 @asynccontextmanager
 async def open_rag(
-    workdir: Path, embedder: EmbeddingClient, llm: GatewayLlm, *, concurrency: int = 16
+    workdir: Path, embedder: EmbeddingClient, llm: GatewayLlm, *, concurrency: int = 16, query_only: bool = False
 ) -> AsyncIterator[Any]:
+    """``query_only``: for searching. LightRAG's query cache is then off: it would cache each query's
+    keywords and, after every query, save the whole LLM cache file, which holds every extraction
+    answer of the build, for queries that almost never repeat. The extraction cache, which builds,
+    appends and deletes use, has its own switch and stays on."""
     LightRAG = _import_lightrag()
 
     # A plain function on purpose: LightRAG deep-copies its configuration on every extraction, which
@@ -425,6 +485,7 @@ async def open_rag(
         max_parallel_insert=concurrency,  # a passage is one chunk, so this is what limits extraction
         default_llm_timeout=LLM_TIMEOUT_SEC,
         default_embedding_timeout=EMBEDDING_TIMEOUT_SEC,
+        enable_llm_cache=not query_only,
     )
     for name in ("lightrag", "nano-vectordb"):  # at INFO they print entity names and queries
         logging.getLogger(name).setLevel(logging.ERROR)
@@ -683,11 +744,16 @@ async def build_lightrag(
     """
     if procedures_ref is not None:
         marker = read_store_marker(workdir)
+        if marker is not None and store_state(marker) == APPENDING:
+            raise StoreMismatchError(
+                f"{workdir} is part-way through an append to {marker.get('appending_to')}: "
+                "run lightrag-append again to finish it"
+            )
         if marker is not None and marker.get("procedures_ref") != procedures_ref:
             raise StoreMismatchError(
                 f"{workdir} was built from {marker.get('procedures_ref')}: build {procedures_ref} in a new directory"
             )
-    distinct = list({p.text: p for p in reversed(passages)}.values())[::-1]
+    distinct = distinct_passages(passages)
     ids = {passage_id(p) for p in distinct}
     skipped = {passage_id(p) for p in passages} - ids
     if skipped:
@@ -702,17 +768,40 @@ async def build_lightrag(
     )
     started = time.monotonic()
     llm = GatewayLlm(client)
-    ended: str | None = None
     async with open_rag(workdir, embedder, llm, concurrency=concurrency) as rag:
         saves = BatchedSaves(rag, save_every)
         try:
-            for number in range(1, BUILD_PASSES + 1):
-                ended = await _insert_pass(rag, distinct, llm, number, saves, stop)
-                state = await _progress(rag, ids)
-                if ended or state.processed == len(distinct):
-                    break
+            ended, state = await _insert_passes(rag, distinct, llm, saves, stop)
         finally:
             await saves.close()
+    build = _built(distinct, len(passages), state, llm, ended, started)
+    if procedures_ref is not None:
+        _write_store_marker(workdir, procedures_ref, build, embedder)
+    return build
+
+
+def distinct_passages(passages: Sequence[Passage]) -> list[Passage]:
+    """One passage per text, the first of each: LightRAG fails a second copy as a duplicate."""
+    return list({p.text: p for p in reversed(passages)}.values())[::-1]
+
+
+async def _insert_passes(
+    rag: Any, distinct: Sequence[Passage], llm: GatewayLlm, saves: BatchedSaves, stop: threading.Event | None
+) -> tuple[str | None, _Progress]:
+    """Up to ``BUILD_PASSES`` passes, until every passage is in or a pass stops early."""
+    ids = {passage_id(p) for p in distinct}
+    ended: str | None = None
+    for number in range(1, BUILD_PASSES + 1):
+        ended = await _insert_pass(rag, distinct, llm, number, saves, stop)
+        state = await _progress(rag, ids)
+        if ended or state.processed == len(distinct):
+            break
+    return ended, state
+
+
+def _built(
+    distinct: Sequence[Passage], given: int, state: _Progress, llm: GatewayLlm, ended: str | None, started: float
+) -> LightRagBuild:
     missing = len(distinct) - state.processed
     logger.log(
         logging.WARNING if missing else logging.INFO,
@@ -729,20 +818,25 @@ async def build_lightrag(
     )
     if state.failed:
         logger.warning("lightrag: still failing (%s): %s", _reasons(state.failed), _sample(state.failed))
-    build = LightRagBuild(
+    return LightRagBuild(
         len(distinct),
         state.processed,
         len(state.failed),
         llm.calls,
         llm.blocked,
         llm.blocked_embeddings,
-        len(passages) - len(distinct),
+        given - len(distinct),
         ended == "stuck",
         ended == "asked",
     )
-    if procedures_ref is not None:
-        _write_store_marker(workdir, procedures_ref, build)
-    return build
+
+
+def query_texts(request: ProcedureSearchRequest) -> list[str]:
+    """What LightRAG embeds for a ``mix`` query with its keywords given: the query, then each list
+    joined as it joins them (``", "``, ``kg_query``). A difference costs a call, not a result."""
+    texts = [request.query]
+    texts += [", ".join(k) for k in (request.low_level_keywords, request.high_level_keywords) if k]
+    return texts
 
 
 class LightRagProcedureSearch:
@@ -757,13 +851,22 @@ class LightRagProcedureSearch:
 
         if not request.redacted:
             raise UnredactedPayloadError(f"{PROGRAM_ID}: payload not marked redacted")
-        param = QueryParam(mode="mix", chunk_top_k=CHUNKS, enable_rerank=False)
-        blocked = self.llm.blocked
+        param = QueryParam(
+            mode="mix",
+            chunk_top_k=CHUNKS,
+            enable_rerank=False,
+            hl_keywords=list(request.high_level_keywords),  # given: LightRAG writes none of its own
+            ll_keywords=list(request.low_level_keywords),
+        )
+        blocks = [0]  # this search's own: others run at the same time on the same GatewayLlm
+        token = _SEARCH_BLOCKS.set(blocks)
         try:
             data = (await self.rag.aquery_data(request.query, param)).get("data") or {}
         except ModelBlockedError:  # one blocked claim isn't a failed run; anything else is raised
             logger.warning("lightrag: the gateway blocked a search, so it found nothing")
             return ProcedureSearchResult(procedures_ref=self.procedures_ref, blocked=True, hits=())
+        finally:
+            _SEARCH_BLOCKS.reset(token)
         seen: set[str] = set()
         per_document: Counter[str] = Counter()
         hits: list[ProcedureHit] = []
@@ -798,6 +901,27 @@ class LightRagProcedureSearch:
         return ProcedureSearchResult(
             # A blocked keyword call raises nothing: LightRAG just finds less, or nothing
             procedures_ref=self.procedures_ref,
-            blocked=self.llm.blocked != blocked,
+            blocked=blocks[0] > 0,
             hits=tuple(hits),
         )
+
+    async def search_many(self, requests: Sequence[ProcedureSearchRequest]) -> list[ProcedureSearchResult]:
+        """A case's searches together (LDR-0044): every query text embedded in one call, then the
+        searches at once, each looking its vectors up instead of calling. Give each request its
+        keywords, or LightRAG writes them with a call per search. Results are in request order.
+
+        A blocked embedding call leaves each search to embed for itself, as ``search`` does, so a
+        block lands on the searches it concerns."""
+        texts = list(dict.fromkeys(t for r in requests for t in query_texts(r)))
+        known: dict[str, np.ndarray] | None = None
+        if texts:
+            try:
+                vectors = await self.rag.embedding_func(texts, context="query")  # counted where it calls
+                known = {t: np.asarray(v, dtype=np.float32) for t, v in zip(texts, vectors, strict=True)}
+            except ModelBlockedError:
+                logger.warning("lightrag: the gateway blocked a case's query embeddings; each search embeds its own")
+        token = _QUERY_VECTORS.set(known)
+        try:
+            return list(await asyncio.gather(*(self.search(r) for r in requests)))
+        finally:
+            _QUERY_VECTORS.reset(token)

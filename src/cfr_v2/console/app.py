@@ -11,6 +11,7 @@ import asyncio
 import codecs
 import hashlib
 import logging
+import re
 import secrets
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
@@ -26,6 +27,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from cfr_v2.procedures import stores
 from cfr_v2.telemetry import get_logger
 
 from . import cases, commands, evaluation_view, facts, formats, optimize_view, release_files
@@ -60,9 +62,9 @@ AREAS = (
 )
 LEDES = {  # one line under an area's title: what it's for
     "/intake": "Admit a date window, a spreadsheet of case numbers, or synthetic cases; show the query.",
-    "/routing": "Publish the vertical definitions, and backfill routing for runs that finished before it.",
-    "/procedures": "Inspect, extract and snapshot procedure PDFs; build and search the LightRAG store; edit the "
-    "evidence-source workbook.",
+    "/routing": "Publish the vertical definitions. To route runs again, re-run them from Routing on Cases.",
+    "/procedures": "Inspect, extract and snapshot procedure PDFs; add documents to a snapshot; build, append to, "
+    "search and remove LightRAG stores; edit the evidence-source workbook.",
     "/evaluation": "Review each stage's results: export them to a workbook, review it, upload it, and get the "
     "stage's metrics.",
     "/optimize": "Improve a prompt's instructions with DSPy against a gold set: write the template, check the "
@@ -204,7 +206,31 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             :JOB_CHOICES
         ],
         outputs=lambda job_id: runner.folder(job_id) / "outputs",
+        running=lambda: [j for j in runner.list() if j.status is JobStatus.RUNNING],
     )
+
+    def store_rows() -> list[dict[str, Any]]:
+        """The Stores table on Procedures (LDR-0043): read from the markers, so it costs nothing."""
+        rows = []
+        for info in stores.list_stores(settings.repo_root, settings.env):
+            lineage = info.marker.get("lineage") or []
+            last = lineage[-1] if lineage else {}
+            made = {"build": "Built", "append": "Appended"}.get(last.get("made"), "")
+            when = last.get("at")
+            rows.append(
+                {
+                    "folder": info.folder.name,
+                    "snapshot": f"{info.snapshot.removeprefix('sha256:')[:12]}…" if info.snapshot else "—",
+                    "state": info.state,
+                    "passages": info.passages,
+                    "failed": info.failed,
+                    "size": formats.size(info.bytes),
+                    "pinned_by": ", ".join(info.pinned_by),
+                    "last": (f"{made} {formats.when(when)}" if made and when else made) or "—",
+                    "rebuild": info.appends >= 5,
+                }
+            )
+        return rows
 
     def console_worker(jobs: list[Job]) -> Job | None:
         return next((j for j in jobs if j.command == "system.worker" and j.status is JobStatus.RUNNING), None)
@@ -377,12 +403,73 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
         return type(exc).__name__
 
     @app.get("/cases", response_class=HTMLResponse)
-    def case_list(request: Request, release: str | None = None, offset: int = 0):
-        filters = cases.CaseFilters.parse(request.query_params)  # a multi-select repeats its name
+    def case_list(request: Request):
+        return cases_page(request, request.query_params)
+
+    case_actions = dict(commands.CASE_ACTIONS)
+
+    def action_source(params: Any) -> Job | None:
+        """The earlier Cases action job whose runs a form acts on again (LDR-0045): Run Again
+        (``again``), a next step (``fill`` with ``from``), or a form sent back (``from_job``)."""
+        job_id = params.get("from_job") or params.get("again")
+        if job_id is None and params.get("fill") in case_actions:
+            job_id = params.get("from")
+        if not job_id:
+            return None
+        try:
+            job = runner.get(job_id)
+            runner.file(job.id, "inputs", commands.RUNS_FILE)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="That job's runs can't be read.") from None
+        if job.command not in case_actions:
+            raise HTTPException(status_code=404, detail="That job didn't act on selected runs.")
+        return job
+
+    def _runs_in(job: Job) -> list[str]:
+        text = runner.file(job.id, "inputs", commands.RUNS_FILE).read_text(encoding="utf-8")
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    def cases_page(
+        request: Request,
+        params: Any,
+        *,
+        error_text: str | None = None,
+        failed: str | None = None,
+        status_code: int = 200,
+    ) -> HTMLResponse:
+        """The Cases list (``params`` as from the query string) and its selection: rows, every run
+        the filters match (``select=all``), or the runs of an earlier action job (LDR-0045). The
+        selection bar offers each Cases action; ``failed`` is the one whose form came back."""
+        filters = cases.CaseFilters.parse(params)  # a multi-select repeats its name
+        try:
+            offset = max(0, int(params.get("offset") or 0))
+        except ValueError:
+            offset = 0
+        release = params.get("release")
         listed, error, progress, verticals = cases.CasePage([], False), None, None, []
         current = release is None  # no release asked for: the current one (LDR-0029); "" is every release
         if current:
             release = settings.release_id or ""
+        source = action_source(params)
+        selection: dict[str, Any] = {"mode": "rows"}
+        if source is not None:
+            selection = {"mode": "job", "job": source, "count": len(_runs_in(source))}
+        opened = failed or (source.command if source is not None else None)
+        actions = []
+        for command_id, label in commands.CASE_ACTIONS:
+            if (command_id in ("cases.restore", "cases.purge") and not filters.retired) or (
+                command_id == "cases.retire" and filters.retired == "only"
+            ):
+                continue  # Restore and Purge with retired runs in view; Retire with others in view
+            command = commands.BY_ID[command_id]
+            values = {f.name: v for f in command.fields if (v := f.initial(form_context)) is not None}
+            if source is not None and source.command == command_id:  # its form as sent, then the next step's
+                sent = source.form or {}
+                values = {f.name: sent[f.name] for f in command.fields if f.name in sent}
+                values |= {f.name: params[f.name] for f in command.fields if f.name in params}
+            elif failed == command_id:
+                values = {f.name: params[f.name] for f in command.fields if f.name in params}
+            actions.append({"command": command, "label": label, "values": values, "open": opened == command_id})
         try:
             db = database()
             index = indexer()
@@ -392,6 +479,9 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
                 logger.warning("console: case facts unavailable: %s", type(exc).__name__)
             listed = cases.list_cases(db, release=release, filters=filters, offset=offset, facts=index.index)
             verticals = index.index.verticals()
+            if source is None and params.get("select") == "all":
+                found = cases.matching_runs(db, release=release, filters=filters, facts=index.index)
+                selection = {"mode": "all", "count": len(found.ids), "unindexed": found.unindexed}
         except Exception as exc:  # noqa: BLE001 - the page says the database is down
             error = _unavailable(exc)
         only_current = current and bool(release) and not (filters.active or offset)
@@ -400,7 +490,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             (label, "/cases?" + urlencode({k: v for k, v in chosen.items() if k not in keys}))
             for label, keys in filters.chips()
         ]
-        return page(
+        response = page(
             request,
             "cases.html",
             title="Cases",
@@ -408,7 +498,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             more=listed.more,
             unindexed=listed.unindexed,
             progress=progress,
-            offset=max(0, offset),
+            offset=offset,
             page_rows=cases.PAGE_ROWS,
             filters=filters,
             release_filter=release or None,
@@ -425,12 +515,63 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
                 "primary": cases.PRIMARY,
                 "grounding": cases.GROUNDING,
                 "account": cases.ACCOUNTS,
+                "retired": cases.RETIRED,
             },
             verticals=sorted((set(verticals) | set(filters.vertical)) - set(cases.ROUTING_OUTCOMES))
             + list(cases.ROUTING_OUTCOMES),
             only_current=only_current,
             error=error,
+            actions=actions,
+            selection=selection,
+            selection_error=error_text,
+            ctx=form_context,
+            current_release=settings.release_id,
         )
+        response.status_code = status_code
+        return response
+
+    @app.post("/cases/{action}", dependencies=[Depends(require_csrf)])
+    async def case_action(request: Request, action: str):
+        """Start a Cases action job (re-run, retire, restore) on the runs selected (LDR-0045). The ids
+        are resolved now and written to the job's inputs: a preview and the action it leads to, or a
+        Run Again, act on the same runs."""
+        command = commands.BY_ID.get(f"cases.{action}")
+        if command is None or command.id not in case_actions:
+            raise HTTPException(status_code=404, detail="No such action.")
+        form = await request.form()
+        try:
+            values = command.parse(form, form_context)
+            source = action_source(form)
+            if source is not None:
+                ids = _runs_in(source)
+            elif form.get("all") == "1":
+                filters = cases.CaseFilters.parse(form)
+                found = cases.matching_runs(
+                    database(), release=form.get("release") or "", filters=filters, facts=indexer().index
+                )
+                ids = list(found.ids)
+            else:
+                ids = list(dict.fromkeys(v for v in form.getlist("run") if isinstance(v, str)))
+            ids = [i for i in ids if i.replace("-", "").isalnum() and len(i) <= 64]
+            if not ids:
+                raise commands.FormError("Select at least one case run, or choose Select all.")
+            if command.id == "cases.purge" and re.sub(r"[\s,]", "", values["confirm"] or "") != str(len(ids)):
+                raise commands.FormError(
+                    f"Purge: type {len(ids):,}, the number of runs selected, to confirm. Nothing was deleted."
+                )
+        except commands.FormError as exc:
+            return cases_page(request, form, error_text=str(exc), failed=command.id, status_code=422)
+        values["runs"] = len(ids)
+        sent = {k: v for k, v in form.multi_items() if isinstance(v, str) and k not in ("csrf", "run", "from_job")}
+        sent["runs"] = str(len(ids))
+
+        def argv(folder: Path) -> list[str]:
+            (folder / "inputs").mkdir(parents=True, exist_ok=True)
+            (folder / "inputs" / commands.RUNS_FILE).write_text("\n".join(ids) + "\n", encoding="utf-8")
+            return command.argv(values, folder)
+
+        job = runner.start(command.id, command.describe(values), argv, summarize=command.summarize, form=sent)
+        return RedirectResponse(f"/jobs/{job.id}", status_code=303)
 
     @app.get("/partials/case-facts", response_class=HTMLResponse)
     def case_facts_progress(request: Request):
@@ -623,6 +764,8 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             )
         found = commands.for_area(area)
         extra = optimize_page(request) if area == "optimize" else {}
+        if area == "procedures":
+            extra = {"store_rows": store_rows()}
         response = page(
             request,
             "area.html",
@@ -781,7 +924,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
     @app.post("/commands/{command_id}", dependencies=[Depends(require_csrf)])
     async def run_command(request: Request, command_id: str):
         command = commands.BY_ID.get(command_id)
-        if command is None:
+        if command is None or command.posts_to:  # started from its own page (posts_to), not here
             raise HTTPException(status_code=404, detail="No such command.")
         form = await request.form()
         label = dict(AREAS)["/" + command.area]

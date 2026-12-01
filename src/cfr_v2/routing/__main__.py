@@ -3,7 +3,6 @@
     python -m cfr_v2.routing sha256:<snapshot> \\
         --verticals config/verticals/knowledge_document.txt --claims-from c02_trial --out router_trial
     python -m cfr_v2.routing publish-verticals config/verticals/knowledge_document.txt
-    python -m cfr_v2.routing backfill --from-release cfr-v2-phase-d --count-only   # see backfill.py
 
 ``publish-verticals`` stores the knowledge document as an INTERNAL artifact and prints its ref,
 for a release manifest's ``routing_verticals`` (LDR-0021). It prints counts and refs only.
@@ -111,12 +110,13 @@ def load_cases(folder: Path, limit: int | None = None) -> list[CaseClaims]:
     return cases
 
 
-async def route_claim(case_id: str, claim: ClaimInput, search, router: Router, lm) -> Routed:
-    """One claim, as the stage routes it; an error is recorded and the run goes on."""
+async def route_claim(case_id: str, claim: ClaimInput, search, router: Router, lm, found=None) -> Routed:
+    """One claim, as the stage routes it; an error is recorded and the run goes on. ``found``: its
+    search, done with the case's others (``route.search_claims``)."""
     routed = Routed(case_id, claim)
     started = time.monotonic()
     try:
-        done = await route.route_claim(case_id, claim, search, router, lm)
+        done = await route.route_claim(case_id, claim, search, router, lm, found=found)
         routed.sections, routed.routing = list(done.sections), done.routing
     except ModelError as exc:
         routed.error = type(exc).__name__
@@ -140,13 +140,24 @@ async def route_claim(case_id: str, claim: ClaimInput, search, router: Router, l
 
 
 async def route_all(cases: Sequence[CaseClaims], search, router: Router, lm, concurrency: int) -> list[Routed]:
+    """As the stage does: each case's searches together, then its claims. A failed search fails
+    the case's claims, recorded; the other cases go on."""
     gate = asyncio.Semaphore(concurrency)
 
-    async def one(case_id: str, claim: ClaimInput) -> Routed:
+    async def one(case_id: str, claim: ClaimInput, found) -> Routed:
         async with gate:
-            return await route_claim(case_id, claim, search, router, lm)
+            return await route_claim(case_id, claim, search, router, lm, found)
 
-    return list(await asyncio.gather(*(one(c.case_id, claim) for c in cases for claim in c.claims)))
+    async def case(c: CaseClaims) -> list[Routed]:
+        try:
+            async with gate:
+                found = await route.search_claims(c.case_id, c.claims, search, lm)
+        except ModelError as exc:
+            logger.warning("route: case %s: the search failed (%s)", c.case_id, type(exc).__name__)
+            return [Routed(c.case_id, claim, error=type(exc).__name__) for claim in c.claims]
+        return list(await asyncio.gather(*(one(c.case_id, claim, f) for claim, f in zip(c.claims, found, strict=True))))
+
+    return [r for routed in await asyncio.gather(*(case(c) for c in cases)) for r in routed]
 
 
 def _relied_on(routed: Routed) -> list[str]:
@@ -296,7 +307,8 @@ def run(args: argparse.Namespace) -> int:
     router = Router(catalog)
 
     async def go() -> list[Routed]:
-        async with open_rag(args.workdir or store_dir(args.procedures), GatewayEmbeddingClient(), llm) as rag:
+        workdir = args.workdir or store_dir(args.procedures)
+        async with open_rag(workdir, GatewayEmbeddingClient(), llm, query_only=True) as rag:
             search = LightRagProcedureSearch(rag, args.procedures, passages, llm)
             return await route_all(cases, search, router, lm, args.concurrency)
 
@@ -349,120 +361,10 @@ def publish_verticals(argv: list[str]) -> int:
     return 0
 
 
-def run_backfill(argv: list[str]) -> int:
-    """See ``backfill``: route the stored claim sets of runs that failed under an older release."""
-    import os
-    from concurrent.futures import ThreadPoolExecutor
-
-    from cfr_v2.artifacts import register
-    from cfr_v2.intake.settings import IntakeSettings
-    from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, GatewaySettings, model_loop
-    from cfr_v2.llm.dspy_lm import gateway_lm
-    from cfr_v2.registry import ReleaseRegistry
-    from cfr_v2.runtime import RuntimeSettings
-    from cfr_v2.runtime.release_check import require_compatible
-    from cfr_v2.state import CaseStateRepository, Database
-
-    from . import backfill as bf
-    from .handler import PinnedRouting, lightrag_opener, load_claim_set
-
-    parser = argparse.ArgumentParser(prog="python -m cfr_v2.routing backfill", description=bf.__doc__.splitlines()[0])
-    parser.add_argument(
-        "--from-release", required=True, help="release id whose failed runs to route, e.g. cfr-v2-phase-d"
-    )
-    parser.add_argument("--release", help="release whose routing pins to use (default: CFR_RELEASE_ID)")
-    parser.add_argument("--workdir", type=Path, help="LightRAG store (default: the release snapshot's own)")
-    parser.add_argument("--limit", type=int, help="route only the first N runs still to do")
-    parser.add_argument("--concurrency", type=int, default=4, help="runs routed at once (default 4)")
-    parser.add_argument("--out", type=Path, help="JSON lines, one per run: ids, refs, counts; resumes from it")
-    parser.add_argument("--count-only", action="store_true", help="count runs and claims; no model calls")
-    args = parser.parse_args(argv)
-
-    store = _store()
-    db = Database(RuntimeSettings.from_env().state_database_url, max_connections=4)
-    try:
-        with db.transaction() as tx:
-            rows = tx.all(bf.PENDING_SQL, {"release": f"{args.from_release}@%"})
-        done = bf.already_done(args.out)
-        runs = [bf.PendingRun(*r) for r in rows if r[0] not in done]
-        if args.limit is not None:
-            runs = runs[: args.limit]
-        print(
-            f"{len(rows)} failed {args.from_release} runs with a claim set and no routing; {len(done)} done in "
-            f"{args.out}; {len(runs)} to route",
-            file=sys.stderr,
-        )
-        if args.count_only:
-            with ThreadPoolExecutor(16) as pool:
-                claims = list(pool.map(lambda r: len(load_claim_set(store, r.claim_set_ref).claims), runs))
-            print(f"{len(runs)} runs, {sum(claims)} claims: {sum(claims)} router calls and {sum(claims)} searches")
-            return 0
-        if not runs:
-            return 0
-
-        settings = IntakeSettings.from_env()
-        manifest = ReleaseRegistry(settings.registry_dir).load(args.release or settings.release_id)
-        require_compatible(manifest)
-        gateway = GatewaySettings.from_env()
-        client = GatewayModelClient(gateway)
-        metered = Metered(client)
-        pinned = PinnedRouting(
-            store, lambda _: manifest, lightrag_opener(store, args.workdir, GatewayEmbeddingClient(), client)
-        )
-
-        def register_one(stored) -> None:
-            with db.transaction() as tx:
-                register(CaseStateRepository(tx), stored)
-
-        started = time.monotonic()
-        try:
-            context = pinned(manifest.ref)
-            with args.out.open("a", encoding="utf-8") if args.out else open(os.devnull, "w") as out:
-
-                def write(row: dict) -> None:
-                    out.write(json.dumps(row) + "\n")
-                    out.flush()
-
-                outcomes = model_loop().run(
-                    bf.backfill(
-                        runs,
-                        store,
-                        context,
-                        gateway_lm(metered, gateway.model_id),
-                        concurrency=args.concurrency,
-                        register=register_one,
-                        write=write,
-                    )
-                )
-        finally:
-            pinned.close()
-    finally:
-        db.close()
-    print(f"routed with {manifest.ref} in {time.monotonic() - started:.0f}s")
-    for line in bf.summary(outcomes):
-        print(line)
-    if metered.calls:
-        print(
-            f"router calls {metered.calls}: {metered.input_tokens / metered.calls:,.0f} input and "
-            f"{metered.output_tokens / metered.calls:,.0f} output tokens per call"
-        )
-    return 0 if all(o.routing_ref for o in outcomes) else 2
-
-
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["publish-verticals"]:
         return publish_verticals(argv[1:])
-    if argv[:1] == ["backfill"]:
-        from cfr_v2.llm import close_model_loop
-        from cfr_v2.telemetry import init_telemetry, shutdown_telemetry
-
-        init_telemetry(service_name="cfr-v2-routing")
-        try:
-            return run_backfill(argv[1:])
-        finally:
-            close_model_loop()
-            shutdown_telemetry()
     parser = argparse.ArgumentParser(prog="python -m cfr_v2.routing", description=__doc__.splitlines()[0])
     parser.add_argument("procedures", help="the ref the LightRAG store was built from: snapshot, or old index")
     parser.add_argument("--workdir", type=Path, help="the LightRAG store (default: the snapshot's own)")
