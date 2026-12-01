@@ -366,26 +366,26 @@ def test_a_new_release_is_written_from_the_releases_page(repo, monkeypatch):
     snapshot = "sha256:" + "b" * 64
     page = client.get(f"/releases?snapshot={snapshot}").text
     assert 'id="new-release"' in page and f'value="{snapshot}"' in page  # from a finished build's next step
-    verticals = ReleaseRegistry(repo / "registry").load("cfr-v2-phase-f").routing_verticals
+    verticals = ReleaseRegistry(repo / "registry").load("cfr-v2-phase-g").routing_verticals
     form = {
         "csrf": app.state.csrf,
-        "base": "cfr-v2-phase-f",
-        "release_id": "cfr-v2-phase-g",
+        "base": "cfr-v2-phase-g",
+        "release_id": "cfr-v2-phase-h",
         "procedure_snapshot": "__other__",
         "procedure_snapshot_other": snapshot,
         "routing_verticals": verticals,
     }
     sent = client.post("/releases/new", data=form, follow_redirects=False)
-    assert sent.status_code == 303 and sent.headers["location"].startswith("/releases?written=cfr-v2-phase-g&base=")
-    assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-g").procedure_snapshot == snapshot
+    assert sent.status_code == 303 and sent.headers["location"].startswith("/releases?written=cfr-v2-phase-h&base=")
+    assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-h").procedure_snapshot == snapshot
     shown = client.get(sent.headers["location"]).text
-    assert 'Wrote <span class="mono">registry/releases/cfr-v2-phase-g.yaml</span>' in shown
-    assert "procedure_snapshot" in shown and "git add registry/releases/cfr-v2-phase-g.yaml" in shown
+    assert 'Wrote <span class="mono">registry/releases/cfr-v2-phase-h.yaml</span>' in shown
+    assert "procedure_snapshot" in shown and "git add registry/releases/cfr-v2-phase-h.yaml" in shown
     # its snapshot has no store here, so it can't be made current yet
     assert "Can&#39;t be made current" in shown or "Can't be made current" in shown
 
     again = client.post("/releases/new", data=form)
-    assert again.status_code == 422 and "cfr-v2-phase-g already exists" in again.text
+    assert again.status_code == 422 and "cfr-v2-phase-h already exists" in again.text
     assert f'value="{snapshot}"' in again.text  # the typed ref is kept
     assert client.post("/releases/new", data={k: v for k, v in form.items() if k != "csrf"}).status_code == 403
 
