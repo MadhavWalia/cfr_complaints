@@ -7,8 +7,9 @@ to indexing. A document that can't be read or redacted is reported and left out,
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -40,6 +41,26 @@ def redaction_version(masker: Masker) -> str:
     return f"{REDACTION_VERSION}+{masker.version}"
 
 
+def name_from_file(file_name: str) -> str:
+    """A document's name: its file name without the ``.pdf``. Not the name on its first page, which is
+    read less reliably and differs from how the files are known."""
+    stem = re.sub(r"\.pdf$", "", file_name.strip(), flags=re.IGNORECASE).strip()
+    return stem or file_name
+
+
+def _redacted_name(file_name: str, sha256: str, masker: Masker) -> str:
+    return redact(name_from_file(file_name), interaction_id=f"{sha256}:name", masker=masker, profanity=_NO_WORDS).text
+
+
+def named_from_file(document: ProcedureDocument, masker: Masker) -> ProcedureDocument | None:
+    """``document`` with its name taken from its file name, or None when it already has that name.
+    For documents read before names came from file names: nothing else about them changes."""
+    name = _redacted_name(document.file_name, document.source_sha256, masker)
+    if document.name == name and document.name_from_file:
+        return None
+    return document.model_copy(update={"name": name, "name_from_file": True})
+
+
 def redact_document(
     extracted: ExtractedDocument, *, file_name: str, modified: date | None, sha256: str, masker: Masker
 ) -> ProcedureDocument:
@@ -60,12 +81,11 @@ def redact_document(
                 pii_masked=len(text.map.spans) + len(title.map.spans),
             )
         )
-    name = clean(extracted.name, "name").text if extracted.name else file_name
     return ProcedureDocument(
         file_name=file_name,
         source_sha256=sha256,
-        name=name,
-        name_from_file=extracted.name is None,
+        name=_redacted_name(file_name, sha256, masker),  # from the file name, never the front page
+        name_from_file=True,
         # From the file name: a front-page name read wrongly must not make one procedure replace
         # another. If file names drift, both stay current and the report lists them.
         procedure_key=procedure_key(file_name) or sha256,
@@ -85,16 +105,6 @@ def redact_document(
         ),
         sections=tuple(sections),
     )
-
-
-def same_name_different_files(documents: Iterable[ProcedureDocument]) -> list[list[str]]:
-    """Documents treated as separate procedures that share a front-page name, to check by hand."""
-    groups: dict[str, list[ProcedureDocument]] = defaultdict(list)
-    for document in documents:
-        groups[procedure_key(document.name)].append(document)
-    return [
-        sorted(d.file_name for d in group) for group in groups.values() if len({d.procedure_key for d in group}) > 1
-    ]
 
 
 def _rank(document: ProcedureDocument) -> tuple[date, date, date]:
@@ -142,15 +152,25 @@ class SnapshotResult:
     added: Added | None = None  # when built by adding to a base snapshot
 
 
-def _earlier(store, previous: ProcedureSnapshot | None, masker: Masker) -> dict[str, tuple[str, ProcedureDocument]]:
-    """Reusable documents by hash. A new extractor or masker means reading them again."""
-    reusable: dict[str, tuple[str, ProcedureDocument]] = {}
+def _earlier(
+    store, previous: ProcedureSnapshot | None, masker: Masker
+) -> dict[str, tuple[str | None, ProcedureDocument]]:
+    """Reusable documents by hash. A new extractor or masker means reading them again. A document
+    named from its front page is renamed from its file name, and its ref is None: it is stored again."""
+    reusable: dict[str, tuple[str | None, ProcedureDocument]] = {}
     for entry in previous.entries if previous else ():
         raw = store.get(entry.document_ref, classification=Classification.INTERNAL, authorization=_READER)
         document = ProcedureDocument.model_validate_json(raw)
         if document.extractor_version == EXTRACTOR_VERSION and document.redaction_version == redaction_version(masker):
-            reusable[entry.source_sha256] = (entry.document_ref, document)
+            renamed = named_from_file(document, masker)
+            reusable[entry.source_sha256] = (entry.document_ref, document) if renamed is None else (None, renamed)
     return reusable
+
+
+def _store_document(store, document: ProcedureDocument, stored: list[StoredArtifact]) -> str:
+    saved = store.put(canonical_json(document), media_type="application/json", classification=Classification.INTERNAL)
+    stored.append(saved)
+    return saved.metadata.ref
 
 
 def load_snapshot(store, ref: str) -> ProcedureSnapshot:
@@ -199,8 +219,13 @@ def build_snapshot(
                 added.left_out.append(entry.file_names[0])
                 continue
             raw = store.get(entry.document_ref, classification=Classification.INTERNAL, authorization=_READER)
-            documents[entry.source_sha256] = ProcedureDocument.model_validate_json(raw)
-            refs[entry.source_sha256] = (entry.source_ref, entry.document_ref)
+            document = ProcedureDocument.model_validate_json(raw)
+            document_ref = entry.document_ref
+            renamed = named_from_file(document, masker)
+            if renamed is not None:  # read before names came from file names
+                document, document_ref = renamed, _store_document(store, renamed, stored)
+            documents[entry.source_sha256] = document
+            refs[entry.source_sha256] = (entry.source_ref, document_ref)
             names[entry.source_sha256] = list(entry.file_names)
             reused += 1
     in_base = set(documents)
@@ -219,8 +244,11 @@ def build_snapshot(
             if sha256 in documents:
                 continue
             if sha256 in reusable:
-                refs[sha256] = (ref_from_sha256(sha256), reusable[sha256][0])
-                documents[sha256] = reusable[sha256][1]
+                document_ref, document = reusable[sha256]
+                if document_ref is None:  # renamed from its file name: store the new version
+                    document_ref = _store_document(store, document, stored)
+                refs[sha256] = (ref_from_sha256(sha256), document_ref)
+                documents[sha256] = document
                 reused += 1
                 continue
             document = redact_document(

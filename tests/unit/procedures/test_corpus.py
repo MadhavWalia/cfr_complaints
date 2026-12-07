@@ -11,8 +11,10 @@ from cfr_v2.contracts import (
     Classification,
     ExtractionQuality,
     ProcedureDocument,
+    ProcedureSnapshot,
     ProcedureStatus,
     VersionFlag,
+    canonical_json,
 )
 from cfr_v2.intake.fakes import RegexMasker
 from cfr_v2.procedures import (
@@ -25,6 +27,7 @@ from cfr_v2.procedures import (
     corpus,
 )
 from cfr_v2.procedures import __main__ as cli
+from cfr_v2.procedures.sources import ChosenPdfSource
 from tests.unit.procedures.procedure_pdfs import _page, _pdf
 
 NAME = "Avery Lindqvist"
@@ -79,7 +82,54 @@ def test_a_shared_front_page_name_does_not_replace_another_procedure(tmp_path, m
     printed = capsys.readouterr().out
     assert "2 distinct files, 2 procedures" in printed
     assert "SUPERSEDE" not in printed
-    assert "Business Loans.pdf | Limit Management Sep'26.pdf" in printed
+    assert "names taken from the file name: 2" in printed
+
+
+def test_a_name_comes_from_the_file_name_not_the_front_page(tmp_path):
+    (tmp_path / "Limit Management Sep'26.pdf").write_bytes(_procedure("Shared Heading", "1 September 2026"))
+    _, result = _build(tmp_path)
+    (document,) = result.documents.values()
+    assert (document.name, document.name_from_file) == ("Limit Management Sep'26", True)
+    assert corpus.name_from_file("Global Limits Procedure.PDF") == "Global Limits Procedure"
+
+
+def _named_by_front_page(store, result) -> ProcedureSnapshot:
+    """``result``'s snapshot as it was before names came from file names: front-page names."""
+    entries = []
+    for entry in result.snapshot.entries:
+        document = result.documents[entry.source_sha256]
+        old = document.model_copy(update={"name": "Front Page Heading", "name_from_file": False})
+        saved = store.put(canonical_json(old), media_type="application/json", classification=Classification.INTERNAL)
+        entries.append(entry.model_copy(update={"document_ref": saved.metadata.ref}))
+    return result.snapshot.model_copy(update={"entries": tuple(entries)})
+
+
+def test_documents_named_by_their_front_page_are_renamed_not_read_again(folder, monkeypatch):
+    store, first = _build(folder)
+    old = _named_by_front_page(store, first)
+    calls = []
+    real = corpus.extract_pdf
+    monkeypatch.setattr(corpus, "extract_pdf", lambda data: calls.append(1) or real(data))
+    _, second = _build(folder, store, previous=old)
+    assert (len(calls), second.reused) == (0, 3)
+    for entry in second.snapshot.entries:
+        document = second.documents[entry.source_sha256]
+        assert document.name == corpus.name_from_file(document.file_name) and document.name_from_file
+        assert document.sections == first.documents[entry.source_sha256].sections  # nothing else changes
+    assert not {e.document_ref for e in second.snapshot.entries} & {e.document_ref for e in old.entries}
+    assert second.snapshot == first.snapshot  # the same documents as a fresh build
+
+
+def test_an_add_to_base_named_by_front_page_is_renamed_too(folder, tmp_path_factory):
+    store, first = _build(folder)
+    old = _named_by_front_page(store, first)
+    new = tmp_path_factory.mktemp("new") / "New Procedure.pdf"
+    new.write_bytes(_procedure("New Procedure", "1 October 2026"))
+    result = build_snapshot(ChosenPdfSource([new], dated=False), store=store, masker=RegexMasker([NAME]), base=old)
+    names = {d.file_name: d.name for d in result.documents.values()}
+    assert names == {f: corpus.name_from_file(f) for f in names}
+    for sha256, document in first.documents.items():
+        assert result.documents[sha256].sections == document.sections
 
 
 def test_only_originals_are_restricted_and_internal_text_is_redacted(folder):
