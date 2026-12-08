@@ -39,7 +39,7 @@ class ExtractionQuality(Contract):
 class ProcedureDocument(Contract):
     file_name: str
     source_sha256: str = Field(pattern=SHA256_PATTERN)
-    name: str  # redacted; the file name when no name was found on the first pages
+    name: str  # redacted; the file name without ".pdf" (before Dec 2026, the name on the first pages if found)
     name_from_file: bool = False
     procedure_key: str = Field(min_length=1)  # versions of one procedure share this
     annual_review_date: date | None = None
