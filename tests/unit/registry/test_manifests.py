@@ -86,6 +86,9 @@ def test_phase_c_release_names_the_c02_programs_and_its_evidence_taxonomy():
         ("evidence_sources", "evidence-sources-1"),
         ("routing_verticals", "sha256:" + "a" * 64),
         ("procedure_snapshot", "sha256:" + "b" * 64),
+        ("evidence_services", "evidence-services-1"),
+        ("chc_snapshot", "sha256:" + "c" * 64),
+        ("amex_policies_snapshot", "sha256:" + "d" * 64),
     ],
 )
 def test_manifests_without_an_optional_pin_keep_their_checksum(field, value):
@@ -94,7 +97,16 @@ def test_manifests_without_an_optional_pin_keep_their_checksum(field, value):
 
     manifest = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR).load("cfr-v2-phase-b")
     legacy = manifest.model_dump(
-        mode="json", exclude={"checksum", "evidence_sources", "routing_verticals", "procedure_snapshot"}
+        mode="json",
+        exclude={
+            "checksum",
+            "evidence_sources",
+            "routing_verticals",
+            "procedure_snapshot",
+            "evidence_services",
+            "chc_snapshot",
+            "amex_policies_snapshot",
+        },
     )
     assert manifest.checksum == canonical_hash(legacy)
     pinned_before = {**legacy, "checksum": manifest.checksum}  # what an older version froze

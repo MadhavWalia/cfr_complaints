@@ -66,6 +66,11 @@ class ReleaseRegistry:
 
             if not path_for(manifest.evidence_sources, self.directory).is_file():
                 raise ManifestError(f"{path}: no evidence source taxonomy {manifest.evidence_sources!r} in the registry")
+        if manifest.evidence_services is not None:
+            from .evidence_services import path_for as services_path_for
+
+            if not services_path_for(manifest.evidence_services, self.directory).is_file():
+                raise ManifestError(f"{path}: no evidence services registry {manifest.evidence_services!r} in the registry")
         return manifest
 
 

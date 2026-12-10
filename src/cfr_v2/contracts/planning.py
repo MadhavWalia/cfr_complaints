@@ -1,4 +1,7 @@
-"""C05 output: validated, revisioned task DAG (ADR-01)."""
+"""C05 output: validated, revisioned task DAG (ADR-01).
+
+The C05 additions (scope, points, requests, runnable) are in lld/components/c05-planner/contracts.md §5.
+"""
 from __future__ import annotations
 
 from enum import StrEnum
@@ -6,6 +9,9 @@ from enum import StrEnum
 from pydantic import Field, model_validator
 
 from ._base import SHA256_PATTERN, Contract
+from .artifacts import ArtifactRef
+from .evidence import EvidenceRequest
+from .verification import VerificationScope
 
 
 class TaskKind(StrEnum):
@@ -22,6 +28,18 @@ MANDATORY_TASK_KINDS: frozenset[TaskKind] = frozenset(
     {TaskKind.COVERAGE, TaskKind.CRITIQUE, TaskKind.RECONCILIATION, TaskKind.PUBLICATION_CHECK}
 )
 
+# Stages C08–C13 don't exist yet: their nodes name these ids at version ``reserved``. A stage's
+# real version replaces ``reserved`` in a new release once it is built.
+RESERVED_VERSION = "reserved"
+RESERVED_CAPABILITIES: dict[TaskKind, str] = {
+    TaskKind.COVERAGE: "c08.coverage",
+    TaskKind.ASSESSMENT: "c09.assessment",
+    TaskKind.CRITIQUE: "c10.critique",
+    TaskKind.RECONCILIATION: "c11.reconciliation",
+    TaskKind.AGGREGATION: "c12.aggregation",
+    TaskKind.PUBLICATION_CHECK: "c13.publication_check",
+}
+
 
 class TaskNode(Contract):
     node_id: str = Field(min_length=1)
@@ -31,6 +49,24 @@ class TaskNode(Contract):
     claim_id: str | None = None
     vertical_id: str | None = None
     injected_by_controller: bool = False
+    scope: VerificationScope = VerificationScope.CLAIM
+    point_ids: tuple[str, ...] = ()  # the verification points this task serves
+    request: EvidenceRequest | None = None  # RETRIEVAL only: exactly what the service will get
+    runnable: bool = True  # False: its service is NOT_AVAILABLE; kept in the plan, never run
+
+    @model_validator(mode="after")
+    def _consistent(self) -> TaskNode:
+        if self.scope is VerificationScope.CASE and (self.claim_id or self.vertical_id):
+            raise ValueError("a case-level task names no claim or vertical")
+        if self.kind is not TaskKind.RETRIEVAL and (self.request is not None or not self.runnable):
+            raise ValueError("only a RETRIEVAL task carries a request or can be not runnable")
+        if self.request is not None:
+            r = self.request
+            if (r.service_id, r.scope, r.claim_id) != (self.capability_id, self.scope, self.claim_id):
+                raise ValueError("the request's service, scope and claim are the task's")
+            if r.point_ids != self.point_ids:
+                raise ValueError("the task serves exactly its request's points")
+        return self
 
 
 class TaskEdge(Contract):
@@ -58,6 +94,10 @@ class ExecutionPlan(Contract):
     planner: PlannerSource
     nodes: tuple[TaskNode, ...] = Field(min_length=1)
     edges: tuple[TaskEdge, ...] = ()
+    verification_ref: ArtifactRef  # the VerificationSet it was planned from
+    routing_ref: ArtifactRef
+    evidence_services_version: str = Field(min_length=1)
+    runnable_retrievals: int = Field(ge=0)  # RETRIEVAL tasks that can run now; shown in the console
 
     @model_validator(mode="after")
     def _well_formed_dag(self) -> "ExecutionPlan":
@@ -70,6 +110,9 @@ class ExecutionPlan(Contract):
                 raise ValueError(f"edge references unknown node: {e.upstream}->{e.downstream}")
         if self.topological_order() is None:
             raise ValueError("plan contains a cycle")
+        runnable = sum(1 for n in self.nodes if n.kind is TaskKind.RETRIEVAL and n.runnable)
+        if self.runnable_retrievals != runnable:
+            raise ValueError(f"runnable_retrievals is {self.runnable_retrievals}, the plan has {runnable}")
         return self
 
     def topological_order(self) -> list[str] | None:
@@ -116,6 +159,21 @@ class PlanRevision(Contract):
         return self
 
 
+class PlanIssue(StrEnum):
+    """The controller's checks (contracts.md §6). All deterministic."""
+
+    STALE_CLAIM_SET = "STALE_CLAIM_SET"
+    STALE_ROUTING = "STALE_ROUTING"
+    CYCLE = "CYCLE"
+    UNKNOWN_CAPABILITY = "UNKNOWN_CAPABILITY"
+    UNROUTED_CLAIM_PLANNED = "UNROUTED_CLAIM_PLANNED"
+    POINT_WITHOUT_TASK = "POINT_WITHOUT_TASK"
+    TASK_WITHOUT_POINT = "TASK_WITHOUT_POINT"
+    RUNNABLE_MISMATCH = "RUNNABLE_MISMATCH"
+    MANDATORY_MISSING = "MANDATORY_MISSING"  # injected by the controller, not invalid
+    OVER_BUDGET = "OVER_BUDGET"  # a warning until real runs set the limits (OQ-08)
+
+
 class ValidationIssue(Contract):
     code: str = Field(min_length=1)
     message: str = Field(min_length=1)
@@ -127,6 +185,7 @@ class PlanValidationReport(Contract):
     revision: int = Field(ge=0)
     valid: bool
     issues: tuple[ValidationIssue, ...] = ()
+    warnings: tuple[ValidationIssue, ...] = ()  # never make a plan invalid (e.g. OVER_BUDGET)
     injected_node_ids: tuple[str, ...] = ()
 
     @model_validator(mode="after")

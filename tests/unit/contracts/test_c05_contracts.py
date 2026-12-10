@@ -1,0 +1,405 @@
+"""C05 contracts: verification set, evidence requests and results, and the plan additions."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+import pytest
+from pydantic import ValidationError
+
+from cfr_v2.contracts import (
+    RESERVED_CAPABILITIES,
+    CaseLevelItem,
+    CaseLevelReason,
+    ClaimRoutingOutcome,
+    ClaimVerification,
+    ClaimVerificationOutcome,
+    EvidenceFact,
+    EvidenceRequest,
+    EvidenceResult,
+    EvidenceResultStatus,
+    EvidenceService,
+    EvidenceServiceRegistry,
+    ExecutionPlan,
+    PlannerSource,
+    PlanValidationReport,
+    ProcedureCitation,
+    RequestPoint,
+    ServiceKind,
+    ServiceStatus,
+    TaskEdge,
+    TaskKind,
+    TaskNode,
+    TemporalQuality,
+    ValidationIssue,
+    VerificationPoint,
+    VerificationScope,
+    VerificationSet,
+    request_id_for,
+    service_problems,
+)
+
+H = "a" * 64
+REF = "sha256:" + "b" * 64
+CLAIM, CASE = VerificationScope.CLAIM, VerificationScope.CASE
+
+
+def _citation(i: int) -> ProcedureCitation:
+    return ProcedureCitation(
+        source_sha256=H, file_name="p.pdf", section_index=i, part=1, section_title="s", page_start=1, page_end=1
+    )
+
+
+def _point(pid="v1", scope=CLAIM, claim_id="c1", services=("structured_data",), **kw) -> VerificationPoint:
+    return VerificationPoint(point_id=pid, scope=scope, claim_id=claim_id, question="q?", services=services, **kw)
+
+
+def _verified(claim_id="c1", point_ids=("v1",), sections=2) -> ClaimVerification:
+    return ClaimVerification(
+        claim_id=claim_id,
+        outcome=ClaimVerificationOutcome.VERIFIED,
+        vertical_id="AUTHORIZATION",
+        routing_outcome=ClaimRoutingOutcome.ROUTED,
+        point_ids=point_ids,
+        sections_shown=tuple(_citation(i) for i in range(sections)),
+    )
+
+
+def _set(claims, points=(), items=()) -> VerificationSet:
+    return VerificationSet(
+        case_id="k",
+        run_id="r",
+        claim_set_hash=H,
+        routing_ref=REF,
+        program_version="verify-1",
+        evidence_services_version="evidence-services-1",
+        verticals_sha256=H,
+        claims=claims,
+        points=points,
+        case_level_items=items,
+    )
+
+
+REGISTRY = EvidenceServiceRegistry(
+    version="evidence-services-1",
+    services=(
+        EvidenceService(
+            service_id="structured_data",
+            version="1",
+            kind=ServiceKind.STRUCTURED_DATA,
+            status=ServiceStatus.NOT_AVAILABLE,
+            description="d",
+        ),
+        EvidenceService(
+            service_id="documents.cfr_procedures",
+            version="1",
+            kind=ServiceKind.DOCUMENT_SEARCH,
+            status=ServiceStatus.AVAILABLE,
+            description="d",
+        ),
+    ),
+)
+
+
+# -- registry ----------------------------------------------------------------------
+
+
+def test_registry_rejects_duplicate_services_and_answers_lookups():
+    assert REGISTRY.available("documents.cfr_procedures")
+    assert not REGISTRY.available("structured_data")
+    assert not REGISTRY.available("nope")
+    with pytest.raises(ValidationError, match="unique"):
+        EvidenceServiceRegistry(version="x", services=REGISTRY.services * 2)
+
+
+@pytest.mark.parametrize("bad", ["Structured", "documents.", "1docs", "documents-chc"])
+def test_service_ids_are_dotted_lowercase(bad):
+    with pytest.raises(ValidationError):
+        EvidenceService(
+            service_id=bad, version="1", kind=ServiceKind.STRUCTURED_DATA, status="AVAILABLE", description="d"
+        )
+
+
+# -- verification points and set ------------------------------------------------------
+
+
+def test_point_scope_and_claim_go_together():
+    assert _point(scope=CASE, claim_id=None)
+    with pytest.raises(ValidationError, match="names its claim"):
+        _point(claim_id=None)
+    with pytest.raises(ValidationError, match="names its claim"):
+        _point(scope=CASE)
+
+
+def test_case_points_are_shown_no_sections():
+    with pytest.raises(ValidationError, match="no procedure sections"):
+        _point(scope=CASE, claim_id=None, sections=("p1",))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("origins", ("x1",)), ("origins", ("a1", "a1")), ("sections", ("1",)), ("services", ("a", "a"))],
+)
+def test_point_ids_are_checked(field, value):
+    with pytest.raises(ValidationError):
+        _point(**{field: value})
+
+
+def test_a_point_may_name_several_services():
+    p = _point(services=("structured_data", "documents.cfr_procedures"), search_query="dispute timeline")
+    assert service_problems((p,), REGISTRY) == []
+
+
+def test_service_problems_need_the_registry():
+    assert service_problems((_point(services=("documents.cfr_procedures",)),), REGISTRY) == [
+        "v1: a document search without a query"
+    ]
+    assert service_problems((_point(search_query="x"),), REGISTRY) == ["v1: a query without a document search"]
+    assert service_problems((_point(services=("historical_calls",)),), REGISTRY) == [
+        "v1: unknown service historical_calls"
+    ]
+
+
+def test_claim_outcome_follows_routing():
+    with pytest.raises(ValidationError, match="ROUTED"):
+        ClaimVerification(
+            claim_id="c1", outcome=ClaimVerificationOutcome.VERIFIED, routing_outcome=ClaimRoutingOutcome.UNMAPPED
+        )
+    with pytest.raises(ValidationError, match="names its vertical"):
+        ClaimVerification(
+            claim_id="c1", outcome=ClaimVerificationOutcome.VERIFIED, routing_outcome=ClaimRoutingOutcome.ROUTED
+        )
+    with pytest.raises(ValidationError, match="no vertical, points"):
+        ClaimVerification(
+            claim_id="c1",
+            outcome=ClaimVerificationOutcome.NO_VERTICAL,
+            routing_outcome=ClaimRoutingOutcome.NO_ELIGIBLE_VERTICAL,
+            point_ids=("v1",),
+        )
+
+
+def test_case_level_items_name_claims_only_when_moved_from_them():
+    assert CaseLevelItem(origin="r1", reason=CaseLevelReason.UNLINKED)
+    assert CaseLevelItem(origin="s2", reason=CaseLevelReason.FROM_UNROUTED_CLAIM, claim_ids=("c2",))
+    with pytest.raises(ValidationError):
+        CaseLevelItem(origin="s2", reason=CaseLevelReason.FROM_UNROUTED_CLAIM)
+    with pytest.raises(ValidationError):
+        CaseLevelItem(origin="a1", reason=CaseLevelReason.UNLINKED)  # allegations always belong to a claim
+
+
+def _unrouted(claim_id="c2"):
+    return ClaimVerification(
+        claim_id=claim_id, outcome=ClaimVerificationOutcome.NO_VERTICAL, routing_outcome=ClaimRoutingOutcome.UNMAPPED
+    )
+
+
+def test_a_valid_set_with_a_case_level_branch():
+    vs = _set(
+        (_verified(), _unrouted()),
+        points=(_point(sections=("p2",)), _point("v2", scope=CASE, claim_id=None, origins=("r1",))),
+        items=(CaseLevelItem(origin="r1", reason=CaseLevelReason.FROM_UNROUTED_CLAIM, claim_ids=("c2",)),),
+    )
+    assert vs.covers({"c1", "c2"}) and not vs.covers({"c1"})
+    assert [p.point_id for p in vs.points_for(None)] == ["v2"]
+
+
+@pytest.mark.parametrize(
+    ("claims", "points", "match"),
+    [
+        ((_verified(), _verified()), (_point(),), "one ClaimVerification"),
+        ((_verified(point_ids=("v1",)),), (_point(), _point()), "unique"),
+        ((_verified(point_ids=()), _unrouted()), (_point(claim_id="c2"),), "not a VERIFIED claim"),
+        ((_verified(point_ids=("v1", "v2")),), (_point(),), "do not match"),
+        ((_verified(sections=1),), (_point(sections=("p2",)),), "not shown"),
+        ((_verified(),), (_point(), _point("v2", scope=CASE, claim_id=None)), "need case-level items"),
+    ],
+)
+def test_inconsistent_sets_are_rejected(claims, points, match):
+    with pytest.raises(ValidationError, match=match):
+        _set(claims, points)
+
+
+# -- evidence requests and results ---------------------------------------------------------
+
+
+def _request(scope=CLAIM, claim_id="c1", service_id="structured_data", **kw) -> EvidenceRequest:
+    body = {"statement": "the second charge was not reversed"} if scope is CLAIM else {}
+    return EvidenceRequest(
+        request_id=request_id_for(scope, claim_id, service_id),
+        service_id=service_id,
+        scope=scope,
+        claim_id=claim_id,
+        points=(RequestPoint(point_id="v1", question="q?"),),
+        case_received_date=date(2026, 11, 2),
+        **{**body, **kw},
+    )
+
+
+def test_request_ids_are_stable_and_checked():
+    assert request_id_for(CLAIM, "c1", "structured_data") == "claim-c1-structured_data"
+    assert request_id_for(CASE, None, "historical_calls") == "case-case-historical_calls"
+    with pytest.raises(ValidationError, match="does not match"):
+        EvidenceRequest(
+            request_id="x",
+            service_id="structured_data",
+            scope=CLAIM,
+            claim_id="c1",
+            statement="s",
+            points=(RequestPoint(point_id="v1", question="q?"),),
+            case_received_date=date(2026, 11, 2),
+        )
+
+
+def test_case_requests_carry_no_claim_context():
+    assert _request(scope=CASE, claim_id=None, service_id="historical_calls", lookback_months=6)
+    with pytest.raises(ValidationError, match="no claim context"):
+        _request(scope=CASE, claim_id=None, account_refs=("A1",))
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"account_refs": ("4111111111111111",)},
+        {"account_refs": ("A1", "A1")},
+        {"event_window_start": date(2026, 10, 2), "event_window_end": date(2026, 10, 1)},
+        {"lookback_months": 0},
+        {"statement": None},
+    ],
+)
+def test_bad_requests_are_rejected(kw):
+    with pytest.raises(ValidationError):
+        _request(**kw)
+
+
+def _fact(point_id="v1") -> EvidenceFact:
+    return EvidenceFact(
+        point_id=point_id,
+        name="charge_reversed",
+        value=False,
+        source="label",
+        observed_at=datetime(2026, 11, 3, tzinfo=UTC),
+        temporal_quality=TemporalQuality.HISTORICAL_VERIFIED,
+    )
+
+
+def _result(status, facts=(), unanswered=()) -> EvidenceResult:
+    return EvidenceResult(
+        request_id="claim-c1-structured_data",
+        service_id="structured_data",
+        service_version="1",
+        status=status,
+        facts=facts,
+        unanswered_point_ids=unanswered,
+    )
+
+
+def test_result_status_matches_its_payload():
+    assert _result(EvidenceResultStatus.ANSWERED, (_fact(),)).fits(_request())
+    assert _result(EvidenceResultStatus.FAILED)  # "cannot tell", never "no"
+    for status, facts, unanswered in [
+        (EvidenceResultStatus.FAILED, (_fact(),), ()),
+        (EvidenceResultStatus.NOT_AVAILABLE, (_fact(),), ()),
+        (EvidenceResultStatus.ANSWERED, (_fact(),), ("v2",)),
+        (EvidenceResultStatus.PARTIAL, (), ("v2",)),
+        (EvidenceResultStatus.PARTIAL, (_fact(),), ("v1",)),
+    ]:
+        with pytest.raises(ValidationError):
+            _result(status, facts, unanswered)
+
+
+def test_a_result_fits_only_its_request():
+    assert not _result(EvidenceResultStatus.ANSWERED, (_fact("v9"),)).fits(_request())
+    assert not _result(EvidenceResultStatus.FAILED).fits(_request(service_id="documents.cfr_procedures"))
+
+
+# -- plan additions ----------------------------------------------------------------------
+
+
+def _retrieval(request: EvidenceRequest, runnable=True) -> TaskNode:
+    return TaskNode(
+        node_id=f"retrieve.{request.claim_id or 'case'}.{request.service_id}",
+        kind=TaskKind.RETRIEVAL,
+        capability_id=request.service_id,
+        capability_version="1",
+        claim_id=request.claim_id,
+        scope=request.scope,
+        point_ids=request.point_ids,
+        request=request,
+        runnable=runnable,
+    )
+
+
+def _stage(node_id, kind, claim_id=None, scope=CLAIM) -> TaskNode:
+    return TaskNode(
+        node_id=node_id,
+        kind=kind,
+        capability_id=RESERVED_CAPABILITIES[kind],
+        capability_version="reserved",
+        claim_id=claim_id,
+        scope=scope,
+    )
+
+
+def test_retrieval_tasks_match_their_request():
+    request = _request()
+    assert _retrieval(request, runnable=False)
+    with pytest.raises(ValidationError, match="service, scope and claim"):
+        TaskNode(
+            node_id="n",
+            kind=TaskKind.RETRIEVAL,
+            capability_id="other",
+            capability_version="1",
+            claim_id="c1",
+            point_ids=("v1",),
+            request=request,
+        )
+    with pytest.raises(ValidationError, match="exactly its request's points"):
+        TaskNode(
+            node_id="n",
+            kind=TaskKind.RETRIEVAL,
+            capability_id="structured_data",
+            capability_version="1",
+            claim_id="c1",
+            request=request,
+        )
+
+
+def test_only_retrievals_carry_requests_or_can_be_not_runnable():
+    with pytest.raises(ValidationError, match="only a RETRIEVAL"):
+        TaskNode(
+            node_id="n",
+            kind=TaskKind.COVERAGE,
+            capability_id="c08.coverage",
+            capability_version="reserved",
+            runnable=False,
+        )
+    with pytest.raises(ValidationError, match="no claim or vertical"):
+        _stage("coverage.case", TaskKind.COVERAGE, claim_id="c1", scope=CASE)
+
+
+def test_plan_counts_its_runnable_retrievals():
+    nodes = (
+        _retrieval(_request(), runnable=False),
+        _retrieval(_request(service_id="documents.cfr_procedures")),
+        _stage("coverage.c1", TaskKind.COVERAGE, "c1"),
+    )
+    edges = tuple(TaskEdge(upstream=n.node_id, downstream="coverage.c1") for n in nodes[:2])
+    body = {
+        "run_id": "r",
+        "revision": 0,
+        "claim_set_hash": H,
+        "planner": PlannerSource.TEMPLATE,
+        "nodes": nodes,
+        "edges": edges,
+        "verification_ref": REF,
+        "routing_ref": REF,
+        "evidence_services_version": "evidence-services-1",
+    }
+    assert ExecutionPlan(**body, runnable_retrievals=1).topological_order()[-1] == "coverage.c1"
+    with pytest.raises(ValidationError, match="runnable_retrievals"):
+        ExecutionPlan(**body, runnable_retrievals=2)
+
+
+def test_a_valid_report_may_carry_warnings():
+    warning = ValidationIssue(code="OVER_BUDGET", message="3 runnable retrievals, limit 2")
+    assert PlanValidationReport(run_id="r", revision=0, valid=True, warnings=(warning,))

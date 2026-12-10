@@ -260,7 +260,18 @@ def _node(nid, kind=TaskKind.RETRIEVAL):
 
 
 def _plan(nodes, edges=()):
-    return ExecutionPlan(run_id="r", revision=0, claim_set_hash=H, planner=PlannerSource.TEMPLATE, nodes=nodes, edges=edges)
+    return ExecutionPlan(
+        run_id="r",
+        revision=0,
+        claim_set_hash=H,
+        planner=PlannerSource.TEMPLATE,
+        nodes=nodes,
+        edges=edges,
+        verification_ref="sha256:" + "1" * 64,
+        routing_ref="sha256:" + "2" * 64,
+        evidence_services_version="evidence-services-1",
+        runnable_retrievals=sum(1 for n in nodes if n.kind is TaskKind.RETRIEVAL and n.runnable),
+    )
 
 
 def test_plan_rejects_cycle():

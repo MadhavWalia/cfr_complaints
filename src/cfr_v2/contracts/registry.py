@@ -125,6 +125,57 @@ class EvidenceSourceTaxonomy(Contract):
         )
 
 
+SERVICE_ID_PATTERN = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
+
+
+class ServiceKind(StrEnum):
+    STRUCTURED_DATA = "STRUCTURED_DATA"  # the Structured Data Agent (all BigQuery tables)
+    DOCUMENT_SEARCH = "DOCUMENT_SEARCH"  # a LightRAG store
+    HISTORICAL_CALLS = "HISTORICAL_CALLS"
+    CORRESPONDENCE = "CORRESPONDENCE"  # Griffin
+
+
+class ServiceStatus(StrEnum):
+    AVAILABLE = "AVAILABLE"  # connected: tasks for it run
+    NOT_AVAILABLE = "NOT_AVAILABLE"  # not connected yet: tasks are planned, marked, never run
+
+
+class EvidenceService(Contract):
+    """One evidence service C05 can plan for (LDR-0047). C05 knows services, never tables or source types."""
+
+    service_id: str = Field(pattern=SERVICE_ID_PATTERN)
+    version: str = Field(min_length=1)
+    kind: ServiceKind
+    status: ServiceStatus
+    description: str = Field(min_length=1)  # model-facing: what this service can answer
+    examples: tuple[str, ...] = ()  # model-facing: example questions
+
+
+class EvidenceServiceRegistry(Contract):
+    """The evidence services (P4 registry, ``registry/evidence_services``), pinned by the release.
+
+    A service's status changes only in a new version, so a case is planned against the
+    services that existed when it was admitted.
+    """
+
+    version: str = Field(min_length=1)
+    services: tuple[EvidenceService, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> EvidenceServiceRegistry:
+        ids = [s.service_id for s in self.services]
+        if len(ids) != len(set(ids)):
+            raise ValueError("service ids must be unique")
+        return self
+
+    def get(self, service_id: str) -> EvidenceService | None:
+        return next((s for s in self.services if s.service_id == service_id), None)
+
+    def available(self, service_id: str) -> bool:
+        service = self.get(service_id)
+        return service is not None and service.status is ServiceStatus.AVAILABLE
+
+
 class ProgramRef(Contract):
     program_id: str = Field(min_length=1)
     version: str = Field(min_length=1)
@@ -140,7 +191,14 @@ class SkillPin(Contract):
 
 
 # Left out of the checksum when unset, so manifests pinned before each existed keep their checksum.
-_OPTIONAL_PINS = ("evidence_sources", "routing_verticals", "procedure_snapshot")
+_OPTIONAL_PINS = (
+    "evidence_sources",
+    "routing_verticals",
+    "procedure_snapshot",
+    "evidence_services",
+    "chc_snapshot",
+    "amex_policies_snapshot",
+)
 
 
 class ReleaseManifest(Contract):
@@ -156,7 +214,12 @@ class ReleaseManifest(Contract):
     # C04 (LDR-0021): the knowledge document defining the verticals, stored as an artifact, and
     # the procedure snapshot the LightRAG store was built from. None: the release can't route.
     routing_verticals: ArtifactRef | None = None
-    procedure_snapshot: ArtifactRef | None = None
+    procedure_snapshot: ArtifactRef | None = None  # also the documents.cfr_procedures service's snapshot
+    # C05 (LDR-0047): the evidence services registry version (registry/evidence_services/<version>.yaml);
+    # None: the release can't plan. The chc and amex-policies stores' snapshots, once they exist.
+    evidence_services: str | None = None
+    chc_snapshot: ArtifactRef | None = None
+    amex_policies_snapshot: ArtifactRef | None = None
     checksum: str = Field(pattern=SHA256_PATTERN)
 
     def _checksum_body(self) -> dict[str, Any]:
