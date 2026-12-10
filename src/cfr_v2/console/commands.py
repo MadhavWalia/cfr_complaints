@@ -761,6 +761,12 @@ REVIEWED = (
         "one row per claim, with its vertical, reasoning and the procedure sections it relied on",
         "Correct vertical",
     ),
+    (
+        "verification",
+        "Verification (C05)",
+        "one row per verification point, with its question, sources, services and sections, and one per claim",
+        "Useful points",
+    ),
 )
 WHICH = (("all", "All cases"), ("sample", "Random sample"), ("chosen", "Chosen cases"))
 CASES_MIN, CASES_MAX = 10, 500
