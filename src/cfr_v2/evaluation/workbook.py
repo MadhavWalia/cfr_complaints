@@ -70,6 +70,9 @@ class Sheet:
     name: str
     columns: tuple[Column, ...]
     key: tuple[str, ...]  # the headers that name a row; ("Ref",) where there is one
+    # Result columns an earlier version exported and this one no longer does. A workbook that still
+    # has them was fingerprinted with them, so the edit check counts them, in the workbook's order.
+    retired: tuple[str, ...] = ()
 
     @property
     def results(self) -> tuple[Column, ...]:
@@ -347,6 +350,10 @@ def _read_sheet(ws: Any, sheet: Sheet, fingerprints: Mapping, problems: list[Pro
         )
     found: list[Read] = []
     seen: set[str] = set()
+    compared_headers = [c.header for c in sheet.results if c.header not in sheet.key]
+    if any(h in index for h in sheet.retired):
+        wanted = set(compared_headers) | set(sheet.retired)
+        compared_headers = [h for h in header if h in wanted]
     for line, raw in enumerate(rows, start=2):
         values = {h: text(raw[i]) if i < len(raw) else None for h, i in index.items()}
         if not any(values.get(c.header) for c in sheet.columns):
@@ -358,7 +365,7 @@ def _read_sheet(ws: Any, sheet: Sheet, fingerprints: Mapping, problems: list[Pro
         seen.add(key)
         if checked:
             expected = fingerprints.get((sheet.name, key))
-            compared = [values.get(c.header) for c in sheet.results if c.header not in sheet.key]
+            compared = [values.get(h) for h in compared_headers]
             if expected is None:
                 problems.append(Problem(sheet.name, line, "not a row this export wrote (its key was changed?)"))
                 continue

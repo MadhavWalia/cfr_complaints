@@ -49,10 +49,10 @@ STAGES = (
         "pass2",
         "Pass 2",
         "Pass 2 (C02)",
-        "Pass 2 groups the allegations into claims and grounds them: account, event window, evidence needs. The review asks: are the claims right, and how they're grounded?",
+        "Pass 2 groups the allegations into claims and grounds them: account and event window. The review asks: are the claims right, and how they're grounded? Its verification points are reviewed under Verification.",
         (
-            "On claims, judge each claim (Y, Partly or N), its grouping, its account, its event window and its evidence needs. Pick a missing evidence source when one is.",
-            "On cases, give how many claims were missed (0 when none), and whether the other checks are right.",
+            "On claims, judge each claim (Y, Partly or N), its grouping, its account and its event window.",
+            "On cases, give how many claims were missed (0 when none).",
         ),
     ),
     StageView(

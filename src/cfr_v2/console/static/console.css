@@ -664,7 +664,28 @@ pre.log::selection { background: var(--selection-bg); color: var(--selection-tex
 .items > li { padding-left: var(--s3); border-left: 1px solid var(--border-regular); max-width: var(--measure); }
 .tags { font-size: 0.875rem; color: var(--text-subtle); margin-top: 2px; }
 .needs { margin: var(--s2) 0 0; padding-left: var(--s4); display: grid; gap: 2px; }
-.needs > li.point + li.point { margin-top: var(--s2); }  /* a C05 point: question, then what it tests and where */
+/* C05 verification points: one accordion each inside "Show verification points", a level below the
+   Panel accordion (as AILN's document chunks): 14 px 600 heading (the id, then the services), the
+   question as a one-line preview, dividers on top, the 32 px Tint circle and chevron. */
+.points { list-style: none; margin: var(--s2) 0 0; padding: 0 0 0 var(--s4); }
+.point-fold { border-top: 1px solid var(--border-subtle); }
+.points > li:last-child .point-fold { border-bottom: 1px solid var(--border-subtle); }
+.point-fold > summary { position: relative; display: grid; gap: 2px; min-height: 3rem; padding: var(--s2) var(--s7) var(--s2) 0; cursor: pointer; list-style: none; }
+.point-fold > summary::-webkit-details-marker { display: none; }
+.point-fold > summary:focus-visible { outline-offset: -2px; border-radius: var(--radius); }
+.point-fold > summary::before { content: ""; position: absolute; right: 0; top: 50%; translate: 0 -50%; width: 2rem; height: 2rem; border-radius: 50%; }
+.point-fold > summary:hover::before { background: var(--tertiary-bg-hover); }
+.point-fold > summary:active::before { background: var(--tertiary-bg-pressed); }
+.point-fold > summary::after { content: ""; position: absolute; right: 0.5rem; top: 50%; translate: 0 -50%; width: 1rem; height: 1rem; background: var(--text-link);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 6l4.5 4.5L12.5 6' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 1rem no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 6l4.5 4.5L12.5 6' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 1rem no-repeat; }
+.point-fold[open] > summary::after { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 10l4.5-4.5L12.5 10' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 10l4.5-4.5L12.5 10' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.point-title { font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; color: var(--text-emphasis); overflow-wrap: anywhere; }
+.point-title .services { font-weight: 400; color: var(--text-subtle); }
+.point-preview { font-size: 0.875rem; color: var(--text-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.point-fold[open] .point-preview { display: none; }
+.point-body { display: grid; gap: var(--s1); padding: 0 0 var(--s3); }
+.point-body > p { margin: 0; }
 .route { margin-top: var(--s2); }
 .vertical { font-weight: 600; color: var(--text-emphasis); }
 .why { margin-top: var(--s1); color: var(--text-subtle); max-width: var(--measure); }
