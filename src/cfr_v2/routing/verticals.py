@@ -10,11 +10,14 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 UNMAPPED_NAME = "UNMAPPED OPERATIONAL RISK"  # a taxonomy-gap marker, not a vertical (HD-18)
 _INDEX = "## VERTICAL INDEX"
 _ENTRY = re.compile(r"^\*\*([^*:(]+?)\s*(?:\(([^)]*)\))?\s*:\*\*", re.MULTILINE)
+_RULES = "## VERTICAL RULES"
+_HEADING = re.compile(r"^(#{2,3})\s+([^(\n]+?)\s*(?:\([^)\n]*\))?\s*$", re.MULTILINE)
 
 
 class VerticalDocumentError(ValueError):
@@ -39,6 +42,37 @@ class VerticalCatalog:
     @property
     def ids(self) -> tuple[str, ...]:
         return tuple(v.vertical_id for v in self.verticals)
+
+    @cached_property
+    def parts(self) -> dict[str, str]:
+        """Each vertical's own part of the document (C05 verification, LDR-0046): from its heading
+        under ``## VERTICAL RULES`` (``## HOLD`` or ``### RLA (RESPONSIBLE LENDING ACTIONS)``) to the
+        next heading that names a vertical or UNMAPPED, or the next ``##`` heading. A vertical with
+        no heading of its own is absent."""
+        start = self.text.find(_RULES)
+        if start < 0:
+            return {}
+        body = self.text[start + len(_RULES) :]
+        names = {*self.ids, UNMAPPED_NAME}
+        headings = list(_HEADING.finditer(body))
+        found: dict[str, str] = {}
+        for i, heading in enumerate(headings):
+            name = heading.group(2).strip()
+            if name not in self.ids or name in found:
+                continue
+            end = len(body)
+            for later in headings[i + 1 :]:
+                if later.group(2).strip() in names or later.group(1) == "##":
+                    end = later.start()
+                    break
+            found[name] = body[heading.start() : end].strip()
+        return found
+
+    def part(self, vertical_id: str) -> str:
+        found = self.parts.get(vertical_id)
+        if not found:
+            raise VerticalDocumentError(f"the document has no rules section for {vertical_id!r}")
+        return found
 
     @classmethod
     def parse(cls, text: str) -> VerticalCatalog:
