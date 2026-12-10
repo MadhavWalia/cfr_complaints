@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% if running %}({{ running }} running) {% endif %}{% block title %}{{ title or "Pipeline" }}{% endblock %} · CFR console</title>
   <meta name="csrf-token" content="{{ csrf }}">
-  <meta name="theme-color" content="#F7F8F9" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#333333" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F4F4F4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#00081F" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="{{ url_for('static', path='favicon.svg') }}" type="image/svg+xml">
   <script>
     try { const t = localStorage.getItem("cfr-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}
@@ -30,7 +30,6 @@
     <symbol id="i-minus" viewBox="0 0 20 20"><path d="M4.5 10h11"/></symbol>
     <symbol id="i-plus" viewBox="0 0 20 20"><path d="M4.5 10h11M10 4.5v11"/></symbol>
     <symbol id="i-close" viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></symbol>
-    <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11A5.5 5.5 0 0 0 8 2.5Z" fill="currentColor"/></symbol>
     <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></symbol>
     <symbol id="i-pipeline" viewBox="0 0 16 16"><circle cx="3" cy="8" r="1.75"/><circle cx="8" cy="8" r="1.75"/><circle cx="13" cy="8" r="1.75"/><path d="M4.75 8h1.5M9.75 8h1.5"/></symbol>
     <symbol id="i-jobs" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="m5 6.5 2 1.5-2 1.5M8.5 10.5H11"/></symbol>
@@ -53,15 +52,21 @@
       <nav id="rail-nav" aria-label="Areas">
         <ul>
           {% for path, label in areas %}
-          <li><a class="area" href="{{ path }}"{% if current == path or (path != "/" and current.startswith(path ~ "/")) %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-{{ 'pipeline' if path == '/' else path[1:] }}"/></svg><span>{{ label }}</span></a></li>
+          <li><a class="area" href="{{ path }}"{% if current == path or (path != "/" and current.startswith(path ~ "/")) %} aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-{{ 'pipeline' if path == '/' else path[1:] }}"/></svg><span>{{ label }}</span>{% if path == "/jobs" and running %}<span class="nbadge" aria-hidden="true">{{ running }}</span><span class="visually-hidden">, {{ running }} running</span>{% endif %}</a></li>
           {% endfor %}
         </ul>
       </nav>
       <div class="foot">
-        {% if running %}<a class="running" href="/jobs?status=running"><span class="pill running">{{ running }}</span> running</a>{% endif %}
         <p class="release">New cases use<b class="mono">{{ release_id }}</b></p>
         <a href="{{ grafana_url }}" target="_blank" rel="noopener">Grafana <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg><span class="visually-hidden">(opens a new tab)</span></a>
-        <button type="button" data-theme-toggle aria-label="Switch theme"><svg class="icon" aria-hidden="true"><use href="#i-theme"/></svg><span data-theme-label>Theme</span></button>
+        <div class="theme" data-theme-control hidden>
+          <span id="theme-label">Theme</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="theme-label">
+            {% for value, label in (("system", "Auto"), ("light", "Light"), ("dark", "Dark")) %}
+            <label><input type="radio" name="theme" value="{{ value }}"{% if value == "system" %} checked{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-tick"/></svg>{{ label }}{% if value == "system" %}<span class="visually-hidden"> (follow the system)</span>{% endif %}</label>
+            {% endfor %}
+          </div>
+        </div>
       </div>
     </header>
     <main id="main" tabindex="-1">

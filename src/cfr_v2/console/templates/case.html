@@ -34,6 +34,7 @@
 {% endif %}
 {% endmacro %}
 {% block main %}
+<p class="back-link"><a href="/cases" aria-label="Back to Cases"><svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg>Cases</a></p>
 <div class="head">
   <h1>Case <span class="mono-h">{{ run.row.case_no }}</span></h1>
   {% if trace_url %}
@@ -45,7 +46,7 @@
 </div>
 {% set admitted = run.events | selectattr("state", "equalto", "ADMITTED") | first %}
 {% if admitted and admitted.detail.rerun_of %}
-<p class="notice slim" role="note">A re-run of <a class="mono" href="/cases/{{ admitted.detail.rerun_of }}">{{ admitted.detail.rerun_of[:8] }}…</a> from <span class="mono">{{ admitted.detail["from"] }}</span>: the stages before it are that run's results.</p>
+<p class="notice slim" role="note">A re-run of <a class="mono" href="/cases/{{ admitted.detail.rerun_of }}">{{ admitted.detail.rerun_of[:8] }}…</a> from <span class="mono">{{ admitted.detail["from"] }}</span>: the stages before it are that run's results.<button class="close" type="button" data-dismiss><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg><span class="visually-hidden">Dismiss</span></button></p>
 {% endif %}
 {% if run.retired %}
 <div class="notice caution" role="status">

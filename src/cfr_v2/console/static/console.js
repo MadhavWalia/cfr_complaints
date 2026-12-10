@@ -1,17 +1,21 @@
-// Theme toggle (light, dark, or the system's) and the narrow-screen menu. Nothing else.
+// Theme: Auto, Light or Dark (a DLS Segmented Control in the sidebar's foot), kept per browser;
+// Auto follows the system. And the narrow-screen menu.
 (() => {
+  const KEY = "cfr-theme";
   const root = document.documentElement;
-  const label = document.querySelector("[data-theme-label]");
-  const system = () => (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  const current = () => root.dataset.theme || system();
-  const show = () => { if (label) label.textContent = current() === "dark" ? "Light theme" : "Dark theme"; };
-  document.querySelector("[data-theme-toggle]")?.addEventListener("click", () => {
-    const next = current() === "dark" ? "light" : "dark";
-    root.dataset.theme = next;
-    try { localStorage.setItem("cfr-theme", next); } catch (e) {}
-    show();
-  });
-  show();
+  const control = document.querySelector("[data-theme-control]");
+  if (control) {
+    let saved = "system";
+    try { saved = localStorage.getItem(KEY) || "system"; } catch (e) {}
+    const radio = control.querySelector(`input[value="${saved}"]`);
+    if (radio) radio.checked = true;
+    control.hidden = false;
+    control.addEventListener("change", (event) => {
+      const value = event.target.value;
+      if (value === "system") delete root.dataset.theme; else root.dataset.theme = value;
+      try { if (value === "system") localStorage.removeItem(KEY); else localStorage.setItem(KEY, value); } catch (e) {}
+    });
+  }
 
   const rail = document.getElementById("rail");
   const toggle = document.querySelector("[data-menu]");
@@ -339,3 +343,25 @@
   });
   update();
 })();
+
+// A dismissible notice's close button removes it.
+document.addEventListener("click", (event) => {
+  const button = event.target.closest?.("[data-dismiss]");
+  if (button) button.closest(".notice")?.remove();
+});
+
+// Confirmation dialogs: a button with data-open-dialog opens its <dialog> as a modal, on its
+// secondary (safe) button; "Keep" closes it; focus returns to the opener.
+document.addEventListener("click", (event) => {
+  const opener = event.target.closest?.("[data-open-dialog]");
+  if (opener) {
+    const dialog = document.getElementById(opener.dataset.openDialog);
+    if (!dialog) return;
+    event.preventDefault();
+    dialog.showModal();
+    dialog.querySelector("[data-focus]")?.focus();
+    dialog.addEventListener("close", () => opener.focus(), { once: true });
+    return;
+  }
+  if (event.target.closest?.("[data-close-dialog]")) event.target.closest("dialog")?.close();
+});

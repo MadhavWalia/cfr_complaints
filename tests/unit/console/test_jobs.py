@@ -243,7 +243,7 @@ def test_a_running_job_shows_its_progress_and_the_count_of_running_jobs(tmp_path
         assert '<progress max="10" value="3"' in journal and "3 of 10" in journal
         page = client.get(f"/jobs/{job.id}").text
         assert "<title>(1 running) Snapshot · pdfs · CFR console</title>" in page
-        assert 'href="/jobs?status=running"' in page and "30%" in page and "every 5s" in page
+        assert '<span class="nbadge" aria-hidden="true">1</span>' in page and "30%" in page and "every 5s" in page
         assert "Tell Me When It Ends" in page
     finally:
         runner.stop(job.id, force=True)

@@ -1,10 +1,34 @@
 {% extends "base.html" %}
 {% block main %}
+<p class="back-link"><a href="/jobs" aria-label="Back to Jobs"><svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg>Jobs</a></p>
 <div class="head">
   <h1>{{ job.title }}</h1>
   <div class="actions"><a class="btn secondary" href="/jobs/{{ job.id }}/log.txt" download>Download the Log</a></div>
 </div>
 {% include "_job_head.html" %}
+{# Outside the head, which re-renders while the job runs: an open dialog would be swapped away. #}
+<dialog class="confirm" id="dialog-force-stop" aria-labelledby="dialog-force-stop-title" aria-describedby="dialog-force-stop-text">
+  <form method="post" action="/jobs/{{ job.id }}/stop">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="force" value="1">
+    <h2 id="dialog-force-stop-title">Force stop this job?</h2>
+    <p id="dialog-force-stop-text">It ends at once, without finishing its current step. What it had already written stays.</p>
+    <div class="actions">
+      <button class="btn danger" type="submit">Force Stop</button>
+      <button class="btn secondary" type="button" data-close-dialog data-focus>Keep It Running</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="confirm" id="dialog-delete" aria-labelledby="dialog-delete-title" aria-describedby="dialog-delete-text">
+  <form method="post" action="/jobs/{{ job.id }}/delete">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h2 id="dialog-delete-title">Delete this job?</h2>
+    <p id="dialog-delete-text">Its log, uploads and output files are deleted. This can't be undone.</p>
+    <div class="actions">
+      <button class="btn danger" type="submit">Delete the Job</button>
+      <button class="btn secondary" type="button" data-close-dialog data-focus>Keep It</button>
+    </div>
+  </form>
+</dialog>
 {% if inputs %}
 <section class="section files" aria-labelledby="in-h">
   <h2 id="in-h">Files it was given</h2>
