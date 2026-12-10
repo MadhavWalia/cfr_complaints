@@ -4,6 +4,7 @@
 {% macro words(value) %}{{ (value or "") | replace("_", " ") | lower | capitalize }}{% endmacro %}
 {% macro section(p) %}<li>{{ p.file_name }} · {{ p.section_title }} <span class="muted">p. {{ p.page_start }}{% if p.page_end != p.page_start %}–{{ p.page_end }}{% endif %}</span></li>{% endmacro %}
 {% macro show(what, n=none) %}<summary><span class="when-closed">Show</span><span class="when-open">Hide</span> {{ what }}{% if n is not none %} <span class="count">({{ n }})</span>{% endif %}</summary>{% endmacro %}
+{% macro point(p) %}<li class="point"><p><span class="mono muted">{{ p.point_id }}</span> {{ p.question }}</p>{% if p.proposition %}<p class="tags">Tests: {{ p.proposition }}</p>{% endif %}<p class="tags mono">{{ p.services | join(", ") }}</p></li>{% endmacro %}
 {% macro claim_accounts(c, customer) %}{% set refs = c.account_refs or [] %}{% set res = c.account_resolution or "NONE" %}
 {%- if res == "NOT_APPLICABLE" %}not about an account
 {%- elif not refs %}no account named
@@ -147,6 +148,47 @@
         {% if c.sections_seen %}<details class="fold">{{ show("all sections it was shown", c.sections_seen | length) }}
         <ul class="needs">{% for p in c.sections_seen %}{{ section(p) }}{% endfor %}</ul></details>{% endif %}
       </li>{% endfor %}</ul>
+      {% elif stage.task == "c05.verification" %}
+      {% set points = data.points or [] %}
+      <ul class="items">{% for c in data.claims %}<li>
+        <p>{{ claim_text(c.claim_id) }}</p>
+        {% if c.outcome == "VERIFIED" %}
+          {% set own = points | selectattr("claim_id", "equalto", c.claim_id) | list %}
+          <p class="route"><span class="vertical">{{ c.vertical_id }}</span> <span class="muted">{{ own | length }} point{{ "" if own | length == 1 else "s" }}</span></p>
+          {% if own %}<details class="fold">{{ show("verification points", own | length) }}
+          <ul class="needs">{% for p in own %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
+        {% else %}
+          <p class="route"><span class="vertical">No vertical</span> <span class="muted">its requests and agent statements go to the case-level check</span></p>
+        {% endif %}
+      </li>{% endfor %}
+      {% if data.case_level_items %}
+      {% set case_points = points | selectattr("claim_id", "none") | list %}
+      <li>
+        <p>Case-level check</p>
+        <p class="tags">{{ data.case_level_items | length }} request{{ "" if data.case_level_items | length == 1 else "s" }} or agent statement{{ "" if data.case_level_items | length == 1 else "s" }} no vertical reviews: linked to no claim, or only to claims with no vertical</p>
+        <p class="route"><span class="muted">{{ case_points | length }} point{{ "" if case_points | length == 1 else "s" }}</span></p>
+        {% if case_points %}<details class="fold">{{ show("verification points", case_points | length) }}
+        <ul class="needs">{% for p in case_points %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
+      </li>
+      {% endif %}</ul>
+      {% if data.findings %}<p class="muted">Corrected by the checks: {% for f in data.findings %}{{ words(f.issue) }}{% if f.ref %} <span class="mono">{{ f.ref }}</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+      {% elif stage.task == "c05.planning" and plan %}
+      <p class="tags">{{ plan.tasks }} tasks · {{ plan.retrievals }} retrieval{{ "" if plan.retrievals == 1 else "s" }}, {{ plan.runnable }} can run now</p>
+      {% if not plan.branches %}<p class="muted">Nothing to investigate: no claim has a vertical and there is no case-level check.</p>{% endif %}
+      <ul class="items">{% for b in plan.branches %}<li>
+        <p>{% if b.claim_id %}{{ claim_text(b.claim_id) }}{% else %}Case-level check{% endif %}</p>
+        {% if b.vertical %}<p class="route"><span class="vertical">{{ b.vertical }}</span></p>{% endif %}
+        {% if b.points %}<details class="fold">{{ show("verification points", b.points | length) }}
+        <ul class="needs">{% for p in b.points %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
+        {% if b.retrievals %}
+        <p class="tags">Retrievals</p>
+        <ul class="needs">{% for r in b.retrievals %}<li><span class="mono">{{ r.capability_id }}</span> {% if r.runnable %}<span class="badge information">Can run</span>{% else %}<span class="badge">Not connected yet</span>{% endif %} <span class="muted">for {{ r.point_ids | join(", ") }}</span></li>{% endfor %}</ul>
+        {% else %}<p class="tags">No retrievals: nothing to check was written for it.</p>{% endif %}
+        <p class="tags">Then coverage, assessment and critique (not built yet).</p>
+      </li>{% endfor %}</ul>
+      <p class="muted">Then, for the case: reconciliation, aggregation and the publication check (not built yet).</p>
+      {% if plan.injected %}<p class="muted">Added by the controller: {% for i in plan.injected %}<span class="mono">{{ i }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+      {% if plan.warnings %}<p class="muted">Warnings: {% for w in plan.warnings %}{{ w }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
       {% endif %}
       <details class="raw">{{ show("JSON") }}
         <pre class="log">{{ data | tojson(indent=2) }}</pre>

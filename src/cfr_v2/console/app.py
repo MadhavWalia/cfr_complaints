@@ -628,6 +628,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             claims=claims,
             baseline=baseline,
             customer=cases.customer_data(pass2, baseline) if isinstance(pass2, dict) else None,
+            plan=cases.plan_view(results),
             trace_url=cases.trace_url(settings.grafana_url, run),
             logs_url=cases.logs_url(settings.grafana_url, run),
         )

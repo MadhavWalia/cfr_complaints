@@ -36,7 +36,7 @@ class VerificationContext:
     """What verification needs from the run's release: the verticals, the snapshot's section texts
     (routing's ``procedures_ref``) and the evidence services."""
 
-    catalog: VerticalCatalog
+    catalog: VerticalCatalog | None  # None when no claim was routed: nothing needs the verticals
     sections: Mapping[SectionKey, SectionText]
     registry: EvidenceServiceRegistry
 
@@ -49,6 +49,7 @@ async def verify_case(
     lm: dspy.LM,
     *,
     trace_id: str | None = None,
+    run_id: str | None = None,
 ) -> VerificationSet:
     from cfr_v2.llm.dspy_lm import ProgramCall, run_program
 
@@ -69,10 +70,12 @@ async def verify_case(
             trace_id=trace_id,
         )
 
+    routed = [r for r in routing.claims if r.outcome is ClaimRoutingOutcome.ROUTED]
+    if routed and context.catalog is None:
+        raise ValueError("routed claims need the vertical definitions")
     calls = [
         claim_call(claim_set, r, context.catalog.part(r.candidates[0].vertical_id), context.sections, services)
-        for r in routing.claims
-        if r.outcome is ClaimRoutingOutcome.ROUTED
+        for r in routed
     ]
     items = case_level_items(claim_set, routing)
     case = case_call(claim_set, items, services) if items else None
@@ -124,6 +127,7 @@ async def verify_case(
         case_items=items,
         case_checked=case_task.result() if case_task else None,
         registry=registry,
-        verticals_sha256=context.catalog.sha256,
+        verticals_sha256=context.catalog.sha256 if context.catalog else None,
         program_version=VERIFY_VERSION,
+        run_id=run_id,
     )

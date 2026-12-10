@@ -77,7 +77,7 @@ def test_killed_worker_resumes_without_duplicate_commits(tmp_path, runtime_setti
     assert attempt["attributes"]["cfr.reclaimed"] is True
     assert attempt["attributes"]["cfr.executor"] == "recovery-worker"
     stages = [s for s in _spans(second_spans) if s["name"].startswith("stage.")]
-    assert [s["attributes"]["cfr.stage"] for s in stages] == ["c04.routing", "c05.planning"]  # c02, c03 skipped
+    assert [s["attributes"]["cfr.stage"] for s in stages] == ["c04.routing", "c05.verification", "c05.planning"]  # c02, c03 skipped
     assert all(s["trace_id"] == admit["trace_id"] for s in stages)
 
 

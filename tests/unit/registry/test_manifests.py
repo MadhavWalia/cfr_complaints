@@ -142,7 +142,6 @@ def test_phase_e_release_routes_with_a_pinned_document_and_snapshot():
 
 
 def test_phase_f_release_differs_from_phase_e_only_in_the_routing_version():
-    from cfr_v2.intake.settings import IntakeSettings
     from cfr_v2.runtime.stages import STAGES
 
     registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
@@ -157,4 +156,21 @@ def test_phase_f_release_differs_from_phase_e_only_in_the_routing_version():
         e.procedure_snapshot,
         e.evidence_sources,
     )
-    assert IntakeSettings().release_id == "cfr-v2-phase-f"
+
+
+def test_phase_h_release_adds_c05_to_phase_g_with_the_new_snapshot():
+    from cfr_v2.intake.settings import IntakeSettings
+    from cfr_v2.runtime.stages import STAGES
+
+    registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
+    g, h = registry.load("cfr-v2-phase-g"), registry.load("cfr-v2-phase-h")
+    before, after = ({p.program_id: p for p in m.programs} for m in (g, h))
+    assert {k for k in after if after.get(k) != before.get(k)} == {"c05.verification", "c05.planning"}
+    code = {s.logical_task_id: s.program_version for s in STAGES}
+    assert (after["c05.verification"].version, after["c05.planning"].version) == (
+        code["c05.verification"],
+        code["c05.planning"],
+    )
+    assert h.evidence_services == "evidence-services-1" and g.evidence_services is None
+    assert h.procedure_snapshot != g.procedure_snapshot and h.routing_verticals == g.routing_verticals
+    assert IntakeSettings().release_id == "cfr-v2-phase-h"

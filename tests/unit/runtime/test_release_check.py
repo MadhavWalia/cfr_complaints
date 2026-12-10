@@ -31,16 +31,18 @@ def test_the_default_release_matches_the_stages_this_code_runs():
 
 def test_an_older_release_names_what_differs():
     manifest = REGISTRY.load("cfr-v2-phase-d")
-    [mismatch] = stage_mismatches(manifest)
-    assert (mismatch.stage, mismatch.code_version, mismatch.release_version) == (
-        "c04.routing",
-        "route-2",
-        "placeholder-0",
-    )
+    found = {m.stage: (m.code_version, m.release_version) for m in stage_mismatches(manifest)}
+    assert found == {
+        "c04.routing": ("route-2", "placeholder-0"),
+        "c05.verification": ("verify-1", None),
+        "c05.planning": ("plan-1", "placeholder-0"),
+    }
     with pytest.raises(IncompatibleReleaseError, match="c04.routing: code runs route-2, release pins placeholder-0"):
         require_compatible(manifest)
-    [routing] = stage_mismatches(REGISTRY.load("cfr-v2-phase-e"))  # before c04.keywords (LDR-0044)
-    assert (routing.code_version, routing.release_version) == ("route-2", "route-1")
+    routing = next(m for m in stage_mismatches(REGISTRY.load("cfr-v2-phase-e")) if m.stage == "c04.routing")
+    assert (routing.code_version, routing.release_version) == ("route-2", "route-1")  # before c04.keywords (LDR-0044)
+    g = {m.stage: m.release_version for m in stage_mismatches(REGISTRY.load("cfr-v2-phase-g"))}
+    assert g == {"c05.verification": None, "c05.planning": "placeholder-0"}  # before C05 (phase H)
     missing = {m.stage: m.release_version for m in stage_mismatches(REGISTRY.load("cfr-v2-phase-b"))}
     assert missing["c02.pass1"] is None  # phase B named one c02.understanding program
 
@@ -53,13 +55,13 @@ def _resolve(ref):
 
 def test_a_worker_sees_the_queue_by_release_and_what_it_cannot_run():
     rows = [
-        ("cfr-v2-phase-f@1", "QUEUED", 3),
+        ("cfr-v2-phase-h@1", "QUEUED", 3),
         ("cfr-v2-phase-d@2", "QUEUED", 8000),
         ("cfr-v2-phase-d@2", "RUNNING", 17),
         ("spike@0", "QUEUED", 1),
     ]
     releases = {r.manifest_ref: r for r in assess_queue(rows, _resolve)}
-    assert releases["cfr-v2-phase-f@1"].compatible and releases["cfr-v2-phase-f@1"].queued == 3
+    assert releases["cfr-v2-phase-h@1"].compatible and releases["cfr-v2-phase-h@1"].queued == 3
     old = releases["cfr-v2-phase-d@2"]
     assert (old.queued, old.running, old.compatible) == (8000, 17, False)
     assert releases["spike@0"].unknown
@@ -71,7 +73,7 @@ def test_a_worker_sees_the_queue_by_release_and_what_it_cannot_run():
 
 def test_nothing_queued_or_only_current_work_is_fine_up_to_the_cap():
     assert queue_problems(assess_queue([], _resolve)) == []
-    current = assess_queue([("cfr-v2-phase-f@1", "QUEUED", 12)], _resolve)
+    current = assess_queue([("cfr-v2-phase-h@1", "QUEUED", 12)], _resolve)
     assert queue_problems(current) == [] and over_cap(current, None) is None
     assert over_cap(current, 12) is None
     assert over_cap(current, 10) == "12 jobs queued, more than --max-queued 10"

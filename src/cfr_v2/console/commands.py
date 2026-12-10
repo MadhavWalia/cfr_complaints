@@ -432,6 +432,7 @@ RERUN_STAGES = (  # the stages a run can be re-run from, in order (LDR-0045): in
     ("c02.pass2", "Pass 2"),
     ("c03.primary_selection", "Selection"),
     ("c04.routing", "Routing"),
+    ("c05.verification", "Verification"),
     ("c05.planning", "Planning"),
 )
 RUNS_FILE = "runs.txt"  # the selected runs' ids, in a Cases action job's inputs/

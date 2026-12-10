@@ -133,8 +133,9 @@ def build_set(
     case_items: Sequence[CaseLevelItem],
     case_checked: Checked | None,
     registry: EvidenceServiceRegistry,
-    verticals_sha256: str,
+    verticals_sha256: str | None,
     program_version: str,
+    run_id: str | None = None,
 ) -> VerificationSet:
     by_claim = {c.claim_id: c for c in claims}
     routed_as = {r.claim_id: r.outcome for r in routing.claims}
@@ -177,7 +178,7 @@ def build_set(
         add(case_checked, VerificationScope.CASE, None)
     return VerificationSet(
         case_id=claim_set.case_id,
-        run_id=claim_set.run_id,
+        run_id=run_id or claim_set.run_id,  # a re-run's claim set is the source run's
         claim_set_hash=claim_set.claim_set_hash,
         routing_ref=routing_ref,
         program_version=program_version,

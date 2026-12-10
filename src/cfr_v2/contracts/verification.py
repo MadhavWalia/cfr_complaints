@@ -131,7 +131,7 @@ class VerificationSet(Contract):
     program_id: str = "c05.verification"
     program_version: str = Field(min_length=1)
     evidence_services_version: str = Field(min_length=1)
-    verticals_sha256: str = Field(pattern=SHA256_PATTERN)
+    verticals_sha256: str | None = Field(default=None, pattern=SHA256_PATTERN)  # None: no claim was routed, so none read
     claims: tuple[ClaimVerification, ...]
     case_level_items: tuple[CaseLevelItem, ...] = ()
     points: tuple[VerificationPoint, ...] = ()

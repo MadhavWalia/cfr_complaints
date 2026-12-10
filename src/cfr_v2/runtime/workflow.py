@@ -35,7 +35,7 @@ from cfr_v2.telemetry import (
 
 from . import jobs, metrics
 from .context import Runtime
-from .stages import FINAL_STATE, STAGES, Stage, StageInput
+from .stages import FINAL_STATE, STAGES, PermanentStageError, Stage, StageInput
 
 logger = get_logger(__name__)
 
@@ -196,6 +196,9 @@ def _produce(
                 if exc.task_status is TaskStatus.FAILED_PERMANENT:
                     raise StageFailedError(stage.logical_task_id) from exc
                 raise
+            except PermanentStageError as exc:  # a retry gives the same answer: fail now
+                add_event(produce_span, "gave_up", attempt=attempt, error_type=type(exc).__name__)
+                raise StageFailedError(stage.logical_task_id) from exc
             except Exception as exc:  # handler or upload; retried, then the run fails
                 error = type(exc).__name__
                 add_event(produce_span, "retry" if attempt < settings.step_max_attempts else "gave_up", attempt=attempt, error_type=error)

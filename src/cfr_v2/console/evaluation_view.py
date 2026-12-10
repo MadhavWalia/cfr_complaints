@@ -92,7 +92,7 @@ STAGES = (
         "planning",
         "Planning",
         "Planning (C05)",
-        "Planning isn't built yet: C05 writes a placeholder plan, so there is nothing to review. Its review appears here once C05 writes real plans.",
+        "Planning has nothing to review: it builds each case's plan from the verification points by fixed rules, with no model. A case's page shows its plan; the points themselves are reviewed under Verification.",
         built=False,
     ),
 )
