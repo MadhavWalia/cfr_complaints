@@ -120,6 +120,7 @@ class VerificationFinding(Contract):
 
     issue: VerificationIssue
     ref: str | None = None  # a point, claim, origin, section or service id
+    claim_id: str | None = None  # the claim whose call it came from; None for the case-level call
 
 
 class VerificationSet(Contract):

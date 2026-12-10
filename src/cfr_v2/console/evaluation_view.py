@@ -78,6 +78,17 @@ STAGES = (
         ),
     ),
     StageView(
+        "verification",
+        "Verification",
+        "Verification (C05)",
+        "C05 writes the verification points for each routed claim, and a case-level check of the requests and statements no vertical reviews. The review asks: are the points useful, and complete?",
+        (
+            "On points, judge each one: Useful? (would an investigator check this, for this claim?) and Services right? (Y, Partly or N). Missing service, Neutral? and Query good? are optional.",
+            "On claims, say whether the points are complete and give how many checks are missing (0 when none). That is what estimates recall.",
+            "Points marked (not connected) name a service that can't run yet: judge whether it's the right place to look all the same.",
+        ),
+    ),
+    StageView(
         "planning",
         "Planning",
         "Planning (C05)",
