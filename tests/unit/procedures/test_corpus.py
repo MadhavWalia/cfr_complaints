@@ -289,6 +289,18 @@ def test_a_failed_document_gives_a_failing_exit_code(tmp_path, monkeypatch, caps
     assert "could not prepare" in capsys.readouterr().out
 
 
+def test_a_snapshot_with_a_pdf_left_out_is_saved_and_succeeds(folder, monkeypatch, capsys):
+    """The console offers only snapshots from jobs that succeeded: a PDF left out is listed, not a failure."""
+    store = InMemoryArtifactStore()
+    monkeypatch.setattr(cli, "_store", lambda: store)
+    monkeypatch.setattr(cli, "_masker", lambda: RegexMasker([NAME]))
+    monkeypatch.setattr(cli, "_register", lambda stored: None)
+    (folder / "bad.pdf").write_bytes(b"not a pdf")
+    assert cli.main(["snapshot", str(folder)]) == 0
+    printed = capsys.readouterr().out
+    assert "could not prepare (left out):\n  bad.pdf:" in printed and "\nsnapshot: sha256:" in printed
+
+
 def test_confluence_from_the_command_line_explains_itself(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_masker", lambda: RegexMasker())
     assert cli.main(["extract", "--confluence"]) == 1

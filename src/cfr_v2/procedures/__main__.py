@@ -276,7 +276,7 @@ def run_snapshot(args: argparse.Namespace) -> int:
     if result.added is not None:
         print_added(result)
     print(f"\nsnapshot: {result.ref}")
-    return 1 if result.snapshot.failures else 0
+    return 0  # saved; PDFs left out are listed above, not a failure
 
 
 def print_added(result: SnapshotResult) -> None:
