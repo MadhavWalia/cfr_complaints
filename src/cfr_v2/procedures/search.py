@@ -38,6 +38,20 @@ class Passage:
     def text(self) -> str:
         return f"Procedure: {self.document.name}\nSection: {self.section.title}\n\n{self.section.text}"
 
+    # What ``SectionMatcher`` and the search know a passage by (CHC passages have the same, LDR-0050)
+    @property
+    def key(self) -> str:
+        return passage_id(self)
+
+    @property
+    def document_id(self) -> str:
+        return procedure_id(self.document.source_sha256)
+
+    @property
+    def document_name(self) -> str:
+        """The ``file_path`` its document is stored with."""
+        return self.document.name
+
 
 def passage_id(passage: Passage) -> str:
     """``p-<source sha256[:16]>-<section NNNN>``: a passage's id in a store built a section per document."""

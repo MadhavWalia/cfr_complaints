@@ -17,6 +17,9 @@ section, pages or dates, so a hit is matched to the pinned snapshot's passages:
 A chunk that matches none of these is dropped by the caller and counted. No model call; no LightRAG
 import, so tests need neither.
 
+CHC passages (LDR-0050) are matched the same way: anything with ``text``, ``key`` (its passage id),
+``document_id`` (``p-…`` or ``a-…`` and 16 hex) and ``document_name`` (its document's ``file_path``).
+
 LightRAG cleans text before storing it (``sanitize_text_for_encoding``: trimmed, HTML entities
 unescaped, surrogates and control characters other than tab and newlines removed), so both sides are
 cleaned the same way before they are compared. A build joins a procedure's sections with
@@ -33,11 +36,9 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
-from .search import Passage, passage_id, procedure_id
-
-_CHUNK_OF = re.compile(r"(p-[0-9a-f]{16})-chunk-\d+")
+_CHUNK_OF = re.compile(r"([a-z]-[0-9a-f]{16})-chunk-\d+")
 SECTION_SEPARATOR = "\n\n<<cfr:section>>\n\n"
 # As LightRAG 1.5's sanitize_text_for_encoding (utils.py): surrogates and non-characters, then control
 # characters other than \t, \n and \r.
@@ -63,6 +64,17 @@ def cleaned(text: str) -> str:
     return _CONTROL.sub("", _SURROGATES.sub("", text)).strip()
 
 
+class Passage(Protocol):
+    @property
+    def text(self) -> str: ...
+    @property
+    def key(self) -> str: ...
+    @property
+    def document_id(self) -> str: ...
+    @property
+    def document_name(self) -> str: ...
+
+
 def _digest(text: str) -> str:
     return hashlib.sha256(cleaned(text).encode("utf-8")).hexdigest()
 
@@ -77,14 +89,14 @@ class SectionMatcher:
 
     def __post_init__(self) -> None:
         passages = list(self.passages)
-        self._by_id = {passage_id(p): p for p in passages}
+        self._by_id = {p.key: p for p in passages}
         self._by_text = {_digest(p.text): p for p in passages}
         self._by_procedure: dict[str, list[tuple[Passage, str]]] = defaultdict(list)
         self._by_name: dict[str, list[tuple[Passage, str]]] = defaultdict(list)
         for p in passages:
             text = cleaned(p.text)
-            self._by_procedure[procedure_id(p.document.source_sha256)].append((p, text))
-            self._by_name[p.document.name].append((p, text))
+            self._by_procedure[p.document_id].append((p, text))
+            self._by_name[p.document_name].append((p, text))
 
     def match(self, chunk: Mapping[str, Any]) -> Passage | None:
         found, how = self._match(chunk)

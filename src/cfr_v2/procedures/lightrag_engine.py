@@ -35,7 +35,7 @@ from cfr_v2.llm.embeddings import EmbeddingSettings, embed_allowing_blocks
 from cfr_v2.stores import STORAGES, StoreRecord, export_lightrag_environment
 from cfr_v2.telemetry import get_logger, record_stage, set_attributes, span
 
-from .search import Passage, passage_id
+from .search import Passage
 from .sections import SectionMatcher
 
 logger = get_logger(__name__)
@@ -429,14 +429,23 @@ def query_texts(request: ProcedureSearchRequest) -> list[str]:
     return texts
 
 
-class LightRagProcedureSearch:
-    def __init__(self, rag: Any, procedures_ref: str, passages: Sequence[Passage], llm: GatewayLlm) -> None:
+class LightRagSearch:
+    """A ``mix`` search over a store, its chunks matched back to the snapshot's passages. Procedures
+    and CHC (LDR-0050) differ only in their hits and result: ``_hit`` and ``_result``. A request needs
+    ``query``, ``limit``, ``max_per_document``, ``redacted`` and the two keyword lists."""
+
+    def __init__(self, rag: Any, passages: Sequence[Any], llm: GatewayLlm) -> None:
         self.rag = rag
         self.llm = llm
-        self.procedures_ref = procedures_ref
         self.matcher = SectionMatcher(passages)  # a hit back to its section (LDR-0049 decision 7)
 
-    async def search(self, request: ProcedureSearchRequest) -> ProcedureSearchResult:
+    def _hit(self, passage: Any, rank: int) -> Any:
+        raise NotImplementedError
+
+    def _result(self, *, blocked: bool, hits: tuple[Any, ...]) -> Any:
+        raise NotImplementedError
+
+    async def search(self, request: Any) -> Any:
         from lightrag import QueryParam
 
         if not request.redacted:
@@ -454,54 +463,33 @@ class LightRagProcedureSearch:
             data = (await self.rag.aquery_data(request.query, param)).get("data") or {}
         except ModelBlockedError:  # one blocked claim isn't a failed run; anything else is raised
             logger.warning("lightrag: the gateway blocked a search, so it found nothing")
-            return ProcedureSearchResult(procedures_ref=self.procedures_ref, blocked=True, hits=())
+            return self._result(blocked=True, hits=())
         finally:
             _SEARCH_BLOCKS.reset(token)
         seen: set[str] = set()
         per_document: Counter[str] = Counter()
-        hits: list[ProcedureHit] = []
+        hits: list[Any] = []
         unmatched = 0
         for rank, chunk in enumerate(data.get("chunks", ()), start=1):
             passage = self.matcher.match(chunk)
             if passage is None:
                 unmatched += 1
                 continue
-            key = passage_id(passage)  # two chunks of one cut section are one hit
-            if key in seen:
+            if passage.key in seen:  # two chunks of one cut section are one hit
                 continue
-            seen.add(key)
-            document, section = passage.document, passage.section
-            if per_document[document.source_sha256] >= request.max_per_document:
+            seen.add(passage.key)
+            if per_document[passage.document_id] >= request.max_per_document:
                 continue
-            per_document[document.source_sha256] += 1
-            hits.append(
-                ProcedureHit(
-                    procedure_name=document.name,
-                    file_name=document.file_name,
-                    source_sha256=document.source_sha256,
-                    annual_review_date=document.annual_review_date,
-                    monthly_revision_date=document.monthly_revision_date,
-                    section_index=section.index,
-                    section_title=section.title,
-                    part=section.part,
-                    page_start=section.page_start,
-                    page_end=section.page_end,
-                    text=section.text,
-                    rank=rank,
-                )
-            )
+            per_document[passage.document_id] += 1
+            hits.append(self._hit(passage, rank))
             if len(hits) == request.limit:
                 break
         if unmatched:  # a store that doesn't hold the pinned snapshot's passages, or text that changed
             logger.warning("lightrag: %d chunks of a search matched no passage of the snapshot", unmatched)
-        return ProcedureSearchResult(
-            # A blocked keyword call raises nothing: LightRAG just finds less, or nothing
-            procedures_ref=self.procedures_ref,
-            blocked=blocks[0] > 0,
-            hits=tuple(hits),
-        )
+        # A blocked keyword call raises nothing: LightRAG just finds less, or nothing
+        return self._result(blocked=blocks[0] > 0, hits=tuple(hits))
 
-    async def search_many(self, requests: Sequence[ProcedureSearchRequest]) -> list[ProcedureSearchResult]:
+    async def search_many(self, requests: Sequence[Any]) -> list[Any]:
         """A case's searches together (LDR-0044): every query text embedded in one call, then the
         searches at once, each looking its vectors up instead of calling. Give each request its
         keywords, or LightRAG writes them with a call per search. Results are in request order.
@@ -521,3 +509,32 @@ class LightRagProcedureSearch:
             return list(await asyncio.gather(*(self.search(r) for r in requests)))
         finally:
             _QUERY_VECTORS.reset(token)
+
+
+class LightRagProcedureSearch(LightRagSearch):
+    def __init__(self, rag: Any, procedures_ref: str, passages: Sequence[Passage], llm: GatewayLlm) -> None:
+        super().__init__(rag, passages, llm)
+        self.procedures_ref = procedures_ref
+
+    async def search(self, request: ProcedureSearchRequest) -> ProcedureSearchResult:
+        return await super().search(request)
+
+    def _hit(self, passage: Passage, rank: int) -> ProcedureHit:
+        document, section = passage.document, passage.section
+        return ProcedureHit(
+            procedure_name=document.name,
+            file_name=document.file_name,
+            source_sha256=document.source_sha256,
+            annual_review_date=document.annual_review_date,
+            monthly_revision_date=document.monthly_revision_date,
+            section_index=section.index,
+            section_title=section.title,
+            part=section.part,
+            page_start=section.page_start,
+            page_end=section.page_end,
+            text=section.text,
+            rank=rank,
+        )
+
+    def _result(self, *, blocked: bool, hits: tuple[ProcedureHit, ...]) -> ProcedureSearchResult:
+        return ProcedureSearchResult(procedures_ref=self.procedures_ref, blocked=blocked, hits=hits)

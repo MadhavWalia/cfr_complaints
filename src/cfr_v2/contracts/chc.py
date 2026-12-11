@@ -66,3 +66,35 @@ class ChcSnapshot(Contract):
         if len(keys) != len(set(keys)):
             raise ValueError("an article's key is listed once")
         return self
+
+
+class ChcSearchRequest(Contract):
+    """A search of the CHC store (C07). The query must already be redacted."""
+
+    query: str = Field(min_length=1)
+    limit: int = Field(default=8, ge=1, le=50)
+    max_per_document: int = Field(default=3, ge=1)  # sections of one article
+    redacted: bool
+    high_level_keywords: tuple[str, ...] = ()  # given: LightRAG makes no keyword call of its own
+    low_level_keywords: tuple[str, ...] = ()
+
+
+class ChcHit(Contract):
+    """Everything needed to cite the section, and to review it without re-running the search."""
+
+    article_key: str
+    article_title: str
+    url: str | None = None
+    category: str | None = None
+    source_sha256: str = Field(pattern=SHA256_PATTERN)
+    section_index: int = Field(ge=0)
+    section_title: str
+    part: int = Field(ge=1)
+    text: str
+    rank: int = Field(ge=1)  # in the engine's order; LightRAG gives no score
+
+
+class ChcSearchResult(Contract):
+    chc_ref: ArtifactRef  # the CHC snapshot searched
+    blocked: bool = False  # the gateway blocked part of the search, so it may have found less or nothing
+    hits: tuple[ChcHit, ...]
