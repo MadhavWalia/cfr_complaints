@@ -36,6 +36,7 @@ STAGE_LABELS = {
     "c02.pass2": "C02 Pass 2",
     "c03.primary_selection": "C03 selection",
     "c04.routing": "C04 routing",
+    "c05.verification": "C05 verification",
     "c05.planning": "C05 planning",
 }
 PAGE_ROWS = 50
@@ -243,7 +244,7 @@ def _row(r: Sequence[Any]) -> CaseRow:
 
 # --- the list's filters (LDR-0037) -------------------------------------------------------------
 
-FAILED_AT = {task: label for task, label in STAGE_LABELS.items() if task != "c05.planning"}
+FAILED_AT = dict(STAGE_LABELS)  # C05 can fail too, since it stopped being a placeholder
 TRANSCRIPT = {"present": "With a transcript", "absent": "Without a transcript"}
 BASELINE = {"present": "With customer accounts", "absent": "Without customer accounts"}
 PRIMARY = {"SELECTED": "Selected", "AMBIGUOUS": "Ambiguous", "NO_ELIGIBLE_CLAIM": "No eligible claim"}
@@ -623,6 +624,64 @@ class CustomerData:
         return any(a.get("account_ref") == ref and a.get("is_case_account") for a in self.accounts)
 
 
+@dataclass(frozen=True)
+class PlanBranch:
+    """One claim's part of a C05 plan (or the case-level check's), as the case page shows it."""
+
+    claim_id: str | None  # None: the case-level check
+    vertical: str | None
+    points: tuple[Mapping[str, Any], ...]  # the verification points, from c05.verification
+    retrievals: tuple[Mapping[str, Any], ...]  # the RETRIEVAL tasks: service, runnable, point ids
+    injected: tuple[str, ...] = ()  # tasks the controller added
+
+
+@dataclass(frozen=True)
+class PlanView:
+    branches: tuple[PlanBranch, ...]
+    tasks: int
+    retrievals: int
+    runnable: int
+    injected: tuple[str, ...]
+    warnings: tuple[str, ...]
+
+
+def plan_view(results: Mapping[str, Any]) -> PlanView | None:
+    """C05's plan grouped by branch, claims in plan order then the case-level check (planning-stage.md
+    decision 8). ``None`` when there is no plan to show."""
+    planning = results.get("c05.planning")
+    if not isinstance(planning, Mapping) or not isinstance(planning.get("plan"), Mapping):
+        return None
+    plan, report = planning["plan"], planning.get("report") or {}
+    verification = results.get("c05.verification")
+    points = verification.get("points", []) if isinstance(verification, Mapping) else []
+    order: dict[str | None, list[Mapping[str, Any]]] = {}
+    for node in plan.get("nodes", []):
+        if node.get("kind") in ("RETRIEVAL", "COVERAGE", "ASSESSMENT", "CRITIQUE"):
+            order.setdefault(node.get("claim_id"), []).append(node)
+    branches = []
+    for claim_id, nodes in order.items():
+        retrievals = tuple(n for n in nodes if n.get("kind") == "RETRIEVAL")
+        branches.append(
+            PlanBranch(
+                claim_id,
+                next((n.get("vertical_id") for n in nodes if n.get("vertical_id")), None),
+                tuple(p for p in points if isinstance(p, Mapping) and p.get("claim_id") == claim_id),
+                retrievals,
+                tuple(n["node_id"] for n in nodes if n.get("injected_by_controller")),
+            )
+        )
+    branches.sort(key=lambda b: b.claim_id is None)  # the case-level check last
+    all_retrievals = [n for n in plan.get("nodes", []) if n.get("kind") == "RETRIEVAL"]
+    return PlanView(
+        tuple(branches),
+        len(plan.get("nodes", [])),
+        len(all_retrievals),
+        int(plan.get("runnable_retrievals") or 0),
+        tuple(report.get("injected_node_ids") or ()),
+        tuple(w.get("message", "") for w in report.get("warnings") or ()),
+    )
+
+
 def customer_data(pass2: Mapping[str, Any], baseline: Any) -> CustomerData:
     accounts = (
         [a for a in (baseline or {}).get("accounts", ()) if isinstance(a, Mapping)]
@@ -764,6 +823,8 @@ __all__ = [
     "CaseRun",
     "CustomerData",
     "NotShown",
+    "PlanBranch",
+    "PlanView",
     "Release",
     "Withheld",
     "blockers",
@@ -771,6 +832,7 @@ __all__ = [
     "list_cases",
     "logs_url",
     "parse_result",
+    "plan_view",
     "read_baseline",
     "read_case",
     "read_releases",

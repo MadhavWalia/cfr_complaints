@@ -48,7 +48,7 @@ class EvidenceRequest(Contract):
     event_window_start: date | None = None
     event_window_end: date | None = None
     time_quality: TimeQuality = TimeQuality.UNKNOWN
-    case_received_date: date
+    case_received_date: date | None = None  # None when the case's received date is unknown
     account_refs: tuple[str, ...] = ()
     # Service-specific.
     lookback_months: int | None = Field(default=None, ge=1)  # HISTORICAL_CALLS: from settings

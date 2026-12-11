@@ -251,7 +251,7 @@ def test_every_area_renders_its_forms(console):
         assert client.get(path).status_code == 200, path
     system = client.get("/system").text
     assert "Queue" in system and "Start the Worker" in system and "Can't read the state database" in system
-    for tab in ("intake", "pass1", "pass2", "selection", "routing", "planning"):
+    for tab in ("intake", "pass1", "pass2", "selection", "routing", "verification", "planning"):
         assert client.get(f"/evaluation/{tab}").status_code == 200, tab
     assert client.get("/evaluation/nope").status_code == 404
     assert 'id="procedures.sources_export"' in client.get("/procedures").text

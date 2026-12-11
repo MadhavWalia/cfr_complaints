@@ -34,21 +34,26 @@ _MANIFEST_READER = AuthorizationContext(principal="worker", purpose="queued rele
 
 
 def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | None = None) -> dict[str, StageHandler]:
-    """Real components where they exist (C02 Pass 1 and Pass 2, C03, C04), placeholders for the rest.
+    """Real components where they exist (C02 Pass 1 and Pass 2, C03, C04, C05), placeholders for the rest.
 
     Pass 2's evidence source taxonomy is the one the run's pinned release manifest names
     (``evidence-sources-1`` when it names none); each claim set records the version used.
     C04 routes with the knowledge document and procedure snapshot the manifest pins, over the
-    snapshot's own LightRAG store (or ``CFR_LIGHTRAG_WORKDIR``), opened on first use (LDR-0021). ``on_stop`` gets
-    what must be closed when the worker stops.
+    snapshot's own LightRAG store (or ``CFR_LIGHTRAG_WORKDIR``), opened on first use (LDR-0021). C05
+    verifies with the manifest's knowledge document and evidence services, and the sections of the
+    snapshot routing searched; it plans against the same services registry (flow.md). ``on_stop``
+    gets what must be closed when the worker stops.
     """
     from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, GatewaySettings
     from cfr_v2.llm.dspy_lm import gateway_lm
+    from cfr_v2.planning import PinnedServices, make_planning_handler
     from cfr_v2.registry import load_pinned
+    from cfr_v2.registry.evidence_services import load_services
     from cfr_v2.registry.evidence_sources import PinnedTaxonomies
     from cfr_v2.routing.handler import PinnedRouting, lightrag_opener, make_routing_handler
     from cfr_v2.selection import make_selection_handler
     from cfr_v2.understanding import make_pass1_handler, make_pass2_handler
+    from cfr_v2.verification.handler import PinnedVerification, make_verification_handler
 
     from . import context
 
@@ -63,12 +68,20 @@ def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | N
     )
     if on_stop is not None:
         on_stop.append(routing.close)
+
+    def manifest(ref: str):
+        return load_pinned(ref, store=store, db=context.current().db, authorization=_ROUTING_READER)
+
+    verification = PinnedVerification(store, manifest, load_services)
+    services = PinnedServices(manifest, load_services)
     return {
         **default_handlers(),
         "c02.pass1": make_pass1_handler(store, lm),
         "c02.pass2": make_pass2_handler(store, lm, taxonomies),
         "c03.primary_selection": make_selection_handler(store, lm),
         "c04.routing": make_routing_handler(store, lm, routing),
+        "c05.verification": make_verification_handler(store, lm, verification),
+        "c05.planning": make_planning_handler(store, services),
     }
 
 

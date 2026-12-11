@@ -24,7 +24,10 @@ STAGES: tuple[Stage, ...] = (
     Stage("UNDERSTANDING", "c02.pass2", "pass2-1"),
     Stage("SELECTING", "c03.primary_selection", "select-1"),  # cfr_v2.selection.SELECT_VERSION
     Stage("ROUTING", "c04.routing", "route-2"),  # cfr_v2.routing ROUTE_VERSION (LDR-0021, LDR-0044)
-    Stage("PLANNING", "c05.planning", "placeholder-0"),
+    # C05 (LDR-0046; lld/components/c05-planner/flow.md): cfr_v2.verification VERIFY_VERSION, then
+    # cfr_v2.planning PLAN_VERSION. Both under PLANNING, as C02's two passes are under UNDERSTANDING.
+    Stage("PLANNING", "c05.verification", "verify-1"),
+    Stage("PLANNING", "c05.planning", "plan-1"),
 )
 FINAL_STATE = "PLAN_READY"
 
@@ -46,6 +49,16 @@ class StageOutput:
 
 
 StageHandler = Callable[[StageInput], StageOutput]
+
+
+class PermanentStageError(RuntimeError):
+    """A stage failure no retry can fix (a deterministic stage's invalid output, say): the run fails
+    at once. The message names codes and refs only, never case text."""
+
+
+def upstream_position(task: str) -> int:
+    """Where an earlier stage's output sits in ``StageInput.upstream_refs``: each stage appends its own."""
+    return next(i for i, s in enumerate(STAGES) if s.logical_task_id == task)
 
 
 def placeholder_handler(inp: StageInput) -> StageOutput:

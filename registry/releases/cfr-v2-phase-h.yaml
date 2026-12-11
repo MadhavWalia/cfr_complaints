@@ -1,0 +1,38 @@
+# Release manifest pinned on every case run admitted under it (P4, ADR-14).
+# Phase H: as phase G, with the procedure snapshot whose document names come from file names, and C05
+# built: verification points per routed claim and the case-level check (verify-1, LDR-0046), then
+# the template planner and controller (plan-1, LDR-0003), against the evidence services (LDR-0047).
+# The checksum is computed from the content; add `checksum:` only to assert it.
+release_id: cfr-v2-phase-h
+programs:
+  - program_id: c02.pass1
+    version: pass1-2
+    module: cfr_v2.understanding:Pass1
+  - program_id: c02.pass2
+    version: pass2-1
+    module: cfr_v2.understanding:Pass2
+  - program_id: c03.primary_selection
+    version: select-1
+    module: cfr_v2.selection:Selector
+  - program_id: c04.routing
+    version: route-2
+    module: cfr_v2.routing:Router
+  - program_id: c05.verification
+    version: verify-1
+    module: cfr_v2.verification:Verifier
+  - program_id: c05.planning
+    version: plan-1
+    module: cfr_v2.planning:template_plan
+skills: []
+capabilities: []
+# Evidence source taxonomy Pass 2 uses for runs admitted under this release.
+evidence_sources: evidence-sources-1
+# C04 (LDR-0021). The knowledge document defining the verticals, as stored by
+# `python -m cfr_v2.routing publish-verticals <path>` (the document itself is never committed).
+routing_verticals: sha256:be1e7ad1946693ff2a0efa1440a9f2d4db0532eb083d5dbca01dd42cb1d60f7b
+# The procedure snapshot searched, in its own LightRAG store, lightrag_store_<first 12 of its hash>:
+# `python -m cfr_v2.procedures lightrag-build <this ref>` builds it.
+procedure_snapshot: sha256:9fa877e86ea97dfebdc4249999d3ef1e67c6ad33345e068748521d0ac84ef63e
+# C05 (LDR-0047): the evidence services verification may name and planning plans against
+# (registry/evidence_services/<version>.yaml). Only documents.cfr_procedures is connected in version 1.
+evidence_services: evidence-services-1

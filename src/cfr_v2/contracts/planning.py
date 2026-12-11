@@ -195,3 +195,22 @@ class PlanValidationReport(Contract):
         if not self.valid and not self.issues:
             raise ValueError("an invalid report must explain why")
         return self
+
+
+class PlanningResult(Contract):
+    """``c05.planning``'s one artifact (the runtime stores one per stage): a valid plan, its revision
+    and the controller's report. An invalid plan is never stored: the stage fails instead."""
+
+    plan: ExecutionPlan
+    revision: PlanRevision
+    report: PlanValidationReport
+
+    @model_validator(mode="after")
+    def _one_plan(self) -> PlanningResult:
+        if not self.report.valid:
+            raise ValueError("only a valid plan is stored")
+        runs = {self.plan.run_id, self.revision.run_id, self.report.run_id}
+        revisions = {self.plan.revision, self.revision.revision, self.report.revision}
+        if len(runs) != 1 or len(revisions) != 1:
+            raise ValueError("the plan, its revision and its report must be the same run and revision")
+        return self

@@ -99,6 +99,24 @@ def test_blocked_model_call_fails_the_run_without_retrying(running):
     assert _job(running, record.case_run_id)[:2] == ("FAILED", 1)
 
 
+def test_a_permanent_stage_error_fails_the_run_without_retrying(running):
+    """A deterministic stage's invalid output (C05's invalid plan): no step retry, no run retry."""
+    from cfr_v2.runtime.stages import PermanentStageError
+
+    calls = []
+
+    def invalid(inp: StageInput) -> StageOutput:
+        calls.append(inp.case_run_id)
+        raise PermanentStageError("invalid plan: STALE_ROUTING")
+
+    running.handlers = {**running.handlers, "c05.planning": invalid}
+    record, handle = submit(make_request("invalid-plan-1"), release_manifest_ref="spike@0")
+    with pytest.raises(WorkflowFailedError, match="PermanentStageError"):
+        handle.get_result()
+    assert len(calls) == 1
+    assert _job(running, record.case_run_id)[:2] == ("FAILED", 1)
+
+
 def test_commit_failure_retries_the_run_and_reuses_the_produce_checkpoint(running, monkeypatch):
     from cfr_v2.runtime import workflow
 

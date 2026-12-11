@@ -432,6 +432,7 @@ RERUN_STAGES = (  # the stages a run can be re-run from, in order (LDR-0045): in
     ("c02.pass2", "Pass 2"),
     ("c03.primary_selection", "Selection"),
     ("c04.routing", "Routing"),
+    ("c05.verification", "Verification"),
     ("c05.planning", "Planning"),
 )
 RUNS_FILE = "runs.txt"  # the selected runs' ids, in a Cases action job's inputs/
@@ -759,6 +760,12 @@ REVIEWED = (
         "Routing (C04)",
         "one row per claim, with its vertical, reasoning and the procedure sections it relied on",
         "Correct vertical",
+    ),
+    (
+        "verification",
+        "Verification (C05)",
+        "one row per verification point, with its question, sources, services and sections, and one per claim",
+        "Useful points",
     ),
 )
 WHICH = (("all", "All cases"), ("sample", "Random sample"), ("chosen", "Chosen cases"))

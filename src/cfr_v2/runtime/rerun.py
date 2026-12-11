@@ -46,6 +46,7 @@ NAMES = {  # what --stage accepts, besides the stage ids themselves
     "pass2": "c02.pass2",
     "selection": "c03.primary_selection",
     "routing": "c04.routing",
+    "verification": "c05.verification",
     "planning": "c05.planning",
 }
 _ID_NAMESPACE = uuid.UUID("6f1c2a52-6a8e-4c5e-9d0e-2b7f3f6b9c11")  # the repository's, so ids share one space

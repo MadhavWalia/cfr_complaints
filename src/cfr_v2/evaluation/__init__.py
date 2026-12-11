@@ -5,8 +5,8 @@ back, and compute the stage's metrics.
     python -m cfr_v2.evaluation score routing routing_review.xlsx --out-dir metrics/
 
 The stages are Intake, Pass 1, Pass 2, Selection, Routing and Verification (C05's first step;
-its trial, ``python -m cfr_v2.verification``, writes the same workbook). Planning writes placeholder
-plans today, so it has nothing to review yet.
+its trial, ``python -m cfr_v2.verification``, writes the same workbook). Planning has nothing to
+review: it is deterministic, and the case page shows each plan.
 """
 
 from __future__ import annotations
