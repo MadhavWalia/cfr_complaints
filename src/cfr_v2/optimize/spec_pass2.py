@@ -2,17 +2,19 @@
 
 **Template:** per case, its committed Pass 1 items (allegations numbered as the stage numbers
 them, requests, agent statements) on locked sheets; the labeller writes the claims on ``claims``:
-which allegations each one groups, whether it is about an account, its event window and how well
-the dates are known, and up to three evidence source types (dropdowns from the current release's
-taxonomy). A case with no claims is marked on ``cases``.
+which allegations each one groups, whether it is about an account, and its event window and how
+well the dates are known. A case with no claims is marked on ``cases``.
 
 **Inputs:** exactly what the stage sends: Pass 1's texts and links, the customer's accounts from
 the baseline, the received date (``pass2.program_inputs``), frozen from the committed Pass 1
 result named in the template.
 
 **Metric:** claims match when the allegations they group overlap (Jaccard ≥ 0.5, greedily); the
-score is half claim F1, half agreement on the matched claims' account flag, time quality, window
-and evidence sources. Feedback names counts, the fields that disagreed and source type ids.
+score is half claim F1, half agreement on the matched claims' account flag, time quality and
+window. Feedback names counts and the fields that disagreed.
+
+Pass 2's evidence needs are no longer labelled or scored (LDR-0046 decision 8): C05 writes the
+verification points. Gold workbooks made before still read: their evidence columns are ignored.
 """
 
 from __future__ import annotations
@@ -37,9 +39,6 @@ CLAIM_COLUMNS = (
     "event_window_start",
     "event_window_end",
     "time_quality",
-    "evidence_1",
-    "evidence_2",
-    "evidence_3",
     "notes",
 )
 CASE_COLUMNS = ("case_no", "labeller", "no_claims", "could_not_label", "notes")
@@ -51,7 +50,6 @@ class GoldClaim:
     about_an_account: bool
     window: tuple[str | None, str | None]
     time_quality: str
-    sources: frozenset[str]
 
 
 class Pass2Spec:
@@ -87,7 +85,6 @@ class Pass2Spec:
                 statements.append(
                     [case_no, i, s.text, s.kind.value, _nos(s.allegation_ids, number), _nos(s.request_ids, r_number)]
                 )
-        sources = [t.id for t in ctx.taxonomy.source_types]
         workbook.write(
             out,
             title=f"Gold set for C02 Pass 2: claims ({len(found)} cases)",
@@ -105,11 +102,7 @@ class Pass2Spec:
                     "unknown. time_quality: how the dates are known."
                 ),
                 (
-                    "4. evidence_1 to evidence_3: where the evidence that would confirm or refute the claim would be found "
-                    f"(the {ctx.taxonomy.version} source types)."
-                ),
-                (
-                    "5. On 'cases', mark no_claims Y for a case with nothing to claim, and could_not_label Y to leave a case "
+                    "4. On 'cases', mark no_claims Y for a case with nothing to claim, and could_not_label Y to leave a case "
                     "out."
                 ),
             ),
@@ -130,9 +123,6 @@ class Pass2Spec:
                         "case_no": list(found),
                         "about_an_account": ("Y", "N"),
                         "time_quality": TIME_QUALITY,
-                        "evidence_1": sources,
-                        "evidence_2": sources,
-                        "evidence_3": sources,
                     },
                 ),
                 workbook.Sheet(
@@ -167,7 +157,6 @@ class Pass2Spec:
         cases: dict[str, dict] = {}
         claims: dict[str, list[tuple[int, dict]]] = {}
         frozen: dict[str, str] = {}
-        sources = {t.id for t in ctx.taxonomy.source_types}
         for path in paths:
             try:
                 rows = workbook.read(path, "cases", CASE_COLUMNS)
@@ -192,7 +181,7 @@ class Pass2Spec:
                 gold.problems.append(f"{case_no}: no claims and no_claims isn't Y; left out")
                 continue
             ids = [a.allegation_id for a in result.allegations]
-            label, problems = _claims(case_no, labelled, ids, sources)
+            label, problems = _claims(case_no, labelled, ids)
             gold.problems += problems
             if problems:
                 continue
@@ -218,28 +207,20 @@ class Pass2Spec:
         if g != m or p != m:
             notes.append(f"claims: {m} of {g} matched by their allegations; {p - m} predicted claims match none")
         wrong = {"account": 0, "time quality": 0, "window": 0}
-        missed_sources, extra_sources = set(), set()
         for gi, pi in pairs:
             a, b = label[gi], predicted[pi]
             wrong["account"] += a.about_an_account != b.about_an_account
             wrong["time quality"] += a.time_quality != b.time_quality
             wrong["window"] += a.window != b.window
-            missed_sources |= a.sources - b.sources
-            extra_sources |= b.sources - a.sources
             fields.append(
                 (
                     (a.about_an_account == b.about_an_account)
                     + (a.time_quality == b.time_quality)
                     + (a.window == b.window)
-                    + _set_f1(a.sources, b.sources)
                 )
-                / 4
+                / 3
             )
         notes += [f"{name} wrong on {n} of {m} matched claims" for name, n in wrong.items() if n]
-        if missed_sources:
-            notes.append(f"evidence sources missed: {', '.join(sorted(missed_sources))}")
-        if extra_sources:
-            notes.append(f"evidence sources not needed: {', '.join(sorted(extra_sources))}")
         field_score = sum(fields) / len(fields) if fields else (1.0 if g == p == 0 else 0.0)
         return Score(0.5 * claim_f1 + 0.5 * field_score, "; ".join(notes) or "Claims and their fields all right.")
 
@@ -248,7 +229,7 @@ def _nos(ids: Sequence[str], number: dict[str, int]) -> str:
     return ", ".join(str(number[i]) for i in ids if i in number)
 
 
-def _claims(case_no: str, rows, ids: list[str], sources: set[str]) -> tuple[list[GoldClaim], list[str]]:
+def _claims(case_no: str, rows, ids: list[str]) -> tuple[list[GoldClaim], list[str]]:
     out, problems, used = [], [], set()
     for row_no, r in rows:
         where = f"{case_no}: claims row {row_no}"
@@ -268,16 +249,9 @@ def _claims(case_no: str, rows, ids: list[str], sources: set[str]) -> tuple[list
         quality = (r["time_quality"] or "").upper()
         if quality not in TIME_QUALITY:
             problems.append(f"{where}: time_quality must be one of {', '.join(TIME_QUALITY)}")
-        chosen = {r[f"evidence_{i}"] for i in (1, 2, 3) if r[f"evidence_{i}"]}
-        if chosen - sources:
-            problems.append(f"{where}: unknown evidence source {', '.join(sorted(chosen - sources))}")
         if r["about_an_account"] not in ("Y", "N"):
             problems.append(f"{where}: about_an_account must be Y or N")
-        out.append(
-            GoldClaim(
-                frozenset(ids[n - 1] for n in nos), r["about_an_account"] == "Y", window, quality, frozenset(chosen)
-            )
-        )
+        out.append(GoldClaim(frozenset(ids[n - 1] for n in nos), r["about_an_account"] == "Y", window, quality))
     return out, problems
 
 
@@ -291,13 +265,11 @@ def _date(text: str | None) -> str | None:
 
 
 def _from_prediction(claim) -> GoldClaim:
-    needs = getattr(claim, "evidence_needs", None) or []
     return GoldClaim(
         frozenset(getattr(claim, "allegation_ids", None) or ()),
         bool(getattr(claim, "about_an_account", True)),
         (_date(getattr(claim, "event_window_start", None)), _date(getattr(claim, "event_window_end", None))),
         str(getattr(claim, "time_quality", "") or ""),
-        frozenset(str(getattr(n, "source_type", "")) for n in needs if getattr(n, "source_type", None)),
     )
 
 
@@ -320,13 +292,6 @@ def _match(gold: list[GoldClaim], predicted: list[GoldClaim]) -> list[tuple[int,
 
 def _jaccard(a: frozenset, b: frozenset) -> float:
     return len(a & b) / len(a | b) if a | b else 0.0
-
-
-def _set_f1(gold: frozenset, predicted: frozenset) -> float:
-    if not gold and not predicted:
-        return 1.0
-    shared = len(gold & predicted)
-    return 2 * shared / (len(gold) + len(predicted))
 
 
 SPEC = Pass2Spec()

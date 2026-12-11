@@ -2,11 +2,14 @@
 
 **Workbook.** Sheet ``claims``, one row per claim, numbered C1, C2, … in the order the customer
 raised them (as Selection numbers them): the claim, the allegations it groups, its account and
-event window, grounding, entities, evidence needs and the deterministic corrections; for the
-reviewer, Claim correct?, Grouping, Account right?, Event window right?, Evidence needs right?,
-Missing evidence source (the release's taxonomy). Sheet ``cases``, one row per case: the other
-checks and the case's corrections; for the reviewer, Missed claims (a number) and Other checks
-right?. Accounts show as ``A1 · Platinum Card``: the baseline's product, never a number.
+event window, grounding, entities and the deterministic corrections; for the reviewer, Claim
+correct?, Grouping, Account right? and Event window right?. Sheet ``cases``, one row per case: the
+case's corrections; for the reviewer, Missed claims (a number). Accounts show as
+``A1 · Platinum Card``: the baseline's product, never a number.
+
+Pass 2's evidence needs and other checks are no longer reviewed here (LDR-0046 decision 8): C05
+writes the verification points, reviewed under Verification. Workbooks exported before still score
+(``Sheet.retired``); their needs answers are ignored.
 
 **Recall** can only be estimated in a review: claims judged correct ÷ (those + claims missed).
 """
@@ -14,7 +17,6 @@ right?. Accounts show as ``A1 · Platinum Card``: the baseline's product, never 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
 
 from cfr_v2.console import cases as case_view
 
@@ -22,7 +24,7 @@ from .report import Rate, Report, Table, mix, share, spread
 from .selection import ordered_claims
 from .source import Reader, Results, Run
 from .stage import CASE_NO, NOTES, REF, ExportContext, lines, ref, stamp
-from .workbook import YN, YPN, Column, Review, Row, Sheet
+from .workbook import YPN, Column, Review, Row, Sheet
 
 CLAIMS, CASES = "claims", "cases"
 GROUPING = ("Right", "Should be split", "Should merge with another claim")
@@ -42,21 +44,6 @@ CORRECTIONS = {
 }
 
 
-def taxonomy_ids(ctx: ExportContext) -> list[str]:
-    """The active evidence source types of the taxonomy the release pins; none when unreadable."""
-    try:
-        from cfr_v2.registry import ReleaseRegistry
-        from cfr_v2.registry.evidence_sources import load_taxonomy
-
-        manifest = ReleaseRegistry(ctx.registry).load(ctx.release)
-        if not manifest.evidence_sources:
-            return []
-        taxonomy = load_taxonomy(manifest.evidence_sources, ctx.registry / "evidence_sources")
-        return [t.id for t in taxonomy.active()]
-    except Exception:  # noqa: BLE001 - the dropdown falls back to the source types in the rows
-        return []
-
-
 class Pass2:
     key = "pass2"
     title = "Pass 2 (C02)"
@@ -65,7 +52,6 @@ class Pass2:
     headline = "Claim precision"
 
     def sheets(self, choices: Mapping[str, tuple[str, ...]] | None = None) -> tuple[Sheet, ...]:
-        sources = (choices or {}).get("sources", ())
         return (
             Sheet(
                 CLAIMS,
@@ -91,12 +77,6 @@ class Pass2:
                     Column("Grounding note", 40, wrap=True),
                     Column("Entities", 30, wrap=True),
                     Column(
-                        "Evidence needs",
-                        60,
-                        wrap=True,
-                        note="What an investigator would check: source type, then what, one per line",
-                    ),
-                    Column(
                         "Corrections", 40, wrap=True, note="What the code corrected in Pass 2's answer for this claim"
                     ),
                     Column(
@@ -115,30 +95,17 @@ class Pass2:
                     ),
                     Column("Account right?", 16, review=True, choices=ACCOUNT),
                     Column("Event window right?", 16, review=True, choices=WINDOW),
-                    Column("Evidence needs right? (Y/Partly/N)", 18, review=True, choices=YPN),
-                    Column(
-                        "Missing evidence source",
-                        26,
-                        review=True,
-                        choices=sources,
-                        note="For the reviewer: a source type an investigator would need that isn't listed",
-                    ),
                     NOTES,
                     REF,
                 ),
                 key=("Ref",),
+                retired=("Evidence needs",),
             ),
             Sheet(
                 CASES,
                 (
                     CASE_NO,
                     Column("Claims", 9),
-                    Column(
-                        "Other checks",
-                        60,
-                        wrap=True,
-                        note="Agent statements or requests linked to no claim, still checked",
-                    ),
                     Column(
                         "Case corrections", 40, wrap=True, note="What the code corrected that isn't about one claim"
                     ),
@@ -149,17 +116,16 @@ class Pass2:
                         number=True,
                         note="For the reviewer: how many claims the customer made that aren't listed (0 when none)",
                     ),
-                    Column("Other checks right?", 14, review=True, choices=YN),
                     NOTES,
                     REF,
                 ),
                 key=("Ref",),
+                retired=("Other checks",),
             ),
         )
 
     def choices(self, ctx: ExportContext, rows_seen: Iterable[Row]) -> Mapping[str, tuple[str, ...]]:
-        ids = taxonomy_ids(ctx)
-        return {"sources": tuple(ids)} if ids else {}
+        return {}
 
     def rows(self, run: Run, results: Results, reader: Reader) -> Iterable[Row]:
         pass2 = results.get(self.task)
@@ -192,7 +158,6 @@ class Pass2:
                     claim.get("grounding_status", ""),
                     claim.get("grounding_note") or "",
                     lines(f"{e.get('entity_type', '')}: {e.get('reference', '')}" for e in claim.get("entities") or ()),
-                    lines(_need(n) for n in claim.get("evidence_needs") or ()),
                     lines(
                         CORRECTIONS.get(f.get("issue", ""), f.get("issue", ""))
                         for f in findings
@@ -207,7 +172,6 @@ class Pass2:
             (
                 run.case_no,
                 len(claims),
-                lines(_check(c) for c in pass2.get("other_checks") or ()),
                 lines(
                     CORRECTIONS.get(f.get("issue", ""), f.get("issue", "")) for f in findings if f.get("ref") not in ids
                 ),
@@ -250,8 +214,6 @@ class Pass2:
         main.add("Grouping right", Rate(grouping.count("Right"), len(grouping)))
         main.add("Should be split", grouping.count("Should be split"))
         main.add("Should merge with another claim", grouping.count("Should merge with another claim"))
-        checks = [c["Other checks right?"] for c in cases]
-        main.add("Other checks right", share(checks, partly=None))
         main.note = "Partly counts as half (strict: only Y). Recall is estimated: correct claims ÷ (correct + missed), over the cases whose Missed claims was given."
         report.tables.append(main)
 
@@ -277,17 +239,6 @@ class Pass2:
         window.note = "Can't tell answers are left out."
         report.tables.append(window)
 
-        needs = Table("Evidence needs", ("Measure", "Value"))
-        needs.add("Evidence needs right", share(r["Evidence needs right? (Y/Partly/N)"] for r in reviewed))
-        needs.add(
-            "Evidence needs right, strict",
-            share((r["Evidence needs right? (Y/Partly/N)"] for r in reviewed), partly=None),
-        )
-        report.tables.append(needs)
-        report.tables.append(
-            mix((r["Missing evidence source"] for r in reviewed), "Most missed evidence sources", "Source type")
-        )
-
         sizes = [float(c["Claims"] or 0) for c in cases]
         mean, mid, p90 = spread(sizes)
         auto = Table("From the export (no review needed)", ("Measure", "Value"))
@@ -311,13 +262,3 @@ class Pass2:
         corrections += [line for c in cases for line in (c["Case corrections"] or "").splitlines()]
         report.tables.append(mix(corrections, "Corrections the code made", "Correction"))
         return report
-
-
-def _need(need: Mapping[str, Any]) -> str:
-    text = f"{need.get('source_type', '')}: {need.get('description', '')}"
-    return text + (f" ({need['proposition']})" if need.get("proposition") else "")
-
-
-def _check(check: Mapping[str, Any]) -> str:
-    sources = ", ".join(check.get("source_types") or ())
-    return f"{check.get('origin', '')} {check.get('description', '')} [{sources}]".strip()

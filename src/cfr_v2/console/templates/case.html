@@ -4,7 +4,11 @@
 {% macro words(value) %}{{ (value or "") | replace("_", " ") | lower | capitalize }}{% endmacro %}
 {% macro section(p) %}<li>{{ p.file_name }} · {{ p.section_title }} <span class="muted">p. {{ p.page_start }}{% if p.page_end != p.page_start %}–{{ p.page_end }}{% endif %}</span></li>{% endmacro %}
 {% macro show(what, n=none) %}<summary><span class="when-closed">Show</span><span class="when-open">Hide</span> {{ what }}{% if n is not none %} <span class="count">({{ n }})</span>{% endif %}</summary>{% endmacro %}
-{% macro point(p) %}<li class="point"><p><span class="mono muted">{{ p.point_id }}</span> {{ p.question }}</p>{% if p.proposition %}<p class="tags">Tests: {{ p.proposition }}</p>{% endif %}<p class="tags mono">{{ p.services | join(", ") }}</p></li>{% endmacro %}
+{# A C05 verification point, its own accordion: closed, its id and services with the question as a
+   one-line preview (hidden from screen readers, gone when open); open, the question, what it tests
+   and where to look. #}
+{% macro point(p) %}<li><details class="point-fold"><summary><span class="point-title"><span class="mono">{{ p.point_id }}</span> <span class="muted">·</span> <span class="mono services">{{ p.services | join(", ") }}</span></span><span class="point-preview" aria-hidden="true">{{ p.question }}</span></summary>
+<div class="point-body"><p>{{ p.question }}</p>{% if p.proposition %}<p class="tags">Tests: {{ p.proposition }}</p>{% endif %}<p class="tags">Services: <span class="mono">{{ p.services | join(", ") }}</span></p></div></details></li>{% endmacro %}
 {% macro claim_accounts(c, customer) %}{% set refs = c.account_refs or [] %}{% set res = c.account_resolution or "NONE" %}
 {%- if res == "NOT_APPLICABLE" %}not about an account
 {%- elif not refs %}no account named
@@ -34,6 +38,7 @@
 {% endif %}
 {% endmacro %}
 {% block main %}
+<p class="back-link"><a href="/cases" aria-label="Back to Cases"><svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg>Cases</a></p>
 <div class="head">
   <h1>Case <span class="mono-h">{{ run.row.case_no }}</span></h1>
   {% if trace_url %}
@@ -45,7 +50,7 @@
 </div>
 {% set admitted = run.events | selectattr("state", "equalto", "ADMITTED") | first %}
 {% if admitted and admitted.detail.rerun_of %}
-<p class="notice slim" role="note">A re-run of <a class="mono" href="/cases/{{ admitted.detail.rerun_of }}">{{ admitted.detail.rerun_of[:8] }}…</a> from <span class="mono">{{ admitted.detail["from"] }}</span>: the stages before it are that run's results.</p>
+<p class="notice slim" role="note">A re-run of <a class="mono" href="/cases/{{ admitted.detail.rerun_of }}">{{ admitted.detail.rerun_of[:8] }}…</a> from <span class="mono">{{ admitted.detail["from"] }}</span>: the stages before it are that run's results.<button class="close" type="button" data-dismiss><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg><span class="visually-hidden">Dismiss</span></button></p>
 {% endif %}
 {% if run.retired %}
 <div class="notice caution" role="status">
@@ -115,15 +120,19 @@
       <ul class="items">{% for s in data.agent_statements %}<li><p>{{ s.text }}</p><p class="tags">{{ words(s.kind) }}</p></li>{% endfor %}</ul></details>{% endif %}
       {% if data.dropped %}<p class="muted">{{ data.dropped | length }} item{{ "" if data.dropped | length == 1 else "s" }} dropped by the checks.</p>{% endif %}
       {% elif stage.task == "c02.pass2" %}
+      {# Pass 2's evidence needs and other checks are retired from view (LDR-0046 decision 8, 4a of
+         2026-12-10): C05 writes the verification points. They are shown only for a run with no C05
+         verification result, so older cases still show some. Removed for good with pass2-2. #}
+      {% set legacy_needs = "c05.verification" not in results %}
       {{ customer_fold(data, customer) }}
       <h4>Claims <span class="count">{{ data.claims | length }}</span></h4>
       <ul class="items">{% for c in data.claims %}<li>
         <p>{{ c.statement }}</p>
         <p class="tags">{{ words(c.grounding_status) }} · {{ claim_accounts(c, customer) }}{% if c.event_window_start %} · <span class="nowrap">{{ c.event_window_start }}</span> to <span class="nowrap">{{ c.event_window_end or "?" }}</span>{% endif %}</p>
-        {% if c.evidence_needs %}<details class="fold">{{ show("verification points", c.evidence_needs | length) }}
+        {% if legacy_needs and c.evidence_needs %}<details class="fold">{{ show("Pass 2's verification points, from before C05", c.evidence_needs | length) }}
         <ul class="needs">{% for n in c.evidence_needs %}<li>{{ n.description }} <span class="mono muted">{{ n.source_type }}</span></li>{% endfor %}</ul></details>{% endif %}
       </li>{% endfor %}</ul>
-      {% if data.other_checks %}<h4>Other checks <span class="count">{{ data.other_checks | length }}</span></h4>
+      {% if legacy_needs and data.other_checks %}<h4>Other checks <span class="count">{{ data.other_checks | length }}</span> <span class="muted">from before C05</span></h4>
       <ul class="items">{% for o in data.other_checks %}<li><p>{{ o.description }}</p><p class="tags mono">{{ o.source_types | join(", ") }}</p></li>{% endfor %}</ul>{% endif %}
       {% if data.findings %}<p class="muted">Corrected by the checks: {% for f in data.findings %}{{ words(f.issue) }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
       {% elif stage.task == "c03.primary_selection" %}
@@ -142,7 +151,7 @@
           <ul class="needs">{% for p in v.procedures %}{{ section(p) }}{% endfor %}</ul></details>{% endif %}
           {% endfor %}
         {% else %}
-          <p class="route"><span class="vertical">{{ words(c.outcome) }}</span></p>
+          <p class="route"><span class="vertical">{{ c.outcome | replace("_", " ") | upper }}</span></p>
         {% endif %}
         {% if c.rationale %}<details class="fold">{{ show("reasoning for the claim" if c.outcome == "ROUTED" else "reasoning") }}<p class="why">{{ c.rationale }}</p></details>{% endif %}
         {% if c.sections_seen %}<details class="fold">{{ show("all sections it was shown", c.sections_seen | length) }}
@@ -156,19 +165,18 @@
           {% set own = points | selectattr("claim_id", "equalto", c.claim_id) | list %}
           <p class="route"><span class="vertical">{{ c.vertical_id }}</span> <span class="muted">{{ own | length }} point{{ "" if own | length == 1 else "s" }}</span></p>
           {% if own %}<details class="fold">{{ show("verification points", own | length) }}
-          <ul class="needs">{% for p in own %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
+          <ul class="points">{% for p in own %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
         {% else %}
-          <p class="route"><span class="vertical">No vertical</span> <span class="muted">its requests and agent statements go to the case-level check</span></p>
+          <p class="route"><span class="vertical">NO VERTICAL</span> <span class="muted">its requests and agent statements go to the case-level check</span></p>
         {% endif %}
       </li>{% endfor %}
       {% if data.case_level_items %}
       {% set case_points = points | selectattr("claim_id", "none") | list %}
       <li>
-        <p>Case-level check</p>
-        <p class="tags">{{ data.case_level_items | length }} request{{ "" if data.case_level_items | length == 1 else "s" }} or agent statement{{ "" if data.case_level_items | length == 1 else "s" }} no vertical reviews: linked to no claim, or only to claims with no vertical</p>
-        <p class="route"><span class="muted">{{ case_points | length }} point{{ "" if case_points | length == 1 else "s" }}</span></p>
+        <p>{{ data.case_level_items | length }} request{{ "" if data.case_level_items | length == 1 else "s" }} or agent statement{{ "" if data.case_level_items | length == 1 else "s" }} no vertical reviews: linked to no claim, or only to claims with no vertical.</p>
+        <p class="route"><span class="vertical">CASE-LEVEL CHECK</span> <span class="muted">{{ case_points | length }} point{{ "" if case_points | length == 1 else "s" }}</span></p>
         {% if case_points %}<details class="fold">{{ show("verification points", case_points | length) }}
-        <ul class="needs">{% for p in case_points %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
+        <ul class="points">{% for p in case_points %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
       </li>
       {% endif %}</ul>
       {% if data.findings %}<p class="muted">Corrected by the checks: {% for f in data.findings %}{{ words(f.issue) }}{% if f.ref %} <span class="mono">{{ f.ref }}</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
@@ -176,10 +184,10 @@
       <p class="tags">{{ plan.tasks }} tasks · {{ plan.retrievals }} retrieval{{ "" if plan.retrievals == 1 else "s" }}, {{ plan.runnable }} can run now</p>
       {% if not plan.branches %}<p class="muted">Nothing to investigate: no claim has a vertical and there is no case-level check.</p>{% endif %}
       <ul class="items">{% for b in plan.branches %}<li>
-        <p>{% if b.claim_id %}{{ claim_text(b.claim_id) }}{% else %}Case-level check{% endif %}</p>
-        {% if b.vertical %}<p class="route"><span class="vertical">{{ b.vertical }}</span></p>{% endif %}
+        <p>{% if b.claim_id %}{{ claim_text(b.claim_id) }}{% else %}The requests and agent statements no vertical reviews.{% endif %}</p>
+        {% if b.vertical or not b.claim_id %}<p class="route"><span class="vertical">{{ b.vertical if b.claim_id else "CASE-LEVEL CHECK" }}</span></p>{% endif %}
         {% if b.points %}<details class="fold">{{ show("verification points", b.points | length) }}
-        <ul class="needs">{% for p in b.points %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
+        <ul class="points">{% for p in b.points %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
         {% if b.retrievals %}
         <p class="tags">Retrievals</p>
         <ul class="needs">{% for r in b.retrievals %}<li><span class="mono">{{ r.capability_id }}</span> {% if r.runnable %}<span class="badge information">Can run</span>{% else %}<span class="badge">Not connected yet</span>{% endif %} <span class="muted">for {{ r.point_ids | join(", ") }}</span></li>{% endfor %}</ul>

@@ -91,9 +91,8 @@ BASELINE = {"accounts": [{"account_ref": "A1", "product": "Platinum Card", "is_c
 
 def test_pass2_rows_per_claim_with_account_names_corrections_and_a_cases_sheet(roundtrip):
     trip = roundtrip(Pass2())
-    book = trip.export(
+    trip.export(
         Pass2().rows(run(), results(**{"c02.pass2": PASS2}), FakeReader(baseline=BASELINE)),
-        {"sources": ("billing", "calls")},
     )
     first = trip.rows("claims")[0]
     assert (first["Claim no"], first["Claim"], first["Allegations"]) == ("C1", "Wrong late fee", "a1 The fee was wrong")
@@ -103,30 +102,29 @@ def test_pass2_rows_per_claim_with_account_names_corrections_and_a_cases_sheet(r
         "2026-10-01 – 2026-10-02",
         "Exact",
     )
-    assert first["Evidence needs"] == "billing: Fee history"
+    assert "Evidence needs" not in first and "Missing evidence source" not in first  # reviewed under Verification
     assert first["Corrections"] == "The event window was cut back to the received date"
     case = trip.rows("cases")[0]
-    assert case["Claims"] == 3 and case["Other checks"] == "s1 Agent said refund in 5 days [billing]"
+    assert case["Claims"] == 3 and "Other checks" not in case
     assert case["Case corrections"] == "An agent statement or request had no need or check"
-    assert ["billing", "calls"] in [[c.value for c in col if c.value] for col in book["_lists"].iter_cols()]
 
 
 def test_pass2_precision_estimated_recall_and_per_field_accuracy(roundtrip):
     trip = roundtrip(Pass2())
     trip.export(Pass2().rows(run(), results(**{"c02.pass2": PASS2}), FakeReader(baseline=BASELINE)))
     trip.answer("claims", {
-        2: {"Claim correct? (Y/Partly/N)": "Y", "Grouping": "Right", "Account right?": "Y", "Event window right?": "N", "Evidence needs right? (Y/Partly/N)": "Partly", "Missing evidence source": "calls"},
+        2: {"Claim correct? (Y/Partly/N)": "Y", "Grouping": "Right", "Account right?": "Y", "Event window right?": "N"},
         3: {"Claim correct? (Y/Partly/N)": "Partly", "Grouping": "Should be split", "Account right?": "Not about an account"},
         4: {"Claim correct? (Y/Partly/N)": "N"},
     })  # fmt: skip
-    trip.answer("cases", {2: {"Missed claims": 1, "Other checks right?": "Y"}})
+    trip.answer("cases", {2: {"Missed claims": 1}})
     report = trip.score()
     assert report.headline.value == 0.5  # (1 + 0.5 + 0) / 3
     main = {r[0]: r[1] for r in find(report, "Claims")}
     assert main["Claim precision, strict"] == 1 / 3 and main["Estimated claim recall"] == 1.5 / 2.5
     assert main["Grouping right"] == 0.5 and main["Should be split"] == 1
     assert find(report, "Account right?, by resolution")[0] == ["Resolved", 1, 1.0]
-    assert find(report, "Most missed evidence sources") == [["calls", 1, 1.0]]
+    assert not [t for t in report.tables if "vidence" in t.title]
 
 
 # --- Pass 1 ----------------------------------------------------------------------------------

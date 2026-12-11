@@ -178,8 +178,7 @@ def test_pass2_template_and_reading_the_claims(tmp_path):
     assert book["allegations"].protection.sheet and not book["claims"].protection.sheet  # claims: add rows
     claims = [
         [("case_no", "GC-1"), ("claim_no", 1), ("allegation_nos", "2, 3"), ("about_an_account", "N"),
-         ("event_window_start", "2026-09-03"), ("event_window_end", "2026-09-03"), ("time_quality", "EXACT"),
-         ("evidence_1", "transactions")],
+         ("event_window_start", "2026-09-03"), ("event_window_end", "2026-09-03"), ("time_quality", "EXACT")],
         [("case_no", "GC-1"), ("claim_no", 2), ("allegation_nos", "1"), ("about_an_account", "N"),
          ("time_quality", "UNKNOWN")],
         [("case_no", "GC-2"), ("claim_no", 1), ("allegation_nos", "1, 9"), ("about_an_account", "N"),
@@ -191,8 +190,8 @@ def test_pass2_template_and_reading_the_claims(tmp_path):
     assert any("GC-2" in p and "isn't one of the case's 1 to 3" in p for p in gold.problems)
     example = gold.examples[0]
     assert example.inputs == program_inputs(PASS1_RESULT, None, None)
-    assert example.label[0] == GoldClaim(frozenset({"a2", "a3"}), False, ("2026-09-03", "2026-09-03"), "EXACT",
-                                         frozenset({"transactions"}))  # fmt: skip
+    assert example.label[0] == GoldClaim(frozenset({"a2", "a3"}), False, ("2026-09-03", "2026-09-03"), "EXACT")
+    assert "evidence_1" not in [c.value for c in book["claims"][1]]  # needs are C05's now (LDR-0046)
 
 
 def _claim(ids, about=False, start=None, end=None, quality="UNKNOWN", sources=()):
@@ -203,17 +202,19 @@ def _claim(ids, about=False, start=None, end=None, quality="UNKNOWN", sources=()
 
 def test_pass2_metric():
     label = (
-        GoldClaim(frozenset({"a2", "a3"}), False, ("2026-09-03", "2026-09-03"), "EXACT", frozenset({"transactions"})),
-        GoldClaim(frozenset({"a1"}), False, (None, None), "UNKNOWN", frozenset()),
+        GoldClaim(frozenset({"a2", "a3"}), False, ("2026-09-03", "2026-09-03"), "EXACT"),
+        GoldClaim(frozenset({"a1"}), False, (None, None), "UNKNOWN"),
     )
     right = [_claim(["a2", "a3"], start="2026-09-03", end="2026-09-03", quality="EXACT", sources=["transactions"]),
              _claim(["a1"])]  # fmt: skip
     assert PASS2.metric(label, SimpleNamespace(claims=right)).score == 1.0
     merged = PASS2.metric(label, SimpleNamespace(claims=[_claim(["a1", "a2", "a3"])]))
-    assert merged.score < 0.5 and "1 of 2 matched" in merged.feedback  # it overlaps one well enough
-    sources = PASS2.metric(label, SimpleNamespace(claims=[_claim(["a2", "a3"], start="2026-09-03",
-                                                                 end="2026-09-03", quality="EXACT"), _claim(["a1"])]))  # fmt: skip
-    assert 0.8 < sources.score < 1.0 and "evidence sources missed: transactions" in sources.feedback
+    assert merged.score <= 0.5 and "1 of 2 matched" in merged.feedback  # it overlaps one well enough
+    no_needs = PASS2.metric(label, SimpleNamespace(claims=[_claim(["a2", "a3"], start="2026-09-03",
+                                                                  end="2026-09-03", quality="EXACT"), _claim(["a1"])]))  # fmt: skip
+    assert no_needs.score == 1.0  # evidence needs are no longer scored
+    window = PASS2.metric(label, SimpleNamespace(claims=[_claim(["a2", "a3"], quality="EXACT"), _claim(["a1"])]))
+    assert 0.8 < window.score < 1.0 and "window wrong on 1 of 2" in window.feedback
     assert PASS2.metric((), SimpleNamespace(claims=[])).score == 1.0
 
 

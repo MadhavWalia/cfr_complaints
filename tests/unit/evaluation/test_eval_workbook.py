@@ -143,3 +143,24 @@ def test_control_characters_from_a_call_are_dropped_not_fatal(tmp_path):
     cells = [c.value for c in load_workbook(path)["items"][2]]
     assert cells[:2] == ["C-1", "no 10a2 charges\nand\tso"]  # newline and tab are kept
     assert wb.read(path, (SHEET, CASES)).problems == []  # and the fingerprint still matches
+
+
+def test_a_workbook_exported_with_a_since_retired_column_still_passes_the_edit_check(tmp_path):
+    old = Sheet(
+        "items",
+        (Column("Case no", 12), Column("Needs", 20), Column("Item", 20), Column("Correct?", 10, review=True), Column("Ref", 20, hidden=True)),
+        key=("Ref",),
+    )  # fmt: skip
+    new = Sheet(
+        "items",
+        (Column("Case no", 12), Column("Item", 20), Column("Correct?", 10, review=True), Column("Ref", 20, hidden=True)),
+        key=("Ref",),
+        retired=("Needs",),
+    )  # fmt: skip
+    path = tmp_path / "old.xlsx"
+    rows = [Row("items", ("C-1", "fee history", "A late fee", "run-1/a1")), Row("items", ("C-1", "", "Rude", "run-1/a2"))]
+    wb.write(path, (old,), rows, list)
+    fill(path, "items", {"B3": "edited"})  # the second row's retired cell is edited: still caught
+    review = wb.read(path, (new,))
+    assert [r["Item"] for r in review.rows["items"]] == ["A late fee"]
+    assert [p.line for p in review.problems] == [3]

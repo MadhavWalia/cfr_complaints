@@ -746,7 +746,7 @@ REVIEWED = (
     (
         "pass2",
         "Pass 2 (C02)",
-        "one row per claim, with its allegations, account, event window and evidence needs",
+        "one row per claim, with its allegations, account and event window",
         "Claim precision",
     ),
     (

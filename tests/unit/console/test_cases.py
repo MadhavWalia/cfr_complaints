@@ -291,7 +291,7 @@ def test_the_case_page_shows_c05s_points_and_plan(client, monkeypatch):
         "C05 verification",
         "POINT-ONE posted before the due date?",
         "<p class=\"tags\">Tests: AGENT-SAID it posted on time</p>",
-        "Case-level check",
+        '<span class="vertical">CASE-LEVEL CHECK</span>',
         "POINT-TWO was the callback made?",
         'Corrected by the checks: Not covered <span class="mono">s1</span>.',
         "6 tasks · 3 retrievals, 1 can run now",
@@ -301,6 +301,11 @@ def test_the_case_page_shows_c05s_points_and_plan(client, monkeypatch):
         "BUDGET-WARNING",
     ):
         assert text in page, text
+    # each point is its own accordion: closed, its id and services with the question as a preview
+    assert '<details class="point-fold"><summary><span class="point-title"><span class="mono">v1</span>' in page
+    assert 'aria-hidden="true">POINT-ONE posted before the due date?</span></summary>' in page
+    assert page.count('class="vertical">CASE-LEVEL CHECK</span>') == 2  # verification and the plan
+    assert "from before C05" not in page  # Pass 2's own points are retired once C05 has run
     plan = cases.plan_view(RESULTS)
     assert [b.claim_id for b in plan.branches] == ["c1", None]  # the case-level check last
     assert [p["point_id"] for p in plan.branches[1].points] == ["v2"]
@@ -322,7 +327,7 @@ def test_the_long_parts_of_a_result_are_accordions_closed_by_default(client, mon
         "Requests 1",
         "Agent statements 1",
         "Customer data 2 accounts",  # Pass 2: what it was given
-        "Show Hide verification points (1)",  # Text accordions: "Show" closed, "Hide" open
+        "Show Hide Pass 2&#39;s verification points, from before C05 (1)",  # Text accordions; no C05 result here
         "Show Hide reasoning",  # C04, under the vertical
         "Show Hide sections it relied on (1)",
         "Show Hide all sections it was shown (1)",

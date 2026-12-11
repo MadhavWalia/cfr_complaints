@@ -6,7 +6,7 @@
 {% elif progress and progress.error %}
 <p id="case-facts" class="notice caution slim facts-note" role="status">Couldn't read the stage results ({{ progress.error }}), so the result filters may miss cases. Reload to try again.</p>
 {% elif progress and progress.total %}
-<p id="case-facts" class="notice success slim facts-note" role="status">Read the results of every case{% if progress.failed %}, except {{ progress.failed }} that couldn't be read{% endif %}. <a href="">Reload</a> to see every match.</p>
+<p id="case-facts" class="notice success slim facts-note" role="status">Read the results of every case{% if progress.failed %}, except {{ progress.failed }} that couldn't be read{% endif %}. <a href="">Reload</a> to see every match.<button class="close" type="button" data-dismiss><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg><span class="visually-hidden">Dismiss</span></button></p>
 {% else %}
 <p id="case-facts" hidden></p>
 {% endif %}
