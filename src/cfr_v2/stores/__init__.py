@@ -13,6 +13,7 @@ from .records import (
     StoreState,
     check_name,
     procedures_store_name,
+    store_fingerprint,
 )
 from .settings import (
     DEFAULT_STORES_URL,
@@ -43,5 +44,6 @@ __all__ = [
     "lightrag_environment",
     "procedures_store_name",
     "setup",
+    "store_fingerprint",
     "stores_url",
 ]

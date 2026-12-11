@@ -12,6 +12,7 @@ digits and underscores.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -177,3 +178,18 @@ class StoreRecords:
             return tx.execute("DELETE FROM cfr.store WHERE name = %(name)s", {"name": name}) > 0
         with self.db.transaction() as own:
             return own.execute("DELETE FROM cfr.store WHERE name = %(name)s", {"name": name}) > 0
+
+
+def store_fingerprint(db: Database, name: str) -> str:
+    """What a store holds, as one hash: each document's id and a hash of its content, in id order,
+    from LightRAG's documents table. Taken when a store is complete; a store whose documents change
+    no longer matches it (LDR-0049 decision 9)."""
+    with db.transaction() as tx:
+        rows = tx.all(
+            "SELECT id, md5(coalesce(content, '')) FROM lightrag_doc_full WHERE workspace = %(name)s ORDER BY id",
+            {"name": name},
+        )
+    digest = hashlib.sha256()
+    for doc_id, content_md5 in rows:
+        digest.update(f"{doc_id}\t{content_md5}\n".encode())
+    return f"sha256:{digest.hexdigest()}"

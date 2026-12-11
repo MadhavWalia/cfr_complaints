@@ -16,8 +16,8 @@ import logging
 import threading
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -172,6 +172,19 @@ def _count_search_block() -> None:
 # A case's query vectors, embedded together before its searches (``search_many``, LDR-0044): the
 # query embedding function looks each text up here first. Per call, so cases never share vectors.
 _QUERY_VECTORS: ContextVar[dict[str, np.ndarray] | None] = ContextVar("lightrag_query_vectors", default=None)
+# Vectors an import already holds, by text (LDR-0049): the indexing embedding function serves them
+# instead of calling the gateway, and embeds only what they don't hold.
+_INDEX_VECTORS: ContextVar[Mapping[str, Any] | None] = ContextVar("lightrag_index_vectors", default=None)
+
+
+@contextmanager
+def known_index_vectors(vectors: Mapping[str, Any]) -> Iterator[None]:
+    """Within this block, texts LightRAG indexes are given these vectors instead of being embedded."""
+    token = _INDEX_VECTORS.set(vectors)
+    try:
+        yield
+    finally:
+        _INDEX_VECTORS.reset(token)
 
 
 class GatewayLlm:
@@ -185,6 +198,8 @@ class GatewayLlm:
         self.blocked_embeddings = 0
         self.query_embedding_calls = 0  # gateway calls for query vectors
         self.query_vector_misses = 0  # query texts a case's lookup didn't hold: should stay 0
+        self.index_vectors_reused = 0  # indexed texts given an import's own vector: no gateway call
+        self.index_vectors_embedded = 0  # indexed texts an import's vectors didn't hold: embedded
         self.reset_timings()
 
     def reset_timings(self) -> None:
@@ -252,6 +267,16 @@ def _embedding_func(embedder: EmbeddingClient, llm: GatewayLlm):
                 fresh = await embedder.embed(missing, purpose=QUERY_PURPOSE, redacted=True)
                 known = {**known, **{t: np.asarray(v, dtype=np.float32) for t, v in zip(missing, fresh, strict=True)}}
             return np.stack([known[t] for t in texts])
+        known = _INDEX_VECTORS.get()
+        if known is not None:
+            missing = [t for t in dict.fromkeys(texts) if t not in known]
+            llm.index_vectors_reused += len(texts) - sum(1 for t in texts if t not in known)
+            if missing:
+                llm.index_vectors_embedded += len(missing)
+                fresh = await embed_allowing_blocks(embedder, missing, purpose=BUILD_PURPOSE, redacted=True)
+                llm.embedding_calls += 1
+                known = {**known, **{t: (unmatched if v is None else v) for t, v in zip(missing, fresh, strict=True)}}
+            return np.asarray([np.asarray(known[t], dtype=np.float32) for t in texts], dtype=np.float32)
         started = time.monotonic()
         found = await embed_allowing_blocks(embedder, texts, purpose=BUILD_PURPOSE, redacted=True)
         took = time.monotonic() - started

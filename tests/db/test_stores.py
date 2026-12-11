@@ -25,6 +25,7 @@ from cfr_v2.stores import (
     setup,
 )
 from cfr_v2.stores import settings as store_settings
+from tests.unit.procedures.conftest import fresh_lightrag_state  # noqa: F401 - an autouse fixture
 
 from .conftest import _url_for, admin_execute
 
@@ -216,3 +217,161 @@ def test_a_store_embedded_with_another_model_is_refused(stores_db):
 
     with pytest.raises(StoreMismatchError, match="embedded with text-embedding-3-large \\(3072\\), not fake-embedding"):
         asyncio.run(run())
+
+
+def test_a_folder_store_is_imported_a_document_per_procedure_and_searched(lightrag_on, tmp_path):
+    """The import of LDR-0049 step 3, end to end: a folder built by cfr's own build goes into
+    Postgres with no model call and no new vector, every chunk a section of the snapshot."""
+    from cfr_v2.contracts import ProcedureSearchRequest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch, build_lightrag, open_store_rag
+    from cfr_v2.stores.importer import ImportRefusedError, plan_import, read_procedure_folder, run_import
+    from tests.unit.procedures.test_lightrag import REF, _extraction, _passages
+
+    passages, embedder = _passages(), FakeEmbeddingClient()
+    asyncio.run(
+        build_lightrag(
+            tmp_path, passages, embedder, FakeModelClient(responder=_extraction), concurrency=2, procedures_ref=REF
+        )
+    )
+
+    def no_calls(request):
+        raise AssertionError("an import makes no model call")
+
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        source, marker = read_procedure_folder(tmp_path)
+        report = asyncio.run(
+            run_import(
+                source,
+                marker,
+                passages,
+                db=db,
+                url=lightrag_on,
+                embedder=embedder,
+                client=FakeModelClient(responder=no_calls),
+            )
+        )
+        assert (report.status, report.problems) == ("complete", [])
+        assert report.plan.store == "cfr_procedures_000000000000"
+        assert (report.plan.passages, report.plan.documents) == (3, 2)  # sections, procedures
+        assert report.vectors_embedded == 0 and report.vectors_reused > 0  # the folder's own vectors
+        assert report.sections == {"exact": 3}
+        record = StoreRecords(db).get(report.plan.store)
+        assert record.complete and record.holds == REF and record.fingerprint.startswith("sha256:")
+        assert record.lineage["folder_fingerprint"] == source.fingerprint
+
+        async def search():
+            llm = GatewayLlm(FakeModelClient(responder=_extraction))
+            async with open_store_rag(record, lightrag_on, embedder, llm, query_only=True) as rag:
+                found = await LightRagProcedureSearch(rag, REF, passages, llm).search(
+                    ProcedureSearchRequest(query="late fees waived", redacted=True)
+                )
+            return {h.section_title for h in found.hits}
+
+        assert asyncio.run(search()) == {"Late fees", "Plans", "Declines"}
+
+        again, marker = read_procedure_folder(tmp_path)
+        with pytest.raises(ImportRefusedError, match="already holds this import"):
+            plan_import(again, marker, StoreRecords(db), embedder.dimensions)
+        StoreRecords(db).set_state(record.name, StoreState.IMPORTING)  # as if it had stopped part-way
+        assert plan_import(again, marker, StoreRecords(db), embedder.dimensions).resumes
+    finally:
+        db.close()
+
+
+def test_a_store_is_copied_as_it_is_from_ailn(lightrag_on):
+    """The chc copy (LDR-0049 decision 4): every LightRAG table's rows of AILN's workspace, under
+    cfr's name, then fingerprinted. AILN's database is stood in for by this one: its store record in
+    ``ailn.store`` and a LightRAG store in workspace ``chc``."""
+    from cfr_v2.contracts import ProcedureSearchRequest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch, open_store_rag
+    from cfr_v2.procedures.search import procedure_id
+    from cfr_v2.procedures.sections import SECTION_SEPARATOR
+    from cfr_v2.stores.copy import CopyRefusedError, copy_from_ailn
+    from tests.unit.procedures.test_lightrag import REF, _extraction, _passages
+
+    passages, embedder = _passages(), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    source = _record("chc", kind=StoreKind.CHC, holds="AILN", embedding_model=embedder.model_id,
+                     embedding_dimensions=embedder.dimensions)  # fmt: skip
+
+    async def build_source():
+        async with open_store_rag(source, lightrag_on, embedder, GatewayLlm(client), concurrency=2) as rag:
+            for p in passages:
+                await rag.ainsert(
+                    p.text,
+                    split_by_character=SECTION_SEPARATOR,
+                    split_by_character_only=True,
+                    ids=procedure_id(p.document.source_sha256) + f"-{p.section.index}",
+                    file_paths=p.document.name,
+                )
+
+    asyncio.run(build_source())
+    admin = Database(lightrag_on, max_connections=1)
+    try:
+        with admin.transaction() as tx:
+            tx.execute("CREATE SCHEMA ailn")
+            tx.execute(
+                "CREATE TABLE ailn.store (name text, embedding_model text, embedding_dimensions int,"
+                " lightrag_version text)"
+            )
+            tx.execute(
+                "INSERT INTO ailn.store VALUES ('chc', %(m)s, %(d)s, '1.5.8')",
+                {"m": embedder.model_id, "d": embedder.dimensions},
+            )
+    finally:
+        admin.close()
+
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        report = asyncio.run(
+            copy_from_ailn(
+                "chc",
+                "chc_1",
+                source_dsn=lightrag_on,
+                db=db,
+                url=lightrag_on,
+                embedder=embedder,
+                client=client,
+            )
+        )
+        assert {"lightrag_doc_status", "lightrag_doc_chunks", "lightrag_vdb_chunks", "lightrag_graph_nodes"} <= set(
+            report.rows
+        )
+        with db.transaction() as tx:
+
+            def rows(table: str, workspace: str) -> int:
+                return tx.scalar(f"SELECT count(*) FROM {table} WHERE workspace = %(w)s", {"w": workspace})
+
+            for table, copied_rows in report.rows.items():
+                assert rows(table, "chc_1") == rows(table, "chc") == copied_rows, table
+        record = StoreRecords(db).get("chc_1")
+        assert record.complete and record.kind is StoreKind.CHC and record.fingerprint == report.fingerprint
+        assert record.lineage["copied_from"] == "ailn:chc" and "***" in record.lineage["source"]
+
+        async def search(store):
+            llm = GatewayLlm(client)
+            async with open_store_rag(store, lightrag_on, embedder, llm, query_only=True) as rag:
+                found = await LightRagProcedureSearch(rag, REF, passages, llm).search(
+                    ProcedureSearchRequest(query="late fees waived", redacted=True)
+                )
+            return [(h.section_title, h.rank) for h in found.hits]
+
+        from_copy = asyncio.run(search(record))
+        assert from_copy and from_copy == asyncio.run(search(source))  # the copy searches as the source
+        with pytest.raises(CopyRefusedError, match="already exists"):
+            asyncio.run(
+                copy_from_ailn(
+                    "chc", "chc_1", source_dsn=lightrag_on, db=db, url=lightrag_on, embedder=embedder, client=client
+                )
+            )
+        with pytest.raises(CopyRefusedError, match="AILN has no store named 'nope'"):
+            asyncio.run(
+                copy_from_ailn(
+                    "nope", "chc_2", source_dsn=lightrag_on, db=db, url=lightrag_on, embedder=embedder, client=client
+                )
+            )
+    finally:
+        db.close()
