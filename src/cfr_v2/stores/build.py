@@ -19,6 +19,10 @@ groups): **unchanged** (same text, after LightRAG's cleaning) left alone; **gone
 deleted first (LightRAG rebuilds what they shared from cached extractions); **new** and **changed**
 inserted as a build does. The earlier store is never touched, so releases pinning it keep working.
 Running it again resumes from where it stopped.
+
+**CHC** (LDR-0050): a CHC snapshot's store, ``cfr_chc_<hash12>``, is built and appended the same way
+(``kind=StoreKind.CHC``): a document per article, ``a-<16 hex>``, a chunk per section; articles are
+small, so more go in at a time (``ARTICLE_BATCH``).
 """
 
 from __future__ import annotations
@@ -32,22 +36,26 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cfr_v2.llm import EmbeddingClient, ModelClient
-from cfr_v2.procedures.search import Passage, procedure_id
 from cfr_v2.procedures.sections import SECTION_SEPARATOR, cleaned
 from cfr_v2.state import Database
 from cfr_v2.telemetry import get_logger
 
-from .records import StoreKind, StoreRecord, StoreRecords, StoreState, procedures_store_name, store_fingerprint
+from .records import StoreKind, StoreRecord, StoreRecords, StoreState, snapshot_store_name, store_fingerprint
 
 logger = get_logger(__name__)
 
 PROCEDURE_BATCH = 4  # procedures per insert: about a hundred sections, extracted together
+ARTICLE_BATCH = 16  # articles per insert: a few sections each
 DELETED = ("success", "not_found")  # a delete's outcomes that leave the document gone
 CHUNKING = {
     "shape": "a document per procedure, a chunk per section",
     "chunk_token_size": 2048,
     "chunk_overlap_token_size": 0,
     "split": "SECTION_SEPARATOR only",
+}
+CHUNKINGS = {
+    StoreKind.PROCEDURES: CHUNKING,
+    StoreKind.CHC: {**CHUNKING, "shape": "a document per article, a chunk per section"},
 }
 _TABLES = (
     "SELECT c.table_name FROM information_schema.columns c"
@@ -69,8 +77,8 @@ class BuildRefusedError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class ProcedureDocument:
-    doc_id: str  # p-<sha16>
+class StoreDocument:
+    doc_id: str  # p-<sha16> (a procedure) or a-<sha16> (an article)
     name: str
     text: str  # its sections' passage texts, joined with SECTION_SEPARATOR
     sections: int
@@ -85,19 +93,22 @@ def text_digest(text: str) -> str:
     return hashlib.sha256(cleaned(text).encode("utf-8")).hexdigest()
 
 
-def procedure_documents(passages: Sequence[Passage]) -> tuple[list[ProcedureDocument], int]:
-    """The snapshot's procedures as documents, and how many repeat another's text (they go in once:
-    LightRAG refuses a second document with the same content)."""
-    groups: dict[str, list[Passage]] = {}
+ProcedureDocument = StoreDocument  # its name before CHC stores (LDR-0050)
+
+
+def store_documents(passages: Sequence[Any]) -> tuple[list[StoreDocument], int]:
+    """The snapshot's procedures (or articles) as documents, and how many repeat another's text
+    (they go in once: LightRAG refuses a second document with the same content)."""
+    groups: dict[str, list[Any]] = {}
     for passage in passages:
-        groups.setdefault(passage.document.source_sha256, []).append(passage)
+        groups.setdefault(passage.document_id, []).append(passage)
     documents, seen, repeated = [], set(), 0
-    for sha, sections in groups.items():
+    for doc_id, sections in groups.items():
         ordered = sorted(sections, key=lambda p: (p.section.index, p.section.part))
         if any(SECTION_SEPARATOR.strip() in p.text for p in ordered):
-            raise BuildRefusedError(f"procedure {ordered[0].document.name} contains the section separator")
-        document = ProcedureDocument(
-            procedure_id(sha), ordered[0].document.name, SECTION_SEPARATOR.join(p.text for p in ordered), len(ordered)
+            raise BuildRefusedError(f"document {ordered[0].document_name} contains the section separator")
+        document = StoreDocument(
+            doc_id, ordered[0].document_name, SECTION_SEPARATOR.join(p.text for p in ordered), len(ordered)
         )
         if document.digest in seen:
             repeated += 1
@@ -105,6 +116,9 @@ def procedure_documents(passages: Sequence[Passage]) -> tuple[list[ProcedureDocu
         seen.add(document.digest)
         documents.append(document)
     return documents, repeated
+
+
+procedure_documents = store_documents
 
 
 # --- what a store holds -----------------------------------------------------------------------------
@@ -129,7 +143,7 @@ def holdings(db: Database, name: str) -> Holdings:
 
 @dataclass(frozen=True)
 class AppendPlan:
-    documents: tuple[ProcedureDocument, ...]  # the later snapshot's: what the store will hold
+    documents: tuple[StoreDocument, ...]  # the later snapshot's: what the store will hold
     unchanged: tuple[str, ...]
     new: tuple[str, ...]
     changed: tuple[str, ...]
@@ -148,7 +162,7 @@ class AppendPlan:
         return f"{c['new']:,} new · {c['gone']:,} gone · {c['changed']:,} changed · {c['unchanged']:,} unchanged"
 
 
-def plan_append(held: Holdings, documents: Sequence[ProcedureDocument], repeated: int = 0) -> AppendPlan:
+def plan_append(held: Holdings, documents: Sequence[StoreDocument], repeated: int = 0) -> AppendPlan:
     unchanged, new, changed = [], [], []
     for document in documents:
         stored = held.processed.get(document.doc_id)
@@ -203,15 +217,20 @@ class Inserted:
 
 
 async def insert_procedures(
-    rag: Any, documents: Sequence[ProcedureDocument], llm: Any, stop: threading.Event | None = None
+    rag: Any,
+    documents: Sequence[StoreDocument],
+    llm: Any,
+    stop: threading.Event | None = None,
+    batch: int | None = None,
 ) -> Inserted:
-    """Insert what isn't processed yet, in passes: failed documents are cleared and tried again."""
+    """Insert what isn't processed yet, in passes: failed documents are cleared and tried again.
+    ``batch``: documents per insert, ``PROCEDURE_BATCH`` unless given."""
     from cfr_v2.procedures.lightrag_engine import BUILD_PASSES, _progress
 
     ids = {d.doc_id for d in documents}
     ended = None
     for number in range(1, BUILD_PASSES + 1):
-        ended = await _insert_pass(rag, documents, llm, number, stop)
+        ended = await _insert_pass(rag, documents, llm, number, stop, batch or PROCEDURE_BATCH)
         state = await _progress(rag, ids)
         if ended or not state.failed:
             break
@@ -220,7 +239,7 @@ async def insert_procedures(
 
 
 async def _insert_pass(
-    rag: Any, documents: Sequence[ProcedureDocument], llm: Any, number: int, stop: threading.Event | None
+    rag: Any, documents: Sequence[StoreDocument], llm: Any, number: int, stop: threading.Event | None, size: int
 ) -> str | None:
     from lightrag.base import DocStatus
 
@@ -233,15 +252,15 @@ async def _insert_pass(
     waiting = [d for d in documents if d.doc_id not in known]
     state = await _progress(rag, ids)
     logger.info(
-        "stores: pass %d: %d procedures processed, %d to insert, %d failed",
+        "stores: pass %d: %d documents processed, %d to insert, %d failed",
         number,
         state.processed,
         len(waiting),
         len(state.failed),
     )
     stuck = 0
-    for start in range(0, len(waiting), PROCEDURE_BATCH):
-        batch = waiting[start : start + PROCEDURE_BATCH]
+    for start in range(0, len(waiting), size):
+        batch = waiting[start : start + size]
         started, before = time.monotonic(), state
         await rag.ainsert(
             [d.text for d in batch],
@@ -252,7 +271,7 @@ async def _insert_pass(
         )
         state = await _progress(rag, ids)
         logger.info(
-            "stores: [%d/%d] procedures processed, %d failed; batch took %.0fs; %d model calls so far, %d blocked",
+            "stores: [%d/%d] documents processed, %d failed; batch took %.0fs; %d model calls so far, %d blocked",
             state.processed,
             len(documents),
             len(state.failed),
@@ -287,24 +306,31 @@ class StoreReport:
     seconds: float = 0.0
 
 
-def _new_record(name: str, ref: str, embedder: EmbeddingClient, state: StoreState, lineage: dict) -> StoreRecord:
+def _new_record(
+    name: str, ref: str, embedder: EmbeddingClient, state: StoreState, lineage: dict, kind: StoreKind
+) -> StoreRecord:
     return StoreRecord(
         name=name,
-        kind=StoreKind.PROCEDURES,
+        kind=kind,
         holds=ref,
         embedding_model=embedder.model_id,
         embedding_dimensions=embedder.dimensions,
         lightrag_version=importlib.metadata.version("lightrag-hku"),
         state=state,
-        chunking=CHUNKING,
+        chunking=CHUNKINGS[kind],
         lineage=lineage,
     )
 
 
+def _batch(kind: StoreKind) -> int | None:
+    return ARTICLE_BATCH if kind is StoreKind.CHC else None
+
+
 async def build_store(
     procedures_ref: str,
-    passages: Sequence[Passage],
+    passages: Sequence[Any],
     *,
+    kind: StoreKind = StoreKind.PROCEDURES,
     db: Database,
     url: str,
     embedder: EmbeddingClient,
@@ -316,40 +342,44 @@ async def build_store(
 
     started = time.monotonic()
     records = StoreRecords(db)
-    name = procedures_store_name(procedures_ref)
+    name = snapshot_store_name(kind, procedures_ref)
     record = records.find(name)
     if record is None:
-        record = records.create(_new_record(name, procedures_ref, embedder, StoreState.BUILDING, {"made": "build"}))
+        record = records.create(
+            _new_record(name, procedures_ref, embedder, StoreState.BUILDING, {"made": "build"}, kind)
+        )
     elif record.state is not StoreState.BUILDING or record.holds != procedures_ref:
         raise BuildRefusedError(f"store {name} exists ({record.state}, {record.holds}): it isn't this build to resume")
-    documents, repeated = procedure_documents(passages)
+    documents, repeated = store_documents(passages)
     if repeated:
-        logger.warning("stores: %d procedures repeat another's text and go in once", repeated)
+        logger.warning("stores: %d documents repeat another's text and go in once", repeated)
     llm = GatewayLlm(client)
     async with open_store_rag(record, url, embedder, llm, concurrency=concurrency) as rag:
-        inserted = await insert_procedures(rag, documents, llm, stop)
+        inserted = await insert_procedures(rag, documents, llm, stop, _batch(kind))
     state = StoreState.BUILDING
     if inserted.complete:
         state = records.set_state(name, StoreState.COMPLETE, fingerprint=store_fingerprint(db, name)).state
     return StoreReport(name, state, inserted, seconds=round(time.monotonic() - started, 1))
 
 
-def plan_store_append(db: Database, from_ref: str, passages: Sequence[Passage]) -> tuple[AppendPlan, StoreRecord]:
-    """What appending would change, against the earlier snapshot's store (or the later one's, when an
-    append is under way): nothing is written."""
-    from .procedures import procedure_store
+def plan_store_append(
+    db: Database, from_ref: str, passages: Sequence[Any], kind: StoreKind = StoreKind.PROCEDURES
+) -> tuple[AppendPlan, StoreRecord]:
+    """What appending would change, against the earlier snapshot's store: nothing is written."""
+    from .procedures import snapshot_store
 
     records = StoreRecords(db)
-    source = procedure_store(records, from_ref)
-    documents, repeated = procedure_documents(passages)
+    source = snapshot_store(records, kind, from_ref)
+    documents, repeated = store_documents(passages)
     return plan_append(holdings(db, source.name), documents, repeated), source
 
 
 async def append_store(
     from_ref: str,
     to_ref: str,
-    passages: Sequence[Passage],
+    passages: Sequence[Any],
     *,
+    kind: StoreKind = StoreKind.PROCEDURES,
     db: Database,
     url: str,
     embedder: EmbeddingClient,
@@ -360,18 +390,18 @@ async def append_store(
     """``passages``: the later snapshot's. Copies the earlier store, then changes the difference."""
     from cfr_v2.procedures.lightrag_engine import GatewayLlm, open_store_rag
 
-    from .procedures import procedure_store
+    from .procedures import snapshot_store
 
     started = time.monotonic()
     records = StoreRecords(db)
-    source = procedure_store(records, from_ref)
-    name = procedures_store_name(to_ref)
+    source = snapshot_store(records, kind, from_ref)
+    name = snapshot_store_name(kind, to_ref)
     lineage = {"made": "append", "copied_from": source.name, "from": from_ref}
     record = records.find(name)
     copied: dict[str, int] = {}
     if record is None or (record.state is StoreState.COPYING and record.lineage.get("copied_from") == source.name):
         if record is None:
-            record = records.create(_new_record(name, to_ref, embedder, StoreState.COPYING, lineage))
+            record = records.create(_new_record(name, to_ref, embedder, StoreState.COPYING, lineage, kind))
         copied = copy_workspace(db, source.name, name)
         record = records.set_state(name, StoreState.APPENDING)
     elif not (record.state is StoreState.APPENDING and record.lineage.get("copied_from") == source.name):
@@ -379,7 +409,7 @@ async def append_store(
     if (record.embedding_model, record.embedding_dimensions) != (source.embedding_model, source.embedding_dimensions):
         raise BuildRefusedError(f"store {name} and {source.name} were embedded with different models")
 
-    documents, repeated = procedure_documents(passages)
+    documents, repeated = store_documents(passages)
     plan = plan_append(holdings(db, name), documents, repeated)
     logger.info("stores: appending %s to %s: %s", to_ref, name, plan.line())
     llm = GatewayLlm(client)
@@ -396,7 +426,8 @@ async def append_store(
                 report.seconds = round(time.monotonic() - started, 1)
                 return report
         failed = set(report.delete_failed)
-        report.inserted = await insert_procedures(rag, [d for d in documents if d.doc_id not in failed], llm, stop)
+        waiting = [d for d in documents if d.doc_id not in failed]
+        report.inserted = await insert_procedures(rag, waiting, llm, stop, _batch(kind))
     if report.inserted.complete and not report.delete_failed:
         records.set_lineage(name, {**lineage, "appended": plan.counts()})
         report.state = records.set_state(name, StoreState.COMPLETE, fingerprint=store_fingerprint(db, name)).state

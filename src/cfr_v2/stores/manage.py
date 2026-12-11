@@ -2,8 +2,9 @@
 
 - ``summaries``: every store's record with its counts (processed and failed documents, chunks), for
   the console's Stores tabs and ``python -m cfr_v2.stores list``.
-- ``pinned_by``: the releases in the registry that use a store. A procedure store by the snapshot it
-  holds (``procedure_snapshot``), any other by name (``chc_store``, ``amex_policies_store``).
+- ``pinned_by``: the releases in the registry that use a store. A snapshot's store by the snapshot it
+  holds (``procedure_snapshot``, ``chc_snapshot``), any other by name (``chc_store``,
+  ``amex_policies_store``).
 - ``delete_store``: a store's LightRAG rows (edges before the nodes they refer to) and its record, in
   one transaction; refused while a release pins it.
 """
@@ -74,8 +75,10 @@ def pinned_by(record: StoreRecord, releases: Iterable[ReleaseManifest]) -> list[
     for manifest in releases:
         if record.kind is StoreKind.PROCEDURES:
             uses = manifest.procedure_snapshot == record.holds
+        elif record.kind is StoreKind.CHC and manifest.chc_snapshot is not None:
+            uses = manifest.chc_snapshot == record.holds
         else:
-            pins = (manifest.chc_store, manifest.amex_policies_store)
+            pins =(manifest.chc_store, manifest.amex_policies_store)
             uses = any(pin is not None and pin.name == record.name for pin in pins)
         if uses:
             found.append(manifest.release_id)

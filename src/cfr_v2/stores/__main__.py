@@ -3,13 +3,14 @@
     python -m cfr_v2.stores setup     # the stores database, pgvector and the store records (safe to repeat)
     python -m cfr_v2.stores list      # every store: kind, state, what it holds, counts, model, pinned by
     python -m cfr_v2.stores delete <store> --yes
-    python -m cfr_v2.stores relabel <store> "help-center articles, copied"
-                                      # what a copied store is shown to hold (not a procedure store)
                                       # a store no release pins: its LightRAG rows and its record
+    python -m cfr_v2.stores relabel <store> "help-center articles, copied"
+                                      # what a copied store is shown to hold (not a snapshot's store)
     python -m cfr_v2.stores copy-ailn --workspace chc --as chc_1 [--dsn postgresql://…]
                                       # a store copied once, as it is, from AILN GraphRAG's Postgres
     python -m cfr_v2.stores build sha256:<snapshot> [--concurrency 16]
-                                      # a snapshot's store, a document per procedure (model calls)
+                                      # a snapshot's store, a document per procedure, or per article
+                                      # for a CHC snapshot (model calls)
     python -m cfr_v2.stores append sha256:<later> --from sha256:<earlier> [--plan]
                                       # the later snapshot's store: a copy of the earlier one, changed
                                       # by the difference only (model calls for what changed)
@@ -27,7 +28,7 @@ from pathlib import Path
 
 from cfr_v2.state import Database
 
-from .records import StoreRecords
+from .records import StoreKind, StoreRecords
 from .settings import stores_url
 from .setup import setup
 
@@ -189,6 +190,23 @@ def run_copy_command(workspace: str, target: str, dsn: str | None, url: str) -> 
     return 0
 
 
+def snapshot_passages(artifacts, ref: str) -> tuple[StoreKind, list]:
+    """A procedure or CHC snapshot's passages, told apart by the snapshot's ``kind`` (LDR-0050)."""
+    import json
+
+    from cfr_v2.contracts import AuthorizationContext, Classification
+
+    reader = AuthorizationContext(principal="stores.build", purpose="load passages")
+    raw = artifacts.get(ref, classification=Classification.INTERNAL, authorization=reader)
+    if json.loads(raw).get("kind") == "chc":
+        from cfr_v2.chc.search import chc_passages
+
+        return StoreKind.CHC, chc_passages(artifacts, ref)
+    from cfr_v2.procedures.search import corpus_passages
+
+    return StoreKind.PROCEDURES, corpus_passages(artifacts, ref)
+
+
 def run_build_command(args: argparse.Namespace, url: str) -> int:
     import signal
     import threading
@@ -196,13 +214,12 @@ def run_build_command(args: argparse.Namespace, url: str) -> int:
     from cfr_v2.artifacts import S3ArtifactStore, S3Settings
     from cfr_v2.llm import EmbeddingSettings, GatewayEmbeddingClient, GatewayModelClient, model_loop
     from cfr_v2.procedures.lightrag_engine import build_embedding_settings
-    from cfr_v2.procedures.search import corpus_passages
 
     from .build import BuildRefusedError, append_store, build_store, plan_store_append
     from .procedures import ProcedureStoreError
 
     artifacts = S3ArtifactStore(S3Settings.from_env())
-    passages = corpus_passages(artifacts, args.snapshot)
+    kind, passages = snapshot_passages(artifacts, args.snapshot)
     db = Database(url, max_connections=3)
     stop = threading.Event()
 
@@ -215,7 +232,7 @@ def run_build_command(args: argparse.Namespace, url: str) -> int:
 
     try:
         if args.command == "append" and args.plan:
-            plan, source = plan_store_append(db, args.from_ref, passages)
+            plan, source = plan_store_append(db, args.from_ref, passages, kind)
             print(f"from {source.name}: {plan.line()}")
             return 0
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -223,9 +240,11 @@ def run_build_command(args: argparse.Namespace, url: str) -> int:
         embedder = GatewayEmbeddingClient(build_embedding_settings(EmbeddingSettings.from_env()))
         common = {"db": db, "url": url, "embedder": embedder, "client": GatewayModelClient(), "stop": stop}
         if args.command == "build":
-            run = build_store(args.snapshot, passages, concurrency=args.concurrency, **common)
+            run = build_store(args.snapshot, passages, kind=kind, concurrency=args.concurrency, **common)
         else:
-            run = append_store(args.from_ref, args.snapshot, passages, concurrency=args.concurrency, **common)
+            run = append_store(
+                args.from_ref, args.snapshot, passages, kind=kind, concurrency=args.concurrency, **common
+            )
         report = model_loop().run(run)
     except (BuildRefusedError, ProcedureStoreError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -240,7 +259,8 @@ def run_build_command(args: argparse.Namespace, url: str) -> int:
         )
     if inserted is not None:
         print(
-            f"{inserted.processed} of {inserted.documents} procedures processed, {len(inserted.failed)} failed;"
+            f"{inserted.processed} of {inserted.documents} {'articles' if kind is StoreKind.CHC else 'procedures'}"
+            f" processed, {len(inserted.failed)} failed;"
             f" {inserted.model_calls} model calls, {inserted.blocked_calls} blocked"
         )
     print(

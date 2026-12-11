@@ -669,3 +669,90 @@ def test_a_copied_store_is_relabelled_but_a_procedure_store_isnt(stores_db):
             records.set_holds("cfr_procedures_9fa877e80000", "anything")
     finally:
         db.close()
+
+
+def _chc_snapshot(artifacts, folder, articles):
+    """A CHC snapshot (LDR-0050) of invented articles: {path: (title, url, [(section, text)])}."""
+    import json
+
+    from cfr_v2.chc.snapshot import FolderArticles, build_chc_snapshot
+    from cfr_v2.intake.fakes import RegexMasker
+
+    for path, (title, url, sections) in articles.items():
+        target = folder / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        blocks = [{"section_title": t, "blocks": [{"type": "text", "text": x}]} for t, x in sections]
+        target.write_text(json.dumps({"title": title, "url": url, "sections": blocks}))
+    for stale in {p.relative_to(folder).as_posix() for p in folder.rglob("*.json")} - set(articles):
+        (folder / stale).unlink()
+    return build_chc_snapshot(FolderArticles(folder), store=artifacts, masker=RegexMasker()).ref
+
+
+LATE = ("Late fees", "https://help.example.com/late", [("When", "Waive a late fee once a year on request")])
+ANNUAL = (
+    "Annual fees",
+    "https://help.example.com/annual",
+    [("Retention", "Offer annual fee credits on retention calls")],
+)
+TRAVEL = ("Travel", "https://help.example.com/travel", [("Notices", "Travel notices are no longer needed for cards")])
+
+
+def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snapshot(lightrag_on, tmp_path):
+    """LDR-0050: cfr_chc_<hash12>, a document per article, a chunk per section; a hit names article,
+    section and URL; a later snapshot appended to a copy; a release pinning chc_snapshot keeps it."""
+    from contextlib import AsyncExitStack
+
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.chc.search import article_id, chc_passages
+    from cfr_v2.contracts import ChcSearchRequest, ReleaseManifest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.stores import chc_store_name
+    from cfr_v2.stores.build import append_store, build_store, plan_store_append
+    from cfr_v2.stores.manage import StorePinnedError, delete_store, pinned_by
+    from cfr_v2.stores.procedures import ProcedureStoreError, check_snapshot, open_chc_search
+    from tests.unit.procedures.test_lightrag import _extraction
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    folder = tmp_path / "articles"
+    earlier = _chc_snapshot(artifacts, folder, {"Fees/late.json": LATE, "Fees/annual.json": ANNUAL})
+    changed = (LATE[0], LATE[1], [("When", "Waive a late fee twice a year on request")])
+    later = _chc_snapshot(artifacts, folder, {"Fees/late.json": changed, "Cards/travel.json": TRAVEL})
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        common = {"db": db, "url": lightrag_on, "embedder": embedder, "client": client, "kind": StoreKind.CHC}
+        built = asyncio.run(build_store(earlier, chc_passages(artifacts, earlier), **common))
+        assert built.state is StoreState.COMPLETE and built.store == chc_store_name(earlier)
+        record = StoreRecords(db).get(built.store)
+        assert record.kind is StoreKind.CHC and record.holds == earlier
+        assert record.chunking["shape"] == "a document per article, a chunk per section"
+        with db.transaction() as tx:
+            ids = set(tx.column("SELECT id FROM lightrag_doc_full WHERE workspace = %(w)s", {"w": built.store}))
+        assert ids == {article_id(LATE[1]), article_id(ANNUAL[1])}
+
+        async def search(ref, query):
+            async with AsyncExitStack() as stack:
+                found = await open_chc_search(
+                    ref, stack, artifacts=artifacts, db=db, url=lightrag_on, embedder=embedder, client=client
+                )
+                return (await found.search(ChcSearchRequest(query=query, redacted=True))).hits
+
+        hits = asyncio.run(search(earlier, "annual fee credits retention"))
+        assert ("Annual fees", "Retention", ANNUAL[1]) in {(h.article_title, h.section_title, h.url) for h in hits}
+
+        plan, _ = plan_store_append(db, earlier, chc_passages(artifacts, later), StoreKind.CHC)
+        assert plan.counts() == {"new": 1, "gone": 1, "changed": 1, "unchanged": 0}
+        appended = asyncio.run(append_store(earlier, later, chc_passages(artifacts, later), **common))
+        assert appended.state is StoreState.COMPLETE and appended.store == chc_store_name(later)
+        assert check_snapshot(db, StoreRecords(db).get(appended.store), chc_passages(artifacts, later)).ok
+        assert "Notices" in {h.section_title for h in asyncio.run(search(later, "travel notices cards"))}
+        with pytest.raises(ProcedureStoreError, match="no store cfr_chc_"):
+            asyncio.run(search("sha256:" + "0" * 64, "anything"))
+
+        release = ReleaseManifest.build(release_id="r-chc", chc_snapshot=later)
+        assert pinned_by(StoreRecords(db).get(appended.store), [release]) == ["r-chc"]
+        assert pinned_by(record, [release]) == []
+        with pytest.raises(StorePinnedError):
+            delete_store(db, appended.store, [release])
+    finally:
+        db.close()

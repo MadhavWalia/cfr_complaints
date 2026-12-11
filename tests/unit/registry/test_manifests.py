@@ -87,6 +87,7 @@ def test_phase_c_release_names_the_c02_programs_and_its_evidence_taxonomy():
         ("routing_verticals", "sha256:" + "a" * 64),
         ("procedure_snapshot", "sha256:" + "b" * 64),
         ("evidence_services", "evidence-services-1"),
+        ("chc_snapshot", "sha256:" + "e" * 64),
         ("chc_store", {"name": "chc_1", "fingerprint": "sha256:" + "c" * 64}),
         ("amex_policies_store", {"name": "amex_policies_1", "fingerprint": "sha256:" + "d" * 64}),
     ],
@@ -104,6 +105,7 @@ def test_manifests_without_an_optional_pin_keep_their_checksum(field, value):
             "routing_verticals",
             "procedure_snapshot",
             "evidence_services",
+            "chc_snapshot",
             "chc_store",
             "amex_policies_store",
         },
@@ -117,14 +119,26 @@ def test_manifests_without_an_optional_pin_keep_their_checksum(field, value):
 
 
 def test_manifests_pinned_with_the_retired_store_fields_still_load():
-    """chc_snapshot and amex_policies_snapshot (C05 contracts, never set) became chc_store and
-    amex_policies_store (LDR-0049): a manifest frozen with them as null loads, with its checksum."""
+    """chc_snapshot and amex_policies_snapshot (C05 contracts, never set) were retired for chc_store and
+    amex_policies_store (LDR-0049); chc_snapshot is back (LDR-0050). A manifest frozen with both as
+    null loads, with its checksum; amex_policies_snapshot set is refused; one CHC pin at most."""
     manifest = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR).load("cfr-v2-phase-h")
     frozen = {**manifest.model_dump(mode="json"), "chc_snapshot": None, "amex_policies_snapshot": None}
     del frozen["chc_store"], frozen["amex_policies_store"]
     assert ReleaseManifest.model_validate(frozen) == manifest
-    with pytest.raises(ValueError, match="retired: pin chc_store instead"):
-        ReleaseManifest.model_validate({**frozen, "chc_snapshot": "sha256:" + "c" * 64})
+    with pytest.raises(ValueError, match="retired: pin amex_policies_store instead"):
+        ReleaseManifest.model_validate({**frozen, "amex_policies_snapshot": "sha256:" + "c" * 64})
+    body = {k: v for k, v in manifest.model_dump(mode="json").items() if k != "checksum"}
+    pinned = ReleaseManifest.build(**{**body, "chc_snapshot": "sha256:" + "c" * 64})
+    assert pinned.chc_snapshot == "sha256:" + "c" * 64 and pinned.checksum != manifest.checksum
+    with pytest.raises(ValueError, match="pin chc_snapshot or chc_store, not both"):
+        ReleaseManifest.build(
+            **{
+                **body,
+                "chc_snapshot": "sha256:" + "c" * 64,
+                "chc_store": {"name": "chc_1", "fingerprint": "sha256:" + "c" * 64},
+            }
+        )
     for bad in ({"name": "Chc", "fingerprint": "sha256:" + "c" * 64}, {"name": "chc_1", "fingerprint": "c" * 64}):
         with pytest.raises(ValueError):
             StorePin.model_validate(bad)

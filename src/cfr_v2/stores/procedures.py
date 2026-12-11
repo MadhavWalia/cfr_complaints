@@ -9,7 +9,11 @@ alone, ``cfr_procedures_<hash12>``, and uses it only when:
   none missing, none extra (the snapshot check). A store someone appended to without a new
   snapshot, or one built from another snapshot, is refused before any search.
 
-Every refusal names what to do: import the snapshot's folder, or build its store.
+Every refusal names what to do: build the snapshot's store, or append it to an earlier one's.
+
+A CHC snapshot's store (LDR-0050), ``cfr_chc_<hash12>``, is found and checked the same way
+(``snapshot_store``, ``check_snapshot``, ``open_chc_search``): its documents are the snapshot's
+articles, ``a-<16 hex>`` each.
 """
 
 from __future__ import annotations
@@ -19,10 +23,9 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
-from cfr_v2.procedures.search import Passage, procedure_id
 from cfr_v2.state import Database
 
-from .records import StoreRecord, StoreRecords, procedures_store_name
+from .records import StoreKind, StoreRecord, StoreRecords, snapshot_store_name
 
 
 class ProcedureStoreError(RuntimeError):
@@ -41,26 +44,32 @@ class SnapshotCheck:
         return not (self.missing or self.extra)
 
 
-def procedure_store(records: StoreRecords, procedures_ref: str) -> StoreRecord:
+def snapshot_store(records: StoreRecords, kind: StoreKind, ref: str) -> StoreRecord:
     """The snapshot's store record, complete and holding the snapshot; ``ProcedureStoreError`` else."""
-    name = procedures_store_name(procedures_ref)
+    name = snapshot_store_name(kind, ref)
     record = records.find(name)
     if record is None:
         raise ProcedureStoreError(
-            f"no store {name} for snapshot {procedures_ref}: build it (python -m cfr_v2.stores build), or append it"
+            f"no store {name} for snapshot {ref}: build it (python -m cfr_v2.stores build), or append it"
             " to an earlier snapshot's store (python -m cfr_v2.stores append)"
         )
+    if record.kind is not kind:
+        raise ProcedureStoreError(f"store {name} is a {record.kind} store, not {kind}")
     if not record.complete:
         raise ProcedureStoreError(f"store {name} is {record.state}, not complete: finish it first")
-    if record.holds != procedures_ref:
-        raise ProcedureStoreError(f"store {name} holds {record.holds}, not {procedures_ref}")
+    if record.holds != ref:
+        raise ProcedureStoreError(f"store {name} holds {record.holds}, not {ref}")
     return record
 
 
-def check_snapshot(db: Database, record: StoreRecord, passages: Sequence[Passage]) -> SnapshotCheck:
-    """Whether the store's processed documents are exactly the snapshot's current procedures (counts
-    only): a failed or unfinished procedure counts as missing."""
-    expected = {procedure_id(p.document.source_sha256) for p in passages}
+def procedure_store(records: StoreRecords, procedures_ref: str) -> StoreRecord:
+    return snapshot_store(records, StoreKind.PROCEDURES, procedures_ref)
+
+
+def check_snapshot(db: Database, record: StoreRecord, passages: Sequence[Any]) -> SnapshotCheck:
+    """Whether the store's processed documents are exactly the snapshot's (its current procedures, or
+    its articles), counts only: a failed or unfinished one counts as missing."""
+    expected = {p.document_id for p in passages}
     with db.transaction() as tx:
         held = set(
             tx.column(
@@ -102,3 +111,36 @@ async def open_procedure_search(
     llm = GatewayLlm(client)
     rag = await stack.enter_async_context(open_store_rag(record, url, embedder, llm, query_only=True))
     return LightRagProcedureSearch(rag, procedures_ref, passages, llm)
+
+
+async def open_chc_search(
+    chc_ref: str,
+    stack: AsyncExitStack,
+    *,
+    artifacts: Any,
+    db: Database,
+    url: str,
+    embedder: Any,
+    client: Any,
+) -> Any:
+    """A search of the CHC snapshot's store (LDR-0050), opened on ``stack`` after the same checks."""
+    from cfr_v2.chc.search import LightRagChcSearch, chc_passages
+    from cfr_v2.procedures.lightrag_engine import GatewayLlm, open_store_rag
+
+    try:
+        record = snapshot_store(StoreRecords(db), StoreKind.CHC, chc_ref)
+        passages = chc_passages(artifacts, chc_ref)
+        check = check_snapshot(db, record, passages)
+    except db.driver.Error as exc:
+        raise ProcedureStoreError(
+            f"can't read the stores database ({type(exc).__name__}): is it running, and set up"
+            " (python -m cfr_v2.stores setup)?"
+        ) from None
+    if not check.ok:
+        raise ProcedureStoreError(
+            f"store {record.name} doesn't hold snapshot {chc_ref} as it is: {check.missing} of its articles"
+            f" are missing and {check.extra} documents aren't its articles"
+        )
+    llm = GatewayLlm(client)
+    rag = await stack.enter_async_context(open_store_rag(record, url, embedder, llm, query_only=True))
+    return LightRagChcSearch(rag, chc_ref, passages, llm)

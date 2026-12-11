@@ -24,11 +24,13 @@ from cfr_v2.state import Database, Tx
 
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,62}")
 PROCEDURES_PREFIX = "cfr_procedures_"
+CHC_PREFIX = "cfr_chc_"
+SNAPSHOT_PREFIXES = {"procedures": PROCEDURES_PREFIX, "chc": CHC_PREFIX}
 
 
 class StoreKind(StrEnum):
     PROCEDURES = "procedures"  # a procedure snapshot: a document per procedure, a chunk per section
-    CHC = "chc"  # servicing guidance, copied from AILN GraphRAG
+    CHC = "chc"  # help-center articles: a CHC snapshot's store (LDR-0050), or one copied as it was
     AMEX_POLICIES = "amex_policies"
 
 
@@ -54,19 +56,28 @@ def check_name(name: str) -> str:
     return name
 
 
-def procedures_store_name(procedures_ref: str) -> str:
-    """``cfr_procedures_`` and the first 12 characters of the snapshot's hash."""
-    digest = procedures_ref.removeprefix("sha256:")
+def snapshot_store_name(kind: str, ref: str) -> str:
+    """A snapshot's store: ``cfr_procedures_`` or ``cfr_chc_`` (LDR-0050), then the first 12
+    characters of the snapshot's hash."""
+    digest = ref.removeprefix("sha256:")
     if not re.fullmatch(r"[0-9a-f]{12,}", digest):
-        raise ValueError(f"not a snapshot ref: {procedures_ref!r}")
-    return PROCEDURES_PREFIX + digest[:12]
+        raise ValueError(f"not a snapshot ref: {ref!r}")
+    return SNAPSHOT_PREFIXES[str(kind)] + digest[:12]
+
+
+def procedures_store_name(procedures_ref: str) -> str:
+    return snapshot_store_name("procedures", procedures_ref)
+
+
+def chc_store_name(chc_ref: str) -> str:
+    return snapshot_store_name("chc", chc_ref)
 
 
 @dataclass(frozen=True)
 class StoreRecord:
     name: str
     kind: StoreKind
-    holds: str  # a procedure snapshot's ref, or a version label (chc)
+    holds: str  # the snapshot's ref (a procedure or CHC snapshot's store), or a label (a copied store)
     embedding_model: str
     embedding_dimensions: int
     lightrag_version: str
