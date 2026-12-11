@@ -20,7 +20,6 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import dspy
@@ -137,8 +136,9 @@ def make_routing_handler(
 
 class PinnedRouting:
     """What routing needs for a run's pinned release manifest: the vertical definitions, cached
-    per document, and one LightRAG store per worker process, opened on first use on the model
-    loop (its call workers are bound to that loop) and closed by ``close``.
+    per document, and the search over each snapshot's store, opened on first use on the model loop
+    (its call workers are bound to that loop), kept, and closed by ``close``. One worker serves the
+    releases of several snapshots (LDR-0049; LDR-0024's one store per worker is lifted).
 
     ``manifests`` resolves a manifest ref; ``open_search`` opens the search over a snapshot. Both
     are parameters so tests can do without a database or a real store.
@@ -157,8 +157,8 @@ class PinnedRouting:
         self.open_search = open_search
         self.loop = loop
         self._catalogs: dict[str, VerticalCatalog] = {}
-        self._search: tuple[str, Any] | None = None
-        self._stack: AsyncExitStack | None = None
+        self._searches: dict[str, Any] = {}
+        self._stack = AsyncExitStack()
         self._lock = threading.Lock()
 
     def __call__(self, manifest_ref: str | None) -> RoutingContext:
@@ -185,13 +185,9 @@ class PinnedRouting:
         return catalog
 
     def _open(self, procedures_ref: str) -> Any:
-        if self._search is not None:
-            opened, search = self._search
-            if opened != procedures_ref:
-                raise RoutingSetupError(
-                    f"this worker's LightRAG store serves {opened}; release asks for {procedures_ref}"
-                )
-            return search
+        found = self._searches.get(procedures_ref)
+        if found is not None:
+            return found
         stack = AsyncExitStack()
 
         async def enter() -> Any:
@@ -202,41 +198,35 @@ class PinnedRouting:
                 raise
 
         search = (self.loop or model_loop()).run(enter())
-        self._search, self._stack = (procedures_ref, search), stack
-        logger.info("routing: LightRAG store opened for %s", procedures_ref)
+        self._stack.push_async_callback(stack.aclose)
+        self._searches[procedures_ref] = search
+        logger.info("routing: the store of %s opened", procedures_ref)
         return search
 
     def close(self) -> None:
         with self._lock:
-            stack, self._stack, self._search = self._stack, None, None
-        if stack is not None:
-            (self.loop or model_loop()).run(stack.aclose())
+            stack, self._stack, self._searches = self._stack, AsyncExitStack(), {}
+        (self.loop or model_loop()).run(stack.aclose())
 
 
-def lightrag_opener(store: ArtifactStore, workdir: Path | None, embedder: Any, client: Any):
-    """Opens LightRAG for a snapshot, after checking the store was built from it. The store is
-    ``workdir`` when given, else the snapshot's own folder (or ``CFR_LIGHTRAG_WORKDIR``)."""
+def store_opener(artifacts: ArtifactStore, url: str, embedder: Any, client: Any):
+    """Opens ``procedure.search`` over a snapshot's store in Postgres (LDR-0049), after its checks:
+    complete, holding the snapshot, the same embedding model, and exactly the snapshot's procedures.
+    A failed check is a ``RoutingSetupError`` naming what to do."""
+    from cfr_v2.state import Database
+
+    db = Database(url, max_connections=2)
 
     async def open_search(procedures_ref: str, stack: AsyncExitStack) -> Any:
-        from cfr_v2.procedures import corpus_passages
-        from cfr_v2.procedures.lightrag_engine import (
-            GatewayLlm,
-            LightRagProcedureSearch,
-            StoreMismatchError,
-            check_store,
-            open_rag,
-        )
-        from cfr_v2.procedures.stores import override_hint, store_dir
+        from cfr_v2.procedures.lightrag_engine import StoreMismatchError
+        from cfr_v2.stores.procedures import ProcedureStoreError, open_procedure_search
 
-        folder = workdir if workdir is not None else store_dir(procedures_ref)
         try:
-            check_store(folder, procedures_ref)
-        except StoreMismatchError as exc:
-            hint = "" if workdir is not None else override_hint(procedures_ref)
-            raise RoutingSetupError(f"{exc}{hint}") from exc
-        passages = corpus_passages(store, procedures_ref)
-        llm = GatewayLlm(client)
-        rag = await stack.enter_async_context(open_rag(folder, embedder, llm, query_only=True))
-        return LightRagProcedureSearch(rag, procedures_ref, passages, llm)
+            return await open_procedure_search(
+                procedures_ref, stack, artifacts=artifacts, db=db, url=url, embedder=embedder, client=client
+            )
+        except (ProcedureStoreError, StoreMismatchError) as exc:
+            raise RoutingSetupError(str(exc)) from exc
 
+    open_search.close = db.close  # type: ignore[attr-defined] - the store records' pool, closed with the worker
     return open_search

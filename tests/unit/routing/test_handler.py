@@ -3,7 +3,6 @@ in one worker process."""
 
 from __future__ import annotations
 
-import json
 from contextlib import AsyncExitStack
 
 import pytest
@@ -24,7 +23,6 @@ from cfr_v2.routing.handler import (
     PinnedRouting,
     RoutingContext,
     RoutingSetupError,
-    lightrag_opener,
     make_routing_handler,
 )
 from cfr_v2.runtime.stages import STAGES, StageInput
@@ -146,48 +144,24 @@ def test_a_release_without_routing_pins_cannot_route(loop):
         pinned(None)
 
 
-def test_the_pinned_document_and_one_store_serve_every_run(loop):
+def test_the_pinned_document_and_each_snapshots_store_serve_every_run(loop):
+    """One worker serves the releases of several snapshots, each store opened once (LDR-0049)."""
     store, opener = InMemoryArtifactStore(), Opener()
     verticals = _verticals(store)
     manifest = _manifest(store, routing_verticals=verticals, procedure_snapshot=SNAPSHOT)
-    other = _manifest(store, routing_verticals=verticals, procedure_snapshot="sha256:" + "c" * 64)
+    later = "sha256:" + "c" * 64
+    other = _manifest(store, routing_verticals=verticals, procedure_snapshot=later)
     pinned = PinnedRouting(store, lambda ref: other if ref == "other" else manifest, opener, loop=loop)
 
     first, second = pinned(MANIFEST_REF), pinned(MANIFEST_REF)
     assert first.catalog == CATALOG and first.procedures_ref == SNAPSHOT and first.search is second.search
     assert verticals == "sha256:" + CATALOG.sha256  # the result's verticals_sha256 names the artifact
-    assert opener.opened == [SNAPSHOT]
-    with pytest.raises(RoutingSetupError, match="serves"):
-        pinned("other")
+    assert pinned("other").procedures_ref == later and pinned("other").search is not first.search
+    assert opener.opened == [SNAPSHOT, later]
     pinned.close()
-    assert opener.closed == [SNAPSHOT]
+    assert sorted(opener.closed) == sorted([SNAPSHOT, later])
     pinned.close()  # twice is harmless
-
-
-def test_no_store_directory_or_a_store_from_another_snapshot_is_refused(tmp_path, loop, monkeypatch):
-    from cfr_v2.procedures.stores import STORE_MARKER, store_name
-
-    store = InMemoryArtifactStore()
-    verticals = _verticals(store)
-    manifest = _manifest(store, routing_verticals=verticals, procedure_snapshot=SNAPSHOT)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CFR_LIGHTRAG_WORKDIR", raising=False)
-
-    def pinned(workdir):
-        return PinnedRouting(store, lambda _: manifest, lightrag_opener(store, workdir, None, None), loop=loop)
-
-    # without a folder, the store is the snapshot's own, named after it
-    with pytest.raises(RoutingSetupError, match=f"no LightRAG store at {store_name(SNAPSHOT)}: run lightrag-build"):
-        pinned(None)(MANIFEST_REF)
-    with pytest.raises(RoutingSetupError, match="no cfr_store.json"):
-        pinned(tmp_path)(MANIFEST_REF)
-    (tmp_path / STORE_MARKER).write_text(json.dumps({"procedures_ref": "sha256:" + "d" * 64}))
-    with pytest.raises(RoutingSetupError, match="was built from"):
-        pinned(tmp_path)(MANIFEST_REF)
-    # CFR_LIGHTRAG_WORKDIR overrides the folder; when it holds another snapshot, the error says so
-    monkeypatch.setenv("CFR_LIGHTRAG_WORKDIR", str(tmp_path))
-    with pytest.raises(RoutingSetupError, match=f"unset it to use {store_name(SNAPSHOT)}"):
-        pinned(None)(MANIFEST_REF)
+    assert pinned(MANIFEST_REF).search is not first.search  # opened again after a close
 
 
 # --- publish-verticals ---------------------------------------------------------------------
@@ -228,40 +202,6 @@ def _responder(request):
     from tests.unit.procedures.test_lightrag import _extraction
 
     return _extraction(request)
-
-
-def test_two_cases_routed_over_one_lightrag_store_then_closed(tmp_path, loop):
-    """The store is opened once on the model loop, serves both cases, and closes cleanly."""
-    pytest.importorskip("lightrag")
-    from cfr_v2.llm import FakeEmbeddingClient
-    from cfr_v2.procedures import corpus_passages
-    from cfr_v2.procedures.lightrag_engine import build_lightrag, read_store_marker
-    from tests.unit.procedures.test_search import _corpus, _snapshot
-
-    store, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
-    client = FakeModelClient(responder=_responder)
-    snapshot, workdir = _snapshot(store, _corpus()), tmp_path / "store"
-    build = loop.run(
-        build_lightrag(workdir, corpus_passages(store, snapshot), embedder, client, procedures_ref=snapshot)
-    )
-    assert build.failed == 0 and read_store_marker(workdir)["procedures_ref"] == snapshot
-
-    manifest = _manifest(store, routing_verticals=_verticals(store), procedure_snapshot=snapshot)
-    pinned = PinnedRouting(store, lambda _: manifest, lightrag_opener(store, workdir, embedder, client), loop=loop)
-    ref = _put(store, _claim_set().model_dump_json().encode())
-    built, embedded = len(client.requests), len(embedder.calls)
-    try:
-        results = [_handle(store, ref, client, pinned, loop) for _ in range(2)]
-    finally:
-        pinned.close()
-    for result in results:
-        assert result.procedures_ref == snapshot and len(result.claims) == 2
-        assert all(c.sections_seen for c in result.claims)  # LightRAG found sections for each claim
-    # Per case (LDR-0044): one keyword call, two router calls, no keyword call of LightRAG's own,
-    # and one embedding call for both claims' query texts
-    programs = [r.program_id for r in client.requests[built:]]
-    assert programs.count("c04.keywords") == 2 and programs.count("c04.route") == 4 and len(programs) == 6
-    assert len(embedder.calls) - embedded == 2
 
 
 def test_a_claim_set_without_claims_needs_no_pins_or_store(loop):

@@ -16,6 +16,7 @@ from cfr_v2.runtime.release_check import (
     queue_problems,
     require_compatible,
     stage_mismatches,
+    store_problems,
 )
 
 REGISTRY = ReleaseRegistry(Path(__file__).resolve().parents[3] / DEFAULT_REGISTRY_DIR)
@@ -69,6 +70,23 @@ def test_a_worker_sees_the_queue_by_release_and_what_it_cannot_run():
     assert len(problems) == 2
     assert any("8000 queued and 17 running under cfr-v2-phase-d@2" in p and "c04.routing" in p for p in problems)
     assert any("never pinned" in p for p in problems)
+
+
+def test_a_worker_wont_run_work_whose_procedure_store_isnt_in_postgres():
+    """LDR-0049: those runs would spend Pass 1, Pass 2 and C03's model calls, then fail at routing."""
+    rows = [("cfr-v2-phase-h@1", "QUEUED", 3), ("cfr-v2-phase-i@2", "RUNNING", 1), ("cfr-v2-phase-d@3", "QUEUED", 5)]
+    releases = assess_queue(rows, _resolve)
+    checked: list[str] = []
+
+    def missing(snapshot):
+        checked.append(snapshot)
+        raise RuntimeError(f"no store for {snapshot[:15]}: import its folder")
+
+    problems = store_problems(releases, _resolve, missing)
+    assert len(problems) == 2 and checked == [REGISTRY.load("cfr-v2-phase-h").procedure_snapshot] * 2
+    assert problems[0].startswith("3 queued and 0 running under cfr-v2-phase-h@1: no store for sha256:9fa877e")
+    assert store_problems(releases, _resolve, lambda snapshot: None) == []  # every store there
+    # an incompatible release is already reported, and its store isn't looked at
 
 
 def test_nothing_queued_or_only_current_work_is_fine_up_to_the_cap():

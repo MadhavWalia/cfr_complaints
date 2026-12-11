@@ -375,3 +375,142 @@ def test_a_store_is_copied_as_it_is_from_ailn(lightrag_on):
             )
     finally:
         db.close()
+
+
+# --- routing over a store in Postgres (LDR-0049 step 4) -----------------------------------------
+
+
+def _imported(lightrag_on, tmp_path, artifacts, snapshot, embedder, client):
+    """A snapshot's folder built by cfr's build, then imported: the store the worker opens."""
+    from cfr_v2.procedures import corpus_passages
+    from cfr_v2.procedures.lightrag_engine import build_lightrag
+    from cfr_v2.stores.importer import read_procedure_folder, run_import
+
+    passages = corpus_passages(artifacts, snapshot)
+    folder = tmp_path / "folder"
+    asyncio.run(build_lightrag(folder, passages, embedder, client, procedures_ref=snapshot))
+    source, marker = read_procedure_folder(folder)
+    db = Database(lightrag_on, max_connections=2)
+    try:
+        report = asyncio.run(
+            run_import(source, marker, passages, db=db, url=lightrag_on, embedder=embedder, client=client)
+        )
+    finally:
+        db.close()
+    assert report.status == "complete", report.problems
+    return report.plan.store
+
+
+def test_two_cases_routed_over_a_snapshots_store_in_postgres(lightrag_on, tmp_path):
+    """The worker's routing (PinnedRouting over store_opener): the store opened once on the model
+    loop, both cases routed with sections, per case one keyword call, two router calls and one
+    embedding call (LDR-0044), then closed."""
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient, ModelLoop
+    from cfr_v2.routing.handler import PinnedRouting, store_opener
+    from tests.unit.procedures.test_search import _corpus, _snapshot
+    from tests.unit.routing.test_handler import _handle, _manifest, _put, _responder, _verticals
+    from tests.unit.selection.test_selector import _claim_set
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_responder)
+    snapshot = _snapshot(artifacts, _corpus())
+    _imported(lightrag_on, tmp_path, artifacts, snapshot, embedder, client)
+
+    loop = ModelLoop()
+    open_search = store_opener(artifacts, lightrag_on, embedder, client)
+    manifest = _manifest(artifacts, routing_verticals=_verticals(artifacts), procedure_snapshot=snapshot)
+    pinned = PinnedRouting(artifacts, lambda _: manifest, open_search, loop=loop)
+    ref = _put(artifacts, _claim_set().model_dump_json().encode())
+    built, embedded = len(client.requests), len(embedder.calls)
+    try:
+        results = [_handle(artifacts, ref, client, pinned, loop) for _ in range(2)]
+    finally:
+        pinned.close()
+        open_search.close()
+        loop.close()
+    for result in results:
+        assert result.procedures_ref == snapshot and len(result.claims) == 2
+        assert all(c.sections_seen for c in result.claims)  # sections found in Postgres for each claim
+    programs = [r.program_id for r in client.requests[built:]]
+    assert programs.count("c04.keywords") == 2 and programs.count("c04.route") == 4 and len(programs) == 6
+    assert len(embedder.calls) - embedded == 2
+
+
+def test_routing_refuses_a_store_that_isnt_the_snapshots_as_it_is(lightrag_on, tmp_path):
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient, ModelLoop
+    from cfr_v2.routing.handler import PinnedRouting, RoutingSetupError, store_opener
+    from tests.unit.procedures.test_search import _corpus, _snapshot
+    from tests.unit.routing.test_handler import MANIFEST_REF, _manifest, _responder, _verticals
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_responder)
+    snapshot = _snapshot(artifacts, _corpus())
+    loop = ModelLoop()
+    open_search = store_opener(artifacts, lightrag_on, embedder, client)
+    manifest = _manifest(artifacts, routing_verticals=_verticals(artifacts), procedure_snapshot=snapshot)
+
+    def route():
+        pinned = PinnedRouting(artifacts, lambda _: manifest, open_search, loop=loop)
+        try:
+            pinned(MANIFEST_REF)
+        finally:
+            pinned.close()
+
+    db = Database(lightrag_on, max_connections=2)
+    try:
+        with pytest.raises(RoutingSetupError, match="no store cfr_procedures_.*: import its folder"):
+            route()
+        name = _imported(lightrag_on, tmp_path, artifacts, snapshot, embedder, client)
+        records = StoreRecords(db)
+        records.set_state(name, StoreState.APPENDING)
+        with pytest.raises(RoutingSetupError, match=f"store {name} is appending, not complete"):
+            route()
+        records.set_state(name, StoreState.COMPLETE)
+        with db.transaction() as tx:  # a document the snapshot doesn't have
+            tx.execute(
+                "INSERT INTO lightrag_doc_status (workspace, id, status) VALUES (%(w)s, 'p-ffffffffffffffff', 'processed')",
+                {"w": name},
+            )
+        with pytest.raises(RoutingSetupError, match="0 of its procedures are missing and 1 documents aren't"):
+            route()
+        with db.transaction() as tx:
+            tx.execute(
+                "DELETE FROM lightrag_doc_status WHERE workspace = %(w)s AND id = 'p-ffffffffffffffff'", {"w": name}
+            )
+            tx.execute("UPDATE cfr.store SET holds = 'sha256:' || repeat('d', 64) WHERE name = %(w)s", {"w": name})
+        with pytest.raises(RoutingSetupError, match="holds sha256:d+, not"):
+            route()
+    finally:
+        db.close()
+        open_search.close()
+        loop.close()
+
+
+def test_procedures_search_reads_the_snapshots_store_in_postgres(lightrag_on, tmp_path, monkeypatch, capsys):
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures import __main__ as cli
+    from tests.unit.procedures.test_lightrag import _extraction
+    from tests.unit.procedures.test_search import _corpus, _snapshot
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    ref = _snapshot(artifacts, _corpus())
+    _imported(lightrag_on, tmp_path, artifacts, ref, embedder, client)
+    monkeypatch.setattr(cli, "_store", lambda: artifacts)
+    monkeypatch.setattr(cli, "_embedder", lambda *_: embedder)
+    monkeypatch.setattr(cli, "_chat_client", lambda: client)
+    monkeypatch.setattr(cli, "_masker", lambda: type("M", (), {"mask": lambda self, text: text})())
+    monkeypatch.setenv("CFR_STORES_DATABASE_URL", lightrag_on)
+
+    assert cli.main(["search", ref, "late fees waived", "--limit", "1", "--text"]) == 0
+    printed = capsys.readouterr().out
+    assert "Collections.pdf / Late fees" in printed and "How late fees" in printed
+    assert cli.main(["search", "sha256:" + "e" * 64, "late fees"]) == 2  # no store: refused, no model call
+    assert "no store cfr_procedures_eeeeeeeeeeee" in capsys.readouterr().err
+    monkeypatch.setenv("CFR_STORES_DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/cfr_stores")
+    assert cli.main(["search", ref, "late fees"]) == 2
+    err = capsys.readouterr().err
+    assert "can't read the stores database" in err and ":x@" not in err

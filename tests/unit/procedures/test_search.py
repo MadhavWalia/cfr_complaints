@@ -135,13 +135,7 @@ def test_build_then_search_from_the_command_line(tmp_path, monkeypatch, capsys):
     printed = capsys.readouterr().out
     assert f"store: {store_name(ref)}" in printed and "3 of 3 passages in the graph; 0 failed" in printed
     assert (tmp_path / store_name(ref)).is_dir()
-    assert cli.main(["search", ref, "late fees waived", "--limit", "1"]) == 0
-    printed = capsys.readouterr().out
-    assert "Collections.pdf / Late fees" in printed and "How late fees" not in printed
+    # searching reads the snapshot's store in Postgres (LDR-0049; tests/db/test_stores.py): a folder is refused
     workdir = str(tmp_path / store_name(ref))
-    assert cli.main(["search", ref, "late fees waived", "--workdir", workdir, "--text"]) == 0
-    assert "How late fees" in capsys.readouterr().out
-    # a store holds one snapshot: another ref is refused, before any model call
-    other = "sha256:" + "e" * 64
-    assert cli.main(["search", other, "late fees", "--workdir", workdir]) == 2
-    assert "was built from" in capsys.readouterr().err
+    assert cli.main(["search", ref, "late fees waived", "--workdir", workdir]) == 2
+    assert "stores are in Postgres now" in capsys.readouterr().err

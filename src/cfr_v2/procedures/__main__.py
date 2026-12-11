@@ -45,6 +45,7 @@ import shutil
 import signal
 import sys
 import threading
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -373,25 +374,33 @@ def print_hits(result, *, show_text: bool) -> None:
 def run_search(args: argparse.Namespace) -> int:
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import model_loop
+    from cfr_v2.state import Database
+    from cfr_v2.stores import stores_url
+    from cfr_v2.stores.procedures import ProcedureStoreError, open_procedure_search
 
-    from .lightrag_engine import GatewayLlm, LightRagProcedureSearch, StoreMismatchError, check_store, open_rag
-    from .search import corpus_passages
+    from .lightrag_engine import StoreMismatchError
 
-    workdir = args.workdir or store_dir(args.procedures)
-    try:
-        check_store(workdir, args.procedures)
-    except StoreMismatchError as exc:
-        print(f"error: {exc}{'' if args.workdir else override_hint(args.procedures)}", file=sys.stderr)
+    if args.workdir:
+        print("error: --workdir: stores are in Postgres now (LDR-0049); leave it out", file=sys.stderr)
         return 2
-    passages = corpus_passages(_store(), args.procedures)
     request = ProcedureSearchRequest(query=_masker().mask(args.query), limit=args.limit, redacted=True)
+    url = stores_url()
+    db = Database(url, max_connections=2)
 
     async def search():
-        llm = GatewayLlm(_chat_client())
-        async with open_rag(workdir, _embedder(), llm, query_only=True) as rag:
-            return await LightRagProcedureSearch(rag, args.procedures, passages, llm).search(request)
+        async with AsyncExitStack() as stack:
+            found = await open_procedure_search(
+                args.procedures, stack, artifacts=_store(), db=db, url=url, embedder=_embedder(), client=_chat_client()
+            )
+            return await found.search(request)
 
-    print_hits(model_loop().run(search()), show_text=args.text)
+    try:
+        print_hits(model_loop().run(search()), show_text=args.text)
+    except (ProcedureStoreError, StoreMismatchError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        db.close()
     return 0
 
 
@@ -744,7 +753,7 @@ def main(argv: list[str] | None = None) -> int:
     step = sub.add_parser("search", help="try a query against a LightRAG store")
     step.add_argument("procedures", help="the ref the store was built from: snapshot, or old index")
     step.add_argument("query")
-    step.add_argument("--workdir", type=Path, help="the LightRAG store (default: the snapshot's own folder)")
+    step.add_argument("--workdir", type=Path, help=argparse.SUPPRESS)  # folders are gone from search (LDR-0049)
     step.add_argument("--limit", type=int, default=8)
     step.add_argument("--text", action="store_true", help="print the passages too")
     args = parser.parse_args(argv)
