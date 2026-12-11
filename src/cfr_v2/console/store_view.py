@@ -29,8 +29,9 @@ KINDS = (
         "chc",
         "CHC",
         "Servicing guidance from the help-center articles: what an agent should tell or do for the customer. "
-        "C07 will search it; a release pins the store it searches then.",
-        "No CHC store yet.",
+        "Article JSON to a snapshot, a snapshot to its store. C07 will search the store of the snapshot its "
+        "release pins.",
+        "No CHC store yet: take a snapshot of the article folder, then build its store.",
     ),
     Kind(
         "amex_policies",

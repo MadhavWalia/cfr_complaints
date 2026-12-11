@@ -5,6 +5,7 @@
     python -m cfr_v2.chc snapshot /path/to/articles [--previous <snapshot ref>]
     python -m cfr_v2.chc add <snapshot ref> a.json b.json [--leave-out <url or path> ...]
     python -m cfr_v2.chc show <snapshot ref>
+    python -m cfr_v2.chc search <snapshot ref> "query" [--limit 8] [--text]
 
 ``inspect`` reads every article JSON under the folder (category subfolders included) and prints
 numbers, category names and the names of files that aren't articles: nothing of their text, so it
@@ -15,7 +16,9 @@ local.**
 ``snapshot`` stores each article (the original JSON RESTRICTED, its redacted form INTERNAL) and the
 snapshot listing them, and prints its ref; with ``--previous``, unchanged files aren't redacted again.
 ``add`` makes a new snapshot of an earlier one's articles plus the files given (same URL: replaced).
-Both need the artifact store and the state database, as procedure snapshots do.
+Both need the artifact store and the state database, as procedure snapshots do. ``search`` tries a
+query against the snapshot's store (``python -m cfr_v2.stores build``), as C07 will: one gpt-5 call
+for keywords. **With --text it prints article text: keep it local.**
 """
 
 from __future__ import annotations
@@ -158,6 +161,9 @@ def run_snapshot(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     _register(result.stored)
+    if getattr(args, "delete_after", False):
+        for path in args.files:
+            path.unlink(missing_ok=True)
     print_snapshot(result)
     return 1 if result.snapshot.failures else 0
 
@@ -183,6 +189,54 @@ def run_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def print_hits(result, *, show_text: bool) -> None:
+    if result.blocked:
+        print("the gateway blocked part of the search, so it may have found less")
+    print(f"{'#':>3}  article / section")
+    for number, hit in enumerate(result.hits, start=1):
+        part = f" (part {hit.part})" if hit.part > 1 else ""
+        print(f"{number:>3}  {hit.article_title} / {hit.section_title}{part}")
+        print(f"     {hit.url or hit.article_key}")
+        if show_text:
+            print(f"\n{hit.text}\n")
+
+
+def run_search(args: argparse.Namespace) -> int:
+    from contextlib import AsyncExitStack
+
+    from cfr_v2.contracts import ChcSearchRequest
+    from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, model_loop
+    from cfr_v2.state import Database
+    from cfr_v2.stores import stores_url
+    from cfr_v2.stores.procedures import ProcedureStoreError, open_chc_search
+
+    request = ChcSearchRequest(query=_masker().mask(args.query), limit=args.limit, redacted=True)
+    url = stores_url()
+    db = Database(url, max_connections=2)
+
+    async def search():
+        async with AsyncExitStack() as stack:
+            found = await open_chc_search(
+                args.snapshot,
+                stack,
+                artifacts=_store(),
+                db=db,
+                url=url,
+                embedder=GatewayEmbeddingClient(),
+                client=GatewayModelClient(),
+            )
+            return await found.search(request)
+
+    try:
+        print_hits(model_loop().run(search()), show_text=args.text)
+    except ProcedureStoreError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        db.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m cfr_v2.chc", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -199,9 +253,17 @@ def main(argv: list[str] | None = None) -> int:
     cmd.add_argument("snapshot", help="the snapshot to add to")
     cmd.add_argument("files", type=Path, nargs="+")
     cmd.add_argument("--leave-out", action="append", help="an article to leave out, by URL or path (repeatable)")
+    cmd.add_argument("--delete-after", action="store_true", help="delete the files given when done")
     cmd = sub.add_parser("show", help="what a CHC snapshot holds, in numbers")
     cmd.add_argument("snapshot")
+    cmd = sub.add_parser("search", help="try a query against a CHC snapshot's store")
+    cmd.add_argument("snapshot")
+    cmd.add_argument("query")
+    cmd.add_argument("--limit", type=int, default=8)
+    cmd.add_argument("--text", action="store_true", help="print the sections too (keep it local)")
     args = parser.parse_args(argv)
+    if args.command == "search":
+        return run_search(args)
     if args.command == "add":
         return run_snapshot(args)
     if args.command == "show":

@@ -40,7 +40,7 @@ HERE = Path(__file__).parent
 DB_CONNECT_TIMEOUT_SEC = 3  # a stopped Postgres must not hang the page
 JOURNAL_ROWS = 10
 AREA_ROWS = 5  # recent jobs under an area's commands
-AREA_PREFIXES = {"stores": ("stores", "procedures")}  # an area's jobs by command prefix, where it has more than one
+AREA_PREFIXES = {"stores": ("stores", "procedures", "chc")}  # an area's jobs by command prefix, where it has more than one
 LOG_TAIL_BYTES = 200_000  # the job page opens on the log's last 200 KB; the full log downloads
 LOG_CHUNK = 64_000
 LOG_POLL_SEC = 0.5
@@ -63,8 +63,8 @@ AREAS = (
 LEDES = {  # one line under an area's title: what it's for
     "/intake": "Admit a date window, a spreadsheet of case numbers, or synthetic cases; show the query.",
     "/routing": "Publish the vertical definitions. To route runs again, re-run them from Routing on Cases.",
-    "/stores": "The LightRAG stores in Postgres, a tab per kind: procedure PDFs to a snapshot to its store, "
-    "and the servicing-guidance (CHC) and policy stores. Build, append, search, import and delete.",
+    "/stores": "The LightRAG stores in Postgres, a tab per kind: procedure PDFs and help-center articles (CHC) "
+    "to a snapshot, a snapshot to its store; the policy store to come. Build, append, search and delete.",
     "/evaluation": "Review each stage's results: export them to a workbook, review it, upload it, and get the "
     "stage's metrics.",
     "/optimize": "Improve a prompt's instructions with DSPy against a gold set: write the template, check the "
