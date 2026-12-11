@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import uuid
 
 import pytest
 
@@ -21,18 +22,49 @@ from .conftest import REPO_ROOT, make_request, run_id, wait_for_state
 pytestmark = pytest.mark.db
 
 
-def test_worker_cli_runs_queued_jobs_and_stops_on_sigterm(runtime_settings, s3_settings, store):
+@pytest.fixture
+def stores_url(admin_available):
+    """A stores database where the default release's procedure store reads as imported: the worker
+    checks it before starting (LDR-0049). The case never routes, so the store itself isn't needed."""
+    from cfr_v2.stores import StoreKind, StoreRecord, StoreRecords, StoreState, procedures_store_name, setup
+
+    from ..conftest import _url_for, admin_execute
+
+    name = f"cfr_stores_test_{uuid.uuid4().hex[:8]}"
+    url = _url_for(name)
+    setup(url)
+    snapshot = ReleaseRegistry(REPO_ROOT / "registry").load(IntakeSettings().release_id).procedure_snapshot
+    db = Database(url, max_connections=1)
+    try:
+        StoreRecords(db).create(
+            StoreRecord(
+                name=procedures_store_name(snapshot),
+                kind=StoreKind.PROCEDURES,
+                holds=snapshot,
+                embedding_model="text-embedding-3-large",
+                embedding_dimensions=3072,
+                lightrag_version="1.5.7",
+                state=StoreState.COMPLETE,
+            )
+        )
+    finally:
+        db.close()
+    yield url
+    admin_execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_worker_cli_runs_queued_jobs_and_stops_on_sigterm(runtime_settings, s3_settings, store, stores_url):
     rt = start_runtime(runtime_settings, store, listen_lanes=())  # submit-only, like intake
     try:
         # The real worker runs C02, whose Pass 2 reads the run's pinned manifest; pin one as intake does.
         # It must match the code's stages, or the worker won't start (LDR-0022). The case has no
-        # transcript, so it has no claims and routing needs no LightRAG store.
+        # transcript, so it has no claims and routing never opens its store.
         manifest = ReleaseRegistry(REPO_ROOT / "registry").load(IntakeSettings().release_id)
         submit(make_request("cli-1"), release_manifest_ref=pin_manifest(manifest, store=store, db=rt.db))
     finally:
         stop_runtime()
 
-    proc = _worker(runtime_settings, s3_settings)
+    proc = _worker(runtime_settings, s3_settings, stores_url=stores_url)
     try:
         wait_for_state(runtime_settings.state_database_url, [run_id("cli-1")], FINAL_STATE, timeout=60)
     finally:
@@ -68,7 +100,7 @@ def test_worker_cli_refuses_to_start_on_runs_of_an_older_release(runtime_setting
     assert status == "QUEUED"  # untouched
 
 
-def _worker(runtime_settings, s3_settings) -> subprocess.Popen:
+def _worker(runtime_settings, s3_settings, *, stores_url: str | None = None) -> subprocess.Popen:
     env = os.environ | {
         "PYTHONPATH": str(REPO_ROOT / "src"),
         "CFR_STATE_DATABASE_URL": runtime_settings.state_database_url,
@@ -80,6 +112,8 @@ def _worker(runtime_settings, s3_settings) -> subprocess.Popen:
         "CFR_ARTIFACT_BUCKET": s3_settings.bucket,
         "CFR_RESTRICTED_ARTIFACT_BUCKET": s3_settings.restricted_bucket,
     }
+    if stores_url:
+        env["CFR_STORES_DATABASE_URL"] = stores_url
     env.pop("CFR_OTLP_ENDPOINT", None)
     return subprocess.Popen(
         [sys.executable, "-m", "cfr_v2.runtime", "--lanes", "batch", "--drain-timeout", "5"],

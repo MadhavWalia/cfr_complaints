@@ -58,20 +58,19 @@ class Diagnosis:
 # (pattern over the reason, diagnosis), first match wins. Add a row when a new failure recurs.
 KNOWN: tuple[tuple[re.Pattern[str], Diagnosis], ...] = (
     (
-        re.compile(r"StoreMismatchError.*was built from"),
+        re.compile(r"no store cfr_procedures_\w+ for snapshot|is (building|appending|importing|copying), not complete"),
         Diagnosis(
-            "The LightRAG store already holds another snapshot, and a store holds only one. Build this "
-            "snapshot into its own folder: leave the store empty.",
-            "Build the store",
-            "/procedures#procedures.build",
+            "The snapshot's store in Postgres is missing or unfinished (LDR-0049). Build it, append it, or "
+            "import its folder; an unfinished one finishes when its job is run again.",
+            "Open the stores",
+            "/stores/procedures",
         ),
     ),
     (
-        re.compile(r"no LightRAG store at|has no cfr_store\.json"),
+        re.compile(r"can't read the stores database"),
         Diagnosis(
-            "No LightRAG store has been built for this snapshot here.",
-            "Build the store",
-            "/procedures#procedures.build",
+            "The stores database couldn't be read. Start Postgres with docker compose up -d, then run "
+            "python -m cfr_v2.stores setup once."
         ),
     ),
     (

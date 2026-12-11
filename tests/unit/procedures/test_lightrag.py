@@ -1,4 +1,5 @@
-"""LightRAG behind ``procedure.search`` (LDR-0019): building, resuming, recovering, searching and logging."""
+"""LightRAG behind ``procedure.search`` (LDR-0019): the gateway adapter, building a store a procedure at a
+time (the Postgres build's insert loop, LDR-0049), recovering, searching and logging, on a test store."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ import dataclasses
 import hashlib
 import json
 import logging
-import re
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -18,18 +19,10 @@ from cfr_v2.contracts import (
     ProcedureSection,
 )
 from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient, ModelBlockedError, UnredactedPayloadError
-from cfr_v2.procedures.lightrag_engine import GatewayLlm, passage_id
-from cfr_v2.procedures.search import Passage
+from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch
+from cfr_v2.procedures.search import Passage, passage_id
 
 REF = "sha256:" + "0" * 64
-
-
-@pytest.fixture(autouse=True)
-def _no_save_backoff(monkeypatch):
-    """A failed save waits before trying again; not in tests."""
-    from cfr_v2.procedures import lightrag_engine
-
-    monkeypatch.setattr(lightrag_engine, "SAVE_BACKOFF_SEC", 0.0)
 
 
 def test_the_llm_adapter_sends_redacted_turns_and_survives_a_block():
@@ -83,18 +76,43 @@ def _extraction(request):
     }
 
 
-def test_lightrag_builds_resumes_and_cites_sections(tmp_path):
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import LightRagProcedureSearch, build_lightrag, open_rag
+# --- a test store: LightRAG through the engine's own configuration, on its default storages ------
 
+
+@asynccontextmanager
+async def open_test_rag(workdir, embedder, llm, *, concurrency=2, query_only=False):
+    """What ``open_store_rag`` opens, minus Postgres: LightRAG's default storages in ``workdir``, so
+    these tests need no database (the stores' own tests are tests/db/test_stores.py)."""
+    pytest.importorskip("lightrag")
+    from cfr_v2.procedures.lightrag_engine import _opened
+
+    async with _opened(workdir, embedder, llm, concurrency=concurrency, query_only=query_only, storage={}) as rag:
+        yield rag
+
+
+async def build_test_store(workdir, passages, embedder, client, *, concurrency=2, stop=None):
+    """The Postgres build's insert loop over a test store: a document per procedure, a chunk per section."""
+    from cfr_v2.stores.build import insert_procedures, procedure_documents
+
+    documents, _ = procedure_documents(passages)
+    llm = GatewayLlm(client)
+    async with open_test_rag(workdir, embedder, llm, concurrency=concurrency) as rag:
+        inserted = await insert_procedures(rag, documents, llm, stop)
+    inserted.blocked_embeddings = llm.blocked_embeddings
+    return inserted
+
+
+def test_a_store_is_built_resumes_and_cites_sections(tmp_path):
+    """The Postgres build's insert loop (a document per procedure, a chunk per section) on a test
+    store: again, it makes no model call; a search names sections."""
     passages, embedder = _passages(), FakeEmbeddingClient()
     client = FakeModelClient(responder=_extraction)
 
     async def run():
-        first = await build_lightrag(tmp_path, passages, embedder, client, concurrency=2)
-        again = await build_lightrag(tmp_path, passages, embedder, client, concurrency=2)
+        first = await build_test_store(tmp_path, passages, embedder, client)
+        again = await build_test_store(tmp_path, passages, embedder, client)
         llm = GatewayLlm(client)
-        async with open_rag(tmp_path, embedder, llm) as rag:
+        async with open_test_rag(tmp_path, embedder, llm) as rag:
             search = LightRagProcedureSearch(rag, REF, passages, llm)
             found = await search.search(ProcedureSearchRequest(query="late fees waived", redacted=True))
             with pytest.raises(UnredactedPayloadError):
@@ -102,10 +120,10 @@ def test_lightrag_builds_resumes_and_cites_sections(tmp_path):
         return first, again, found
 
     first, again, found = asyncio.run(run())
-    assert (first.processed, first.failed) == (3, 0) and first.model_calls >= 3
-    assert (again.processed, again.failed, again.model_calls) == (3, 0, 0)
-    top = found.hits[0]
-    assert (top.file_name, top.section_title, top.page_start, top.page_end) == ("Collections.pdf", "Late fees", 3, 4)
+    assert (first.processed, len(first.failed)) == (2, 0) and first.model_calls >= 3  # two procedures
+    assert (again.processed, len(again.failed), again.model_calls) == (2, 0, 0)
+    late = next(h for h in found.hits if h.section_title == "Late fees")
+    assert (late.file_name, late.page_start, late.page_end) == ("Collections.pdf", 3, 4)
     assert {h.section_title for h in found.hits} == {"Late fees", "Plans", "Declines"}
 
 
@@ -117,18 +135,13 @@ class Uncopyable(FakeModelClient):
 
 
 def test_lightrag_never_copies_the_model_client(tmp_path):
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import build_lightrag
-
     client = Uncopyable(responder=_extraction)
-    build = asyncio.run(build_lightrag(tmp_path, _passages(), FakeEmbeddingClient(), client, concurrency=2))
-    assert (build.processed, build.failed) == (3, 0)
+    built = asyncio.run(build_test_store(tmp_path, _passages(), FakeEmbeddingClient(), client))
+    assert (built.processed, len(built.failed)) == (2, 0)
 
 
-def test_a_failed_passage_is_retried_on_the_next_build(tmp_path):
-    pytest.importorskip("lightrag")
+def test_a_failed_procedure_is_retried_on_the_next_build(tmp_path):
     from cfr_v2.llm import ModelTimeoutError
-    from cfr_v2.procedures.lightrag_engine import build_lightrag
 
     failing = {"on": True}
 
@@ -138,11 +151,11 @@ def test_a_failed_passage_is_retried_on_the_next_build(tmp_path):
         return _extraction(request)
 
     client, embedder, passages = FakeModelClient(responder=flaky), FakeEmbeddingClient(), _passages()
-    first = asyncio.run(build_lightrag(tmp_path, passages, embedder, client, concurrency=2))
-    assert (first.processed, first.failed) == (2, 1)
+    first = asyncio.run(build_test_store(tmp_path, passages, embedder, client))
+    assert (first.processed, len(first.failed), first.complete) == (1, 1, False)  # Collections holds it
     failing["on"] = False
-    second = asyncio.run(build_lightrag(tmp_path, passages, embedder, client, concurrency=2))
-    assert (second.processed, second.failed) == (3, 0)
+    second = asyncio.run(build_test_store(tmp_path, passages, embedder, client))
+    assert (second.processed, len(second.failed), second.complete) == (2, 0, True)
 
 
 class FlakyEmbeddings(FakeEmbeddingClient):
@@ -159,54 +172,18 @@ class FlakyEmbeddings(FakeEmbeddingClient):
         return await super().embed(texts, purpose=purpose, redacted=redacted)
 
 
-def test_a_failed_vector_flush_is_retried_and_logged_within_the_build(tmp_path, monkeypatch, caplog):
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures import lightrag_engine
-
-    monkeypatch.setattr(lightrag_engine, "INSERT_BATCH", 1)
-    caplog.set_level(logging.INFO, logger=lightrag_engine.__name__)
-    passages = _passages()
-    build = asyncio.run(
-        lightrag_engine.build_lightrag(
-            tmp_path,
-            passages,
-            FlakyEmbeddings(failures=2),
-            FakeModelClient(responder=_extraction),
-            concurrency=2,
-            save_every=1,  # LightRAG's own flush after each passage, and its own recovery
-        )
-    )
-    assert (build.processed, build.failed, build.stopped) == (3, 0, False)
-    counts = [int(n) for n in re.findall(r"\[(\d)/3\] passages in the graph", caplog.text)]
-    assert counts == sorted(counts) and counts[-1] == 3  # never counts a failure as done
-    assert re.search(
-        r"lost \d passage\(s\) \((halted|timeout) \d.*\d queued; the next pass retries them: p-", caplog.text
-    )
-    assert re.search(r"pass 2 of 3: cleared [1-3] failed in \d+s, finished queued passages in \d+s", caplog.text)
-    assert re.search(r"took \d+s; \d+ new model calls", caplog.text)
-    assert "build ended after 0m: 3 of 3 in the graph" in caplog.text
-    assert not any(p.section.text in caplog.text for p in passages)
-
-
 def test_a_build_stops_when_nothing_gets_through(tmp_path, monkeypatch, caplog):
-    pytest.importorskip("lightrag")
     from cfr_v2.procedures import lightrag_engine
+    from cfr_v2.stores import build
 
-    monkeypatch.setattr(lightrag_engine, "INSERT_BATCH", 1)
+    monkeypatch.setattr(build, "PROCEDURE_BATCH", 1)
     monkeypatch.setattr(lightrag_engine, "STUCK_BATCHES", 2)
     client, passages = FakeModelClient(responder=_extraction), _passages()
-    build = asyncio.run(
-        lightrag_engine.build_lightrag(
-            tmp_path, passages, FlakyEmbeddings(failures=10**6), client, concurrency=2, save_every=1
-        )
-    )
-    assert build.stopped and build.processed == 0
-    assert re.search(r"stopping: 2 batches in a row added nothing \((halted|timeout) \d", caplog.text)
-    assert re.search(r"still failing \((halted|timeout) \d", caplog.text)
-    resumed = asyncio.run(
-        lightrag_engine.build_lightrag(tmp_path, passages, FakeEmbeddingClient(), client, concurrency=2)
-    )
-    assert (resumed.processed, resumed.failed, resumed.stopped) == (3, 0, False)
+    stuck = asyncio.run(build_test_store(tmp_path, passages, FlakyEmbeddings(failures=10**6), client))
+    assert stuck.ended == "stuck" and stuck.processed == 0
+    assert "stopping: 2 batches in a row added nothing" in caplog.text
+    resumed = asyncio.run(build_test_store(tmp_path, passages, FakeEmbeddingClient(), client))
+    assert (resumed.processed, len(resumed.failed), resumed.ended) == (2, 0, None)
 
 
 def _copies(count):
@@ -220,26 +197,26 @@ def _copies(count):
 
 
 def test_a_halted_batch_leaves_nothing_behind(tmp_path):
-    """The halt strands the rest of the batch as queued, and inserting those again makes duplicates."""
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import build_lightrag
-
+    """A halt strands what was queued; the next pass finishes it rather than inserting it again."""
     client = FakeModelClient(responder=_extraction)
-    build = asyncio.run(build_lightrag(tmp_path, _copies(6), FlakyEmbeddings(failures=1), client, concurrency=1))
-    assert (build.processed, build.failed, build.stopped) == (6, 0, False)
+    built = asyncio.run(build_test_store(tmp_path, _copies(6), FlakyEmbeddings(failures=1), client, concurrency=1))
+    assert (built.processed, len(built.failed), built.ended) == (1, 0, None)  # one procedure of six sections
     rows = json.loads((tmp_path / "kv_store_doc_status.json").read_text())
-    assert len(rows) == 6 and {r["status"] for r in rows.values()} == {"processed"}
+    assert len(rows) == 1 and {r["status"] for r in rows.values()} == {"processed"}
 
 
-def test_identical_passages_go_in_once(tmp_path):
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import build_lightrag
+def test_identical_procedures_go_in_once():
+    """LightRAG refuses a second document with the same content, so a repeat goes in once."""
+    from cfr_v2.stores.build import procedure_documents
 
-    first, second = _passages()[:2]
-    twin = dataclasses.replace(first, section=first.section.model_copy(update={"index": 99}))
-    client = FakeModelClient(responder=_extraction)
-    build = asyncio.run(build_lightrag(tmp_path, [first, twin, second], FakeEmbeddingClient(), client, concurrency=2))
-    assert (build.passages, build.processed, build.failed, build.duplicates) == (2, 2, 0, 1)
+    passages = _passages()
+    twin = [
+        dataclasses.replace(p, document=p.document.model_copy(update={"source_sha256": "f" * 64}))
+        for p in passages
+        if p.document.name == "Collections"
+    ]
+    documents, repeated = procedure_documents([*passages, *twin])
+    assert len(documents) == 2 and repeated == 1
 
 
 class CountingModel(FakeModelClient):
@@ -256,11 +233,8 @@ class CountingModel(FakeModelClient):
 
 
 def test_concurrency_reaches_extraction(tmp_path):
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import build_lightrag
-
     client = CountingModel(responder=_extraction)
-    asyncio.run(build_lightrag(tmp_path, _copies(8), FakeEmbeddingClient(), client, concurrency=8))
+    asyncio.run(build_test_store(tmp_path, _copies(8), FakeEmbeddingClient(), client, concurrency=8))
     assert CountingModel.peak > 3  # LightRAG's default
 
 
@@ -278,36 +252,32 @@ class BlockingEmbeddings(FakeEmbeddingClient):
 
 
 def test_a_blocked_embedding_costs_one_vector_not_the_build(tmp_path):
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import LightRagProcedureSearch, build_lightrag, open_rag
-
     passages, client = _passages(), FakeModelClient(responder=_extraction)
     embedder = BlockingEmbeddings("Collections")
 
     async def run():
-        build = await build_lightrag(tmp_path, passages, embedder, client, concurrency=2)
+        built = await build_test_store(tmp_path, passages, embedder, client)
         embedder.word = "never sent"
         llm = GatewayLlm(client)
-        async with open_rag(tmp_path, embedder, llm) as rag:
+        async with open_test_rag(tmp_path, embedder, llm) as rag:
             search = LightRagProcedureSearch(rag, REF, passages, llm)
-            return build, await search.search(ProcedureSearchRequest(query="late fees waived", redacted=True))
+            return built, await search.search(ProcedureSearchRequest(query="late fees waived", redacted=True))
 
-    build, found = asyncio.run(run())
-    assert (build.processed, build.failed, build.stopped) == (3, 0, False) and build.blocked_embeddings > 0
+    built, found = asyncio.run(run())
+    assert (built.processed, len(built.failed), built.ended) == (2, 0, None) and built.blocked_embeddings > 0
     assert found.hits  # a NaN vector would have broken the ranking
 
 
 def test_a_blocked_search_finds_nothing_and_says_so(tmp_path, caplog):
     pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import LightRagProcedureSearch, build_lightrag, open_rag
 
     passages, client = _passages(), FakeModelClient(responder=_extraction)
     embedder = BlockingEmbeddings("fees")
 
     async def run():
-        await build_lightrag(tmp_path, passages, FakeEmbeddingClient(), client, concurrency=2)
+        await build_test_store(tmp_path, passages, FakeEmbeddingClient(), client)
         llm = GatewayLlm(client)
-        async with open_rag(tmp_path, embedder, llm) as rag:
+        async with open_test_rag(tmp_path, embedder, llm) as rag:
             search = LightRagProcedureSearch(rag, REF, passages, llm)
             return await search.search(ProcedureSearchRequest(query="late fees waived", redacted=True))
 
@@ -318,7 +288,6 @@ def test_a_blocked_search_finds_nothing_and_says_so(tmp_path, caplog):
 
 def test_a_blocked_keyword_call_is_reported_too(tmp_path):
     pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import LightRagProcedureSearch, build_lightrag, open_rag
 
     passages, embedder = _passages(), FakeEmbeddingClient()
 
@@ -329,9 +298,9 @@ def test_a_blocked_keyword_call_is_reported_too(tmp_path):
 
     async def run():
         client = FakeModelClient(responder=blocks_keywords)
-        await build_lightrag(tmp_path, passages, embedder, client, concurrency=2)
+        await build_test_store(tmp_path, passages, embedder, client)
         llm = GatewayLlm(client)
-        async with open_rag(tmp_path, embedder, llm) as rag:
+        async with open_test_rag(tmp_path, embedder, llm) as rag:
             search = LightRagProcedureSearch(rag, REF, passages, llm)
             query = "late fees were charged after the customer had already agreed a plan"
             return await search.search(ProcedureSearchRequest(query=query, redacted=True))
@@ -369,31 +338,6 @@ def test_failure_reasons_are_fixed_words(error, reason):
     assert _reason(error) == reason
 
 
-def test_each_batch_is_a_trace_holding_its_flushes(tmp_path, monkeypatch, spans, metric_points):
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures import lightrag_engine
-
-    monkeypatch.setattr(lightrag_engine, "INSERT_BATCH", 2)
-    client = FakeModelClient(responder=_extraction)
-    asyncio.run(
-        lightrag_engine.build_lightrag(tmp_path, _copies(4), FakeEmbeddingClient(), client, concurrency=2, save_every=2)
-    )
-    found = spans.get_finished_spans()
-    batches = [s for s in found if s.name == "procedures.lightrag.batch"]
-    flushes = [s for s in found if s.name == "procedures.lightrag.flush"]
-    assert len(batches) == 2 and len({s.context.trace_id for s in batches}) == 2
-    assert batches[-1].attributes["cfr.processed"] == 4 and batches[-1].attributes["cfr.outcome"] == "ok"
-    assert {s.context.trace_id for s in flushes} == {s.context.trace_id for s in batches}
-    points = metric_points()
-    assert {a["stage"] for a, _ in points["cfr.procedures.stage.duration"]} >= {
-        "batch",
-        "flush",
-        "model_call",
-        "embedding",
-    }
-    assert ({"status": "processed"}, 4) in [(dict(a), v) for a, v in points["cfr.procedures.passages"]]
-
-
 def test_tracing_flushes_is_safe_without_the_private_method():
     from types import SimpleNamespace
 
@@ -423,13 +367,9 @@ def test_a_build_embeds_fewer_at_once_and_waits_longer_unless_told_to_be_stricte
 
 def test_closing_lightrag_stops_its_call_workers(tmp_path):
     """Left running, they fail at exit with "Task was destroyed but it is pending"."""
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import build_lightrag
 
     async def run():
-        await build_lightrag(
-            tmp_path, _passages(), FakeEmbeddingClient(), FakeModelClient(responder=_extraction), concurrency=2
-        )
+        await build_test_store(tmp_path, _passages(), FakeEmbeddingClient(), FakeModelClient(responder=_extraction))
         await asyncio.sleep(0)
         return [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
 
@@ -465,30 +405,6 @@ def test_passage_ids_are_stable_and_distinct():
     assert len(set(ids)) == 3 and ids == [passage_id(p) for p in _passages()]
 
 
-def test_a_build_records_its_snapshot_and_refuses_another(tmp_path):
-    """LightRAG never removes a passage, so two snapshots in one store would mix (LDR-0021)."""
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import (
-        StoreMismatchError,
-        build_lightrag,
-        check_store,
-        read_store_marker,
-    )
-
-    client, embedder = FakeModelClient(responder=_extraction), FakeEmbeddingClient()
-    with pytest.raises(StoreMismatchError, match="no cfr_store.json"):
-        check_store(tmp_path, REF)
-    asyncio.run(build_lightrag(tmp_path, _passages(), embedder, client, concurrency=2, procedures_ref=REF))
-    marker = read_store_marker(tmp_path)
-    assert (marker["procedures_ref"], marker["passages"], marker["processed"], marker["failed"]) == (REF, 3, 3, 0)
-    assert check_store(tmp_path, REF) == marker
-    other = "sha256:" + "1" * 64
-    with pytest.raises(StoreMismatchError, match="new directory"):
-        asyncio.run(build_lightrag(tmp_path, _passages(), embedder, client, procedures_ref=other))
-    with pytest.raises(StoreMismatchError, match="was built from"):
-        check_store(tmp_path, other)
-
-
 def test_importing_lightrag_leaves_logging_as_it_was():
     """nano-vectordb calls logging.basicConfig() on import, which printed every record twice in the
     worker. A fresh interpreter, as the import happens once per process."""
@@ -507,211 +423,8 @@ def test_importing_lightrag_leaves_logging_as_it_was():
     assert out.split() == ["0", str(logging.WARNING)]
 
 
-# --- saving once per batch's worth of passages (LDR-0030) --------------------------------------
-
-
-def _count_saves(monkeypatch):
-    """Writes that reach disk, by store namespace: vectors and document statuses."""
-    from collections import Counter
-
-    from lightrag.kg.json_doc_status_impl import JsonDocStatusStorage
-    from lightrag.kg.nano_vector_db_impl import NanoVectorDBStorage
-
-    saves = Counter()
-    for cls in (NanoVectorDBStorage, JsonDocStatusStorage):
-        real = cls.index_done_callback
-
-        async def counted(self, *args, _real=real, **kwargs):
-            saves[self.namespace] += 1
-            return await _real(self, *args, **kwargs)
-
-        monkeypatch.setattr(cls, "index_done_callback", counted)
-    return saves
-
-
-def _saved(saves, word):
-    return sum(n for namespace, n in saves.items() if word in namespace)
-
-
-def test_a_build_saves_once_per_batch_worth_not_after_each_passage(tmp_path, monkeypatch):
-    pytest.importorskip("lightrag")
-    from lightrag.kg import shared_storage
-
-    from cfr_v2.procedures import lightrag_engine
-
-    monkeypatch.setattr(lightrag_engine, "INSERT_BATCH", 2)
-    client, saves, results = FakeModelClient(responder=_extraction), _count_saves(monkeypatch), {}
-    for every in (1, 4):
-        saves.clear()
-        build = asyncio.run(
-            lightrag_engine.build_lightrag(
-                tmp_path / str(every), _copies(6), FakeEmbeddingClient(), client, concurrency=2, save_every=every
-            )
-        )
-        rows = json.loads((tmp_path / str(every) / "kv_store_doc_status.json").read_text())
-        results[every] = (build.processed, build.failed, sorted(r["status"] for r in rows.values()))
-        results[every, "saves"] = (_saved(saves, "relationships"), _saved(saves, "doc_status"))
-        shared_storage.finalize_share_data()  # LightRAG's stores are process-wide: a second build starts clean
-    assert results[1] == results[4] == (6, 0, ["processed"] * 6)
-    vectors, statuses = results[1, "saves"]
-    assert vectors >= 6 and statuses >= 6 * 3  # LightRAG's own: per passage, and per status change
-    assert results[4, "saves"] == (2, 2)  # after batch 2 (4 passages) and batch 3 (the last), nothing else
-
-
-def test_statuses_never_reach_disk_ahead_of_their_vectors(tmp_path, caplog):
-    """The vectors are saved first; when they can't be, nothing of the batch is written, and a
-    resume does it again."""
-    pytest.importorskip("lightrag")
-    from cfr_v2.procedures import lightrag_engine
-
-    client, passages = FakeModelClient(responder=_extraction), _passages()
-    with pytest.raises(lightrag_engine.SaveError, match="couldn't be saved after 3 tries"):
-        asyncio.run(
-            lightrag_engine.build_lightrag(tmp_path, passages, FlakyEmbeddings(failures=10**6), client, concurrency=2)
-        )
-    status_file = tmp_path / "kv_store_doc_status.json"
-    on_disk = json.loads(status_file.read_text()) if status_file.exists() else {}
-    assert not [r for r in on_disk.values() if r["status"] == "processed"]
-    assert "the last batch wasn't saved (its save failed)" in caplog.text
-    resumed = asyncio.run(
-        lightrag_engine.build_lightrag(tmp_path, passages, FakeEmbeddingClient(), client, concurrency=2)
-    )
-    assert (resumed.processed, resumed.failed, resumed.stopped) == (3, 0, False)
-
-
-def test_a_stop_saves_the_batch_in_progress_then_ends(tmp_path, monkeypatch, caplog):
-    pytest.importorskip("lightrag")
-    import threading
-
-    from cfr_v2.procedures import lightrag_engine
-
-    monkeypatch.setattr(lightrag_engine, "INSERT_BATCH", 2)
-    client, stop = FakeModelClient(responder=_extraction), threading.Event()
-    stop.set()  # asked before the first batch ends: that batch is finished and saved
-    build = asyncio.run(
-        lightrag_engine.build_lightrag(tmp_path, _copies(6), FakeEmbeddingClient(), client, concurrency=2, stop=stop)
-    )
-    assert (build.processed, build.asked_to_stop, build.stopped) == (2, True, False)
-    rows = json.loads((tmp_path / "kv_store_doc_status.json").read_text())
-    assert sorted(r["status"] for r in rows.values()) == ["processed", "processed"]
-    assert "stopping as asked, with the batch in progress saved" in caplog.text
-    resumed = asyncio.run(
-        lightrag_engine.build_lightrag(tmp_path, _copies(6), FakeEmbeddingClient(), client, concurrency=2)
-    )
-    assert (resumed.processed, resumed.asked_to_stop) == (6, False)
-
-
-class _Store:
-    def __init__(self, log, name, fails=0):
-        self.log, self.name, self.fails = log, name, fails
-
-    async def index_done_callback(self):
-        if self.fails:
-            self.fails -= 1
-            raise TimeoutError("embedding timed out")
-        self.log.append(self.name)
-
-
-def _fake_rag(log, vector_fails=0):
-    from types import SimpleNamespace
-
-    rag = SimpleNamespace(
-        entities_vdb=_Store(log, "entities_vdb", vector_fails),
-        relationships_vdb=_Store(log, "relationships_vdb"),
-        chunks_vdb=_Store(log, "chunks_vdb"),
-        doc_status=_Store(log, "doc_status"),
-        chunk_entity_relation_graph=_Store(log, "graph"),
-    )
-    stores = [rag.doc_status, rag.chunk_entity_relation_graph, rag.entities_vdb, rag.relationships_vdb, rag.chunks_vdb]
-    rag._index_storages = lambda: stores
-
-    async def insert_done():
-        for store in stores:
-            await store.index_done_callback()
-
-    async def discard(*args, **kwargs):
-        log.append("discarded")
-
-    rag._insert_done, rag._discard_pending_index_ops = insert_done, discard
-    return rag
-
-
-def test_held_saves_write_the_vectors_first_and_the_rest_only_after():
-    from cfr_v2.procedures.lightrag_engine import BatchedSaves
-
-    log = []
-    rag = _fake_rag(log, vector_fails=1)
-    saves = BatchedSaves(rag, every=4)
-
-    async def run():
-        saves.hold()
-        await rag._insert_done()  # a passage's commit: held
-        await rag.doc_status.index_done_callback()  # the status store saving itself: held
-        assert log == [] and not saves.inserted(2) and saves.inserted(2)
-        await saves.save()
-
-    asyncio.run(run())
-    vectors = {"entities_vdb", "relationships_vdb", "chunks_vdb"}
-    assert set(log[:2]) <= vectors and "entities_vdb" not in log[:2]  # the first try: entities failed
-    first_other = min(log.index("doc_status"), log.index("graph"))
-    assert vectors <= set(log[:first_other])  # every vector store saved before any other store
-    assert saves.pending == 0 and not saves.holding
-
-
-def test_a_batch_whose_pending_writes_were_discarded_is_never_saved():
-    from cfr_v2.procedures.lightrag_engine import BatchedSaves, SaveError
-
-    log = []
-    rag = _fake_rag(log)
-    saves = BatchedSaves(rag, every=4)
-
-    async def run():
-        saves.hold()
-        await rag._discard_pending_index_ops()
-        with pytest.raises(SaveError, match="discarded pending writes"):
-            await saves.save()
-        await saves.close()
-        await rag.doc_status.index_done_callback()  # after close: LightRAG saves for itself again
-
-    asyncio.run(run())
-    assert log == ["discarded", "doc_status"]
-
-
-def test_vectors_that_cant_be_saved_stop_the_build_without_writing_anything_else():
-    from cfr_v2.procedures import lightrag_engine
-    from cfr_v2.procedures.lightrag_engine import BatchedSaves, SaveError
-
-    log = []
-    rag = _fake_rag(log, vector_fails=lightrag_engine.SAVE_TRIES)
-    saves = BatchedSaves(rag, every=1_000)
-
-    async def run():
-        saves.hold()
-        with pytest.raises(SaveError, match=f"after {lightrag_engine.SAVE_TRIES} tries"):
-            await saves.save()
-        await saves.close()  # no second try at a failed save
-
-    asyncio.run(run())
-    assert "doc_status" not in log and "graph" not in log
-    assert set(log) == {"relationships_vdb", "chunks_vdb"}  # each try wrote the others; entities never
-
-
-def test_saving_after_each_passage_leaves_lightrag_alone():
-    from cfr_v2.procedures.lightrag_engine import BatchedSaves
-
-    log = []
-    rag = _fake_rag(log)
-    insert_done = rag._insert_done
-    saves = BatchedSaves(rag, every=1)
-    saves.hold()
-    assert not saves.batched and not saves.holding and rag._insert_done is insert_done
-    asyncio.run(rag._insert_done())
-    assert len(log) == 5
-
-
 def test_a_block_marks_only_its_own_search_among_searches_at_once(tmp_path):
     pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import LightRagProcedureSearch, build_lightrag, open_rag
 
     passages, embedder = _passages(), FakeEmbeddingClient()
     blocked_query = "the card was declined at the till although the account was open"
@@ -724,9 +437,9 @@ def test_a_block_marks_only_its_own_search_among_searches_at_once(tmp_path):
 
     async def run():
         client = FakeModelClient(responder=blocks_one_claims_keywords)
-        await build_lightrag(tmp_path, passages, embedder, client, concurrency=2)
+        await build_test_store(tmp_path, passages, embedder, client)
         llm = GatewayLlm(client)
-        async with open_rag(tmp_path, embedder, llm, query_only=True) as rag:
+        async with open_test_rag(tmp_path, embedder, llm, query_only=True) as rag:
             search = LightRagProcedureSearch(rag, REF, passages, llm)
             queries = [
                 "late fees were charged after the customer had already agreed a plan",
@@ -745,18 +458,17 @@ def test_a_block_marks_only_its_own_search_among_searches_at_once(tmp_path):
 @pytest.mark.parametrize("query_only", [True, False])
 def test_searching_leaves_the_llm_cache_file_alone_only_when_opened_for_queries(tmp_path, query_only):
     pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import LightRagProcedureSearch, build_lightrag, open_rag
 
     passages, embedder = _passages(), FakeEmbeddingClient()
     client = FakeModelClient(responder=_extraction)
     cache = tmp_path / "kv_store_llm_response_cache.json"
 
     async def build():
-        await build_lightrag(tmp_path, passages, embedder, client, concurrency=2)
+        await build_test_store(tmp_path, passages, embedder, client)
 
     async def search():
         llm = GatewayLlm(client)
-        async with open_rag(tmp_path, embedder, llm, query_only=query_only) as rag:
+        async with open_test_rag(tmp_path, embedder, llm, query_only=query_only) as rag:
             search = LightRagProcedureSearch(rag, REF, passages, llm)
             for query in ("late fees waived after a plan was agreed", "why was the card declined at the till"):
                 await search.search(ProcedureSearchRequest(query=query, redacted=True))
@@ -771,7 +483,6 @@ def test_searching_leaves_the_llm_cache_file_alone_only_when_opened_for_queries(
 
 def test_a_cases_searches_share_one_embedding_call_and_find_what_each_alone_finds(tmp_path):
     pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import LightRagProcedureSearch, build_lightrag, open_rag
 
     passages, embedder = _passages(), FakeEmbeddingClient()
     client = FakeModelClient(responder=_extraction)
@@ -788,9 +499,9 @@ def test_a_cases_searches_share_one_embedding_call_and_find_what_each_alone_find
     ]
 
     async def run():
-        await build_lightrag(tmp_path, passages, embedder, client, concurrency=2)
+        await build_test_store(tmp_path, passages, embedder, client)
         llm = GatewayLlm(client)
-        async with open_rag(tmp_path, embedder, llm, query_only=True) as rag:
+        async with open_test_rag(tmp_path, embedder, llm, query_only=True) as rag:
             search = LightRagProcedureSearch(rag, REF, passages, llm)
             calls, embeds = llm.calls, len(embedder.calls)
             together = await search.search_many(requests)

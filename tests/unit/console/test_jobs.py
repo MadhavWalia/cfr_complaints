@@ -192,11 +192,12 @@ def test_a_form_starts_a_real_job_whose_log_streams_and_whose_output_downloads(t
     assert "Filled in from" in again and 'id="intake.sql" open' in again
     assert client.get(f"/routing?again={job_id}").status_code == 404  # another area's command
     failed = client.post(
-        "/commands/procedures.search",
-        data={"csrf": app.state.csrf, "query": "fees", "procedures": "sha256:" + "a" * 64, "workdir": str(tmp_path)},
+        "/commands/stores.search",
+        data={"csrf": app.state.csrf, "query": "fees", "snapshot": "sha256:" + "a" * 64},
         follow_redirects=False,
     )
-    assert failed.status_code == 422 and "LightRAG store:" in failed.text  # refused in the form: no job
+    assert failed.status_code == 422 and "it has no store" in failed.text  # refused in the form: no job
+    assert 'aria-current="page">Procedures</a>' in failed.text  # sent back to its own tab
 
 
 def test_stamps_carry_the_full_time():

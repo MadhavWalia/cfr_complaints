@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from cfr_v2.contracts import ProgramRef, ReleaseManifest
+from cfr_v2.contracts import ProgramRef, ReleaseManifest, StorePin
 from cfr_v2.registry import (
     DEFAULT_REGISTRY_DIR,
     ManifestError,
@@ -87,8 +87,8 @@ def test_phase_c_release_names_the_c02_programs_and_its_evidence_taxonomy():
         ("routing_verticals", "sha256:" + "a" * 64),
         ("procedure_snapshot", "sha256:" + "b" * 64),
         ("evidence_services", "evidence-services-1"),
-        ("chc_snapshot", "sha256:" + "c" * 64),
-        ("amex_policies_snapshot", "sha256:" + "d" * 64),
+        ("chc_store", {"name": "chc_1", "fingerprint": "sha256:" + "c" * 64}),
+        ("amex_policies_store", {"name": "amex_policies_1", "fingerprint": "sha256:" + "d" * 64}),
     ],
 )
 def test_manifests_without_an_optional_pin_keep_their_checksum(field, value):
@@ -104,8 +104,8 @@ def test_manifests_without_an_optional_pin_keep_their_checksum(field, value):
             "routing_verticals",
             "procedure_snapshot",
             "evidence_services",
-            "chc_snapshot",
-            "amex_policies_snapshot",
+            "chc_store",
+            "amex_policies_store",
         },
     )
     assert manifest.checksum == canonical_hash(legacy)
@@ -114,6 +114,20 @@ def test_manifests_without_an_optional_pin_keep_their_checksum(field, value):
 
     pinned = ReleaseManifest.build(**legacy, **{field: value})
     assert pinned.checksum != manifest.checksum  # the field counts once it is set
+
+
+def test_manifests_pinned_with_the_retired_store_fields_still_load():
+    """chc_snapshot and amex_policies_snapshot (C05 contracts, never set) became chc_store and
+    amex_policies_store (LDR-0049): a manifest frozen with them as null loads, with its checksum."""
+    manifest = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR).load("cfr-v2-phase-h")
+    frozen = {**manifest.model_dump(mode="json"), "chc_snapshot": None, "amex_policies_snapshot": None}
+    del frozen["chc_store"], frozen["amex_policies_store"]
+    assert ReleaseManifest.model_validate(frozen) == manifest
+    with pytest.raises(ValueError, match="retired: pin chc_store instead"):
+        ReleaseManifest.model_validate({**frozen, "chc_snapshot": "sha256:" + "c" * 64})
+    for bad in ({"name": "Chc", "fingerprint": "sha256:" + "c" * 64}, {"name": "chc_1", "fingerprint": "c" * 64}):
+        with pytest.raises(ValueError):
+            StorePin.model_validate(bad)
 
 
 def test_a_routing_pin_must_be_an_artifact_ref():
@@ -159,7 +173,6 @@ def test_phase_f_release_differs_from_phase_e_only_in_the_routing_version():
 
 
 def test_phase_h_release_adds_c05_to_phase_g_with_the_new_snapshot():
-    from cfr_v2.intake.settings import IntakeSettings
     from cfr_v2.runtime.stages import STAGES
 
     registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
@@ -173,4 +186,21 @@ def test_phase_h_release_adds_c05_to_phase_g_with_the_new_snapshot():
     )
     assert h.evidence_services == "evidence-services-1" and g.evidence_services is None
     assert h.procedure_snapshot != g.procedure_snapshot and h.routing_verticals == g.routing_verticals
-    assert IntakeSettings().release_id == "cfr-v2-phase-h"
+
+
+def test_phase_i_release_is_phase_h_with_chc_available():
+    """LDR-0049: chc's store is in Postgres, so version 2 of the services marks it available; nothing
+    else changes (chc is pinned by store once C07 searches it)."""
+    from cfr_v2.intake.settings import IntakeSettings
+    from cfr_v2.registry.evidence_services import load_services
+    from cfr_v2.runtime.release_check import stage_mismatches
+
+    registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
+    h, i = registry.load("cfr-v2-phase-h"), registry.load("cfr-v2-phase-i")
+    differ = {k for k in type(h).model_fields if k not in ("release_id", "checksum") and getattr(h, k) != getattr(i, k)}
+    assert differ == {"evidence_services"} and i.evidence_services == "evidence-services-2"
+    assert i.chc_store is None and not stage_mismatches(i)
+    one, two = (load_services(v, REPO_ROOT / DEFAULT_REGISTRY_DIR) for v in (h.evidence_services, i.evidence_services))
+    changed = {s.service_id for s in two.services if s != one.get(s.service_id)}
+    assert changed == {"documents.chc"} and two.available("documents.chc") and not one.available("documents.chc")
+    assert IntakeSettings().release_id == "cfr-v2-phase-i"

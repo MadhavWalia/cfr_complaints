@@ -39,7 +39,8 @@ def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | N
     Pass 2's evidence source taxonomy is the one the run's pinned release manifest names
     (``evidence-sources-1`` when it names none); each claim set records the version used.
     C04 routes with the knowledge document and procedure snapshot the manifest pins, over the
-    snapshot's own LightRAG store (or ``CFR_LIGHTRAG_WORKDIR``), opened on first use (LDR-0021). C05
+    snapshot's store in Postgres (``cfr_procedures_<hash12>`` in ``CFR_STORES_DATABASE_URL``, checked
+    and opened on first use, LDR-0049). C05
     verifies with the manifest's knowledge document and evidence services, and the sections of the
     snapshot routing searched; it plans against the same services registry (flow.md). ``on_stop``
     gets what must be closed when the worker stops.
@@ -50,8 +51,9 @@ def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | N
     from cfr_v2.registry import load_pinned
     from cfr_v2.registry.evidence_services import load_services
     from cfr_v2.registry.evidence_sources import PinnedTaxonomies
-    from cfr_v2.routing.handler import PinnedRouting, lightrag_opener, make_routing_handler
+    from cfr_v2.routing.handler import PinnedRouting, make_routing_handler, store_opener
     from cfr_v2.selection import make_selection_handler
+    from cfr_v2.stores import stores_url
     from cfr_v2.understanding import make_pass1_handler, make_pass2_handler
     from cfr_v2.verification.handler import PinnedVerification, make_verification_handler
 
@@ -61,13 +63,14 @@ def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | N
     client = GatewayModelClient(settings)
     lm = gateway_lm(client, settings.model_id)
     taxonomies = PinnedTaxonomies(store, db=lambda: context.current().db)  # the pool opens with the runtime
+    open_search = store_opener(store, stores_url(), GatewayEmbeddingClient(), client)
     routing = PinnedRouting(
         store,
         lambda ref: load_pinned(ref, store=store, db=context.current().db, authorization=_ROUTING_READER),
-        lightrag_opener(store, None, GatewayEmbeddingClient(), client),
+        open_search,
     )
     if on_stop is not None:
-        on_stop.append(routing.close)
+        on_stop += [routing.close, open_search.close]
 
     def manifest(ref: str):
         return load_pinned(ref, store=store, db=context.current().db, authorization=_ROUTING_READER)
@@ -91,16 +94,27 @@ def queue_is_runnable(
     """What is queued, by release, before any of it runs (LDR-0022). False: don't start."""
     from cfr_v2.registry import load_pinned
     from cfr_v2.state import Database
+    from cfr_v2.stores import StoreRecords, stores_url
+    from cfr_v2.stores.procedures import procedure_store
 
-    from .release_check import QUEUE_SQL, assess_queue, over_cap, queue_problems
+    from .release_check import QUEUE_SQL, assess_queue, over_cap, queue_problems, store_problems
 
     db = Database(settings.state_database_url, max_connections=1)
+    stores = Database(stores_url(), max_connections=1)
     try:
         with db.transaction() as tx:
             rows = [tuple(r) for r in tx.all(QUEUE_SQL)]
-        releases = assess_queue(rows, lambda ref: load_pinned(ref, store=store, db=db, authorization=_MANIFEST_READER))
+
+        def resolve(ref: str):
+            return load_pinned(ref, store=store, db=db, authorization=_MANIFEST_READER)
+
+        releases = assess_queue(rows, resolve)
+        problems = queue_problems(releases) + store_problems(
+            releases, resolve, lambda snapshot: procedure_store(StoreRecords(stores), snapshot)
+        )
     finally:
         db.close()
+        stores.close()
     for r in releases:
         logger.info(
             "worker: %d queued, %d running under %s (%s)",
@@ -112,13 +126,13 @@ def queue_is_runnable(
     if not releases:
         logger.info("worker: nothing queued")
     runnable = True
-    problems = queue_problems(releases)
     for problem in problems:
         logger.error("worker: %s", problem)
     if problems and not allow_incompatible:
         logger.error(
             "worker: not starting. Those runs would call the models, then fail or run stages their release "
-            "didn't pin. Readmit them under the current release, or start with --allow-incompatible"
+            "didn't pin. Readmit them under the current release, bring in the store named, or start with "
+            "--allow-incompatible"
         )
         runnable = False
     cap = over_cap(releases, max_queued)

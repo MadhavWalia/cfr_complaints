@@ -77,6 +77,7 @@ from .registry import (
     ServiceKind,
     ServiceStatus,
     SkillPin,
+    StorePin,
     VerticalSkill,
 )
 from .routing import (
@@ -229,6 +230,7 @@ __all__ = [
     "SkillPin",
     "SpanRef",
     "StatementKind",
+    "StorePin",
     "TaskEdge",
     "TaskEnvelope",
     "TaskKind",

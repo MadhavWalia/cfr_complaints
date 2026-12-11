@@ -58,10 +58,11 @@ def test_a_long_reason_is_shortened_and_a_missing_log_has_none(tmp_path):
     ("reason", "href"),
     [
         (
-            "StoreMismatchError: lightrag_store was built from sha256:6a0c: build sha256:b724 in a new directory",
-            "/procedures#procedures.build",
+            "RoutingSetupError: no store cfr_procedures_9fa877e86ea9 for snapshot sha256:9fa8: import its folder",
+            "/stores/procedures",
         ),
-        ("no LightRAG store at lightrag_store_b72453c4ef4c: run lightrag-build", "/procedures#procedures.build"),
+        ("ProcedureStoreError: store cfr_procedures_9fa877e86ea9 is appending, not complete", "/stores/procedures"),
+        ("ProcedureStoreError: can't read the stores database (OperationalError): is it running", None),
         ("OperationalError: connection failed", None),
         ('UndefinedTable: relation "artifact" does not exist', "/system#system.migrate"),
         ("worker: not starting: 14 jobs queued, more than 10", "/system#queue-h"),

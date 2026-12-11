@@ -6,46 +6,27 @@
     python -m cfr_v2.procedures snapshot /path/to/pdfs [--previous sha256:...]
     python -m cfr_v2.procedures snapshot --confluence
     python -m cfr_v2.procedures snapshot --add-to sha256:<previous> new1.pdf new2.pdf [--leave-out KEY]
-    python -m cfr_v2.procedures lightrag-build sha256:<snapshot>
-    python -m cfr_v2.procedures lightrag-append sha256:<new> --from sha256:<old> --count-only
-    python -m cfr_v2.procedures lightrag-append sha256:<new> --from sha256:<old> --in-place [--backup]
-    python -m cfr_v2.procedures stores
-    python -m cfr_v2.procedures remove-store lightrag_store_<hash> --yes
     python -m cfr_v2.procedures search sha256:<snapshot> "fee charged after the card was cancelled"
 
 ``inspect`` and the printed output of ``extract`` and ``snapshot`` carry file names, dates, counts
 and flags only, never document text, so they can be shared. ``extract`` is a trial: it stores
 nothing, and ``--out`` writes the redacted text for reading locally. **Those files are document
 text: keep them local.** ``snapshot`` stores the originals and the redacted sections.
-``lightrag-build`` builds the LightRAG graph and vectors from the snapshot's current procedures:
-about three gpt-5 calls per passage, and it can resume. It saves the store every 64 passages
-(``--save-every``): a save rewrites files of a gigabyte or more, so saving after every passage fills
-a disk whose scanner keeps the old copies open (LDR-0030). Stop (SIGTERM, Ctrl+C) saves the batch in
-progress before ending; a crash redoes the passages since the last save. Each snapshot gets its own store,
-``lightrag_store_<first 12 of its hash>`` (``stores.py``), where the worker looks for it;
-``--workdir`` puts it elsewhere. A ref from the ``index`` command this replaced also works.
-``search`` is for trying queries against that store: **it prints section
-titles, and passages with ``--text``, so keep its output local too.**
+A snapshot's store is in Postgres (LDR-0049): ``python -m cfr_v2.stores build`` makes it, and
+``append`` makes a later snapshot's from it. ``search`` tries queries against it, as the router does:
+**it prints section titles, and passages with ``--text``, so keep its output local too.**
 
 Adding documents (LDR-0043): ``snapshot --add-to`` makes a snapshot of the previous one's documents
-plus the PDFs given, choosing each procedure's current version again. ``lightrag-append`` then
-moves the previous snapshot's store to the new one **in place**: it deletes the passages the new
-snapshot no longer holds (``--keep-gone`` keeps them), inserts the new ones, and renames the
-folder after the new snapshot. ``--count-only`` previews it with no model calls. While it runs,
-nothing can search the store, so it refuses to start while case runs are queued or running.
-``stores`` lists the stores here; ``remove-store`` deletes one that no release pins.
+plus the PDFs given, choosing each procedure's current version again; ``python -m cfr_v2.stores
+append`` then gives it its store.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
-import shutil
-import signal
 import sys
-import threading
-from datetime import UTC, datetime
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 from cfr_v2.contracts import ProcedureDocument, ProcedureStatus
@@ -61,7 +42,6 @@ from .sources import (
     ProcedureSource,
     ProcedureSourceError,
 )
-from .stores import WORKDIR_ENV, list_stores, override_hint, removable, store_dir
 
 MAX_PDF_BYTES = 200 * 1024 * 1024  # procedure PDFs with images are larger than case artifacts
 
@@ -339,14 +319,6 @@ def _embedder(settings=None):
     return GatewayEmbeddingClient(settings)
 
 
-def _build_embedder():
-    from cfr_v2.llm import EmbeddingSettings
-
-    from .lightrag_engine import build_embedding_settings
-
-    return _embedder(build_embedding_settings(EmbeddingSettings.from_env()))
-
-
 def _register(stored: list) -> None:
     from cfr_v2.artifacts import register
     from cfr_v2.runtime import RuntimeSettings
@@ -373,25 +345,30 @@ def print_hits(result, *, show_text: bool) -> None:
 def run_search(args: argparse.Namespace) -> int:
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import model_loop
+    from cfr_v2.state import Database
+    from cfr_v2.stores import stores_url
+    from cfr_v2.stores.procedures import ProcedureStoreError, open_procedure_search
 
-    from .lightrag_engine import GatewayLlm, LightRagProcedureSearch, StoreMismatchError, check_store, open_rag
-    from .search import corpus_passages
+    from .lightrag_engine import StoreMismatchError
 
-    workdir = args.workdir or store_dir(args.procedures)
-    try:
-        check_store(workdir, args.procedures)
-    except StoreMismatchError as exc:
-        print(f"error: {exc}{'' if args.workdir else override_hint(args.procedures)}", file=sys.stderr)
-        return 2
-    passages = corpus_passages(_store(), args.procedures)
     request = ProcedureSearchRequest(query=_masker().mask(args.query), limit=args.limit, redacted=True)
+    url = stores_url()
+    db = Database(url, max_connections=2)
 
     async def search():
-        llm = GatewayLlm(_chat_client())
-        async with open_rag(workdir, _embedder(), llm, query_only=True) as rag:
-            return await LightRagProcedureSearch(rag, args.procedures, passages, llm).search(request)
+        async with AsyncExitStack() as stack:
+            found = await open_procedure_search(
+                args.procedures, stack, artifacts=_store(), db=db, url=url, embedder=_embedder(), client=_chat_client()
+            )
+            return await found.search(request)
 
-    print_hits(model_loop().run(search()), show_text=args.text)
+    try:
+        print_hits(model_loop().run(search()), show_text=args.text)
+    except (ProcedureStoreError, StoreMismatchError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        db.close()
     return 0
 
 
@@ -399,64 +376,6 @@ def _chat_client():
     from cfr_v2.llm import GatewayModelClient
 
     return GatewayModelClient()
-
-
-def run_lightrag_build(args: argparse.Namespace) -> int:
-    from cfr_v2.llm import model_loop
-
-    from .lightrag_engine import SAVE_EVERY, SaveError, StoreMismatchError, build_lightrag
-    from .search import corpus_passages
-
-    save_every = args.save_every or SAVE_EVERY
-    if save_every < 1:
-        print("error: --save-every: at least 1", file=sys.stderr)
-        return 2
-    workdir = args.workdir or store_dir(args.procedures)
-    print(f"store: {workdir}")
-    passages = corpus_passages(_store(), args.procedures)
-    stop = threading.Event()
-
-    def ask_to_stop(signum: int, _frame: object) -> None:
-        """Stop (SIGTERM) or Ctrl+C: finish and save the batch in progress. A second one: now."""
-        if stop.is_set():
-            raise SystemExit(128 + signum)
-        stop.set()
-        print("stopping: the batch in progress is saved first. Stop again to end now, losing it", flush=True)
-
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, ask_to_stop)
-    try:
-        build = model_loop().run(
-            build_lightrag(
-                workdir,
-                passages,
-                _build_embedder(),
-                _chat_client(),
-                concurrency=args.concurrency,
-                procedures_ref=args.procedures,
-                save_every=save_every,
-                stop=stop,
-            )
-        )
-    except StoreMismatchError as exc:
-        print(f"error: {exc}{'' if args.workdir else override_hint(args.procedures)}", file=sys.stderr)
-        return 2
-    except SaveError as exc:
-        print(f"error: {exc}. Run this again to resume from the last save", file=sys.stderr)
-        return 1
-    print(f"{build.processed} of {build.passages} passages in the graph; {build.failed} failed")
-    print(
-        f"model calls this run: {build.model_calls}; blocked by the gateway: "
-        f"{build.blocked_calls} model calls, {build.blocked_embeddings} embeddings"
-    )
-    if build.duplicates:
-        print(f"{build.duplicates} passages with identical text went in once")
-    if build.stopped:
-        print("stopped early: batches in a row added nothing. Check the gateway, then run this again to resume")
-    if build.asked_to_stop:
-        print("stopped as asked, with the batch in progress saved. Run this again to resume")
-        return 0
-    return 1 if build.failed or build.processed < build.passages else 0
 
 
 IN_PLACE_WARNING = (
@@ -468,224 +387,6 @@ IN_PLACE_WARNING = (
 QUEUE_SQL = (
     "SELECT count(*) FILTER (WHERE status = 'QUEUED'), count(*) FILTER (WHERE status = 'RUNNING') FROM workflow_job"
 )
-
-
-def queue_busy() -> str | None:
-    """Why routing may need the store now: runs queued or held by a worker. A queue that can't be
-    read counts as busy: this is the check that keeps a worker from failing runs at C04."""
-    try:
-        from cfr_v2.runtime import RuntimeSettings
-        from cfr_v2.state import Database
-
-        db = Database(RuntimeSettings.from_env().state_database_url, max_connections=1)
-        try:
-            with db.transaction() as tx:
-                queued, running = tx.one(QUEUE_SQL) or (0, 0)
-        finally:
-            db.close()
-    except Exception as exc:  # noqa: BLE001 - the type only: a message can name the host
-        return f"the queue can't be checked ({type(exc).__name__})"
-    if running:
-        return f"{running} case run(s) are running: stop the worker first"
-    if queued:
-        return f"{queued} case run(s) are queued: a worker started now would fail them at routing. Cancel them or wait"
-    return None
-
-
-def _gb(size: int) -> str:
-    return f"{size / 1e9:.2f} GB"
-
-
-def _already_appended(target: Path, from_ref: str, to_ref: str) -> bool:
-    from .stores import COMPLETE, read_marker, state
-
-    marker = read_marker(target) or {}
-    last = (marker.get("lineage") or [{}])[-1]
-    return (
-        marker.get("procedures_ref") == to_ref
-        and state(marker) == COMPLETE
-        and last.get("made") == "append"
-        and last.get("from") == from_ref
-    )
-
-
-def run_lightrag_append(args: argparse.Namespace) -> int:
-    from cfr_v2.llm import model_loop
-
-    from .append import (
-        AppendRefused,
-        append_lightrag,
-        backup_store,
-        check_base,
-        finish,
-        free_space_needed,
-        mark_appending,
-        plan_append,
-        read_store,
-    )
-    from .lightrag_engine import SAVE_EVERY, SaveError
-    from .search import corpus_passages
-
-    save_every = args.save_every or SAVE_EVERY
-    if save_every < 1:
-        print("error: --save-every: at least 1", file=sys.stderr)
-        return 2
-    workdir = args.workdir or store_dir(args.from_ref)
-    target = store_dir(args.procedures)
-    rename = args.workdir is None and not os.environ.get(WORKDIR_ENV)
-    if rename and not workdir.exists() and _already_appended(target, args.from_ref, args.procedures):
-        print(f"already appended: {target} holds {args.procedures}")
-        return 0
-    embedder = _build_embedder()
-    try:
-        if not workdir.is_dir():
-            raise AppendRefused(f"no LightRAG store at {workdir}{'' if args.workdir else override_hint(args.from_ref)}")
-        contents = read_store(workdir)
-        marker, notes = check_base(workdir, args.from_ref, args.procedures, embedder, contents)
-        if rename and target.exists() and target.resolve() != workdir.resolve():
-            raise AppendRefused(f"{target} already exists: remove it, or append with --workdir")
-        passages = corpus_passages(_store(), args.procedures)
-        if not passages:
-            raise AppendRefused(f"{args.procedures} has no current procedures")
-    except AppendRefused as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    plan = plan_append(contents, passages)
-    need, free = free_space_needed(workdir, backup=args.backup), shutil.disk_usage(workdir).free
-    print(f"store: {workdir} (holds {args.from_ref}, {len(contents.processed):,} passages)")
-    print(f"to: {args.procedures}" + (f", renamed to {target.name} when done" if rename else ""))
-    counts = plan.counts()
-    deletes = len(plan.deletes(keep_gone=args.keep_gone))
-    print(
-        f"unchanged {counts['unchanged']:,} · new {counts['new']:,} · gone {counts['gone']:,} · "
-        f"changed {counts['changed']:,}" + (" (gone ones kept: --keep-gone)" if args.keep_gone else "")
-    )
-    if plan.duplicates:
-        print(f"{plan.duplicates} passages with identical text go in once")
-    inserting = counts["new"] + counts["changed"]
-    print(
-        f"estimate: about {3 * inserting:,} gpt-5 calls ({inserting:,} passages to insert, about 3 each) and {deletes:,} deletes"
-    )
-    print(f"disk: {_gb(need)} needed, {_gb(free)} free")
-    for note in notes:
-        print(f"note: {note}")
-    if args.count_only:
-        print(f"preview: {plan.line()}")
-        return 0
-    print(f"\nwarning: {IN_PLACE_WARNING}", file=sys.stderr)
-    if not args.in_place:
-        print("error: an append changes the store in place: give --in-place to go ahead", file=sys.stderr)
-        return 2
-    if free < need:
-        print(f"error: not enough disk: {_gb(need)} needed, {_gb(free)} free", file=sys.stderr)
-        return 2
-    if busy := queue_busy():
-        print(f"error: {busy}", file=sys.stderr)
-        return 2
-    if args.backup:
-        copy = workdir.with_name(f"{workdir.name}.before-{datetime.now(UTC):%Y%m%d-%H%M%S}")
-        try:
-            copied = backup_store(workdir, copy)
-        except (AppendRefused, OSError) as exc:
-            print(
-                f"error: the backup failed ({exc if isinstance(exc, AppendRefused) else type(exc).__name__}); "
-                "nothing was changed",
-                file=sys.stderr,
-            )
-            shutil.rmtree(copy, ignore_errors=True)
-            return 1
-        print(f"backup: {copy} ({_gb(copied)})")
-    mark_appending(workdir, marker, args.procedures, plan, args.keep_gone)
-    stop = threading.Event()
-
-    def ask_to_stop(signum: int, _frame: object) -> None:
-        if stop.is_set():
-            raise SystemExit(128 + signum)
-        stop.set()
-        print("stopping: what's in progress is saved first. Stop again to end now, losing it", flush=True)
-
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, ask_to_stop)
-    try:
-        outcome = model_loop().run(
-            append_lightrag(
-                workdir,
-                plan,
-                embedder,
-                _chat_client(),
-                keep_gone=args.keep_gone,
-                concurrency=args.concurrency,
-                save_every=save_every,
-                stop=stop,
-            )
-        )
-    except SaveError as exc:
-        print(f"error: {exc}. Run this again to resume from the last save", file=sys.stderr)
-        return 1
-    print(f"deleted {outcome.deleted} of {deletes}; {len(outcome.delete_failed)} could not be")
-    build = outcome.build
-    if build is not None:
-        print(
-            f"model calls this run: {build.model_calls}; blocked by the gateway: "
-            f"{build.blocked_calls} model calls, {build.blocked_embeddings} embeddings"
-        )
-    if not outcome.complete:
-        if outcome.asked_to_stop:
-            print("stopped as asked, with what was in progress saved. Run this again to finish the append")
-            return 0
-        reason = (
-            "some passages could not be deleted"
-            if outcome.delete_failed
-            else "batches in a row added nothing: check the gateway"
-        )
-        print(f"the append isn't finished ({reason}); the store stays closed to search. Run this again to resume")
-        return 1
-    finish(workdir, marker, args.procedures, outcome, embedder)
-    if rename and workdir.resolve() != target.resolve():
-        workdir.rename(target)
-        print(f"renamed {workdir.name} to {target.name}")
-    print(f"{build.processed} of {build.passages} passages in the graph; {build.failed} failed")
-    if build.failed:
-        print(f"run lightrag-build {args.procedures} to retry the failed ones")
-    return 1 if build.failed else 0
-
-
-def run_stores(args: argparse.Namespace) -> int:
-    found = list_stores(Path(), os.environ)
-    if not found:
-        print("no LightRAG stores here")
-        return 0
-    print(f"{'store':<34}{'snapshot':<22}{'state':<11}{'passages':>10}{'size':>10}{'appends':>9}  pinned by")
-    for info in found:
-        snapshot = (info.snapshot or "-").removeprefix("sha256:")[:16]
-        state = info.state or "no marker"
-        passages = "-" if info.passages is None else f"{info.passages:,}"
-        print(
-            f"{info.folder.name[:33]:<34}{snapshot:<22}{state:<11}{passages:>10}{_gb(info.bytes):>10}"
-            f"{info.appends:>9}  {', '.join(info.pinned_by) or '-'}"
-        )
-    return 0
-
-
-def run_remove_store(args: argparse.Namespace) -> int:
-    folder = args.folder
-    info = next(
-        (i for i in list_stores(Path(), os.environ, extra=[folder]) if i.folder.resolve() == folder.resolve()), None
-    )
-    if info is None:
-        print(f"error: {folder} is not a LightRAG store: nothing deleted", file=sys.stderr)
-        return 2
-    if why := removable(info, os.environ, Path()):
-        print(f"error: {folder} can't be removed: {why}", file=sys.stderr)
-        return 2
-    holds = (info.snapshot or "no recorded snapshot").removeprefix("sha256:")[:16]
-    print(f"{folder} holds {holds} ({info.state or 'no marker'}), {_gb(info.bytes)}")
-    if not args.yes:
-        print("nothing deleted: give --yes to delete it for good")
-        return 0
-    shutil.rmtree(folder)
-    print(f"removed {folder.name}: {_gb(info.bytes)} freed")
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -716,43 +417,13 @@ def main(argv: list[str] | None = None) -> int:
                 "--undated", action="store_true", help="the files' own dates mean nothing (uploads): use their names"
             )
             step.add_argument("--delete-after", action="store_true", help="delete the PDFs given when done")
-    step = sub.add_parser("lightrag-build", help="build the LightRAG graph and vectors from a snapshot's procedures")
-    step.add_argument("procedures", help="snapshot ref (or a ref from the old index command)")
-    step.add_argument("--workdir", type=Path, help="the LightRAG store (default: the snapshot's own folder)")
-    step.add_argument("--concurrency", type=int, default=16, help="passages processed at once (default 16)")
-    step.add_argument(
-        "--save-every",
-        type=int,
-        default=None,
-        metavar="N",
-        help="save the store every N passages, at the end of a batch (default 64); 1 saves after each one",
-    )
-    step = sub.add_parser("lightrag-append", help="move a store in place to a later snapshot (LDR-0043)")
-    step.add_argument("procedures", help="the new snapshot ref")
-    step.add_argument("--from", dest="from_ref", required=True, help="the snapshot the store holds now")
-    step.add_argument("--workdir", type=Path, help="the store (default: the --from snapshot's own folder)")
-    step.add_argument("--count-only", action="store_true", help="preview: counts, cost and disk; changes nothing")
-    step.add_argument("--in-place", action="store_true", help="go ahead: the store changes in place")
-    step.add_argument("--keep-gone", action="store_true", help="keep passages the new snapshot doesn't hold")
-    step.add_argument("--backup", action="store_true", help="copy the store before changing it")
-    step.add_argument("--concurrency", type=int, default=16, help="passages processed at once (default 16)")
-    step.add_argument("--save-every", type=int, default=None, metavar="N", help="save every N deletes or passages")
-    sub.add_parser("stores", help="list the LightRAG stores here")
-    step = sub.add_parser("remove-store", help="delete a store no release pins")
-    step.add_argument("folder", type=Path)
-    step.add_argument("--yes", action="store_true", help="delete it; otherwise only say what would go")
-    step = sub.add_parser("search", help="try a query against a LightRAG store")
-    step.add_argument("procedures", help="the ref the store was built from: snapshot, or old index")
+    step = sub.add_parser("search", help="try a query against a snapshot's store")
+    step.add_argument("procedures", help="the snapshot whose store to search")
     step.add_argument("query")
-    step.add_argument("--workdir", type=Path, help="the LightRAG store (default: the snapshot's own folder)")
     step.add_argument("--limit", type=int, default=8)
     step.add_argument("--text", action="store_true", help="print the passages too")
     args = parser.parse_args(argv)
-    if args.command == "stores":
-        return run_stores(args)
-    if args.command == "remove-store":
-        return run_remove_store(args)
-    runners = {"search": run_search, "lightrag-build": run_lightrag_build, "lightrag-append": run_lightrag_append}
+    runners = {"search": run_search}
     if args.command in runners:
         from cfr_v2.llm import close_model_loop
         from cfr_v2.telemetry import init_telemetry, shutdown_telemetry

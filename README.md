@@ -100,7 +100,7 @@ at startup and refuse to run with `pending migrations: ...` until it is current.
 ## The console
 
 Everything below can also be done from a website on your machine: admit cases, start and stop
-the worker, run the trials, snapshots and LightRAG builds, score, route, check the gateway,
+the worker, run the trials, snapshots and store builds, score, route, check the gateway,
 migrate and run the tests, then read each job's live log and download its files. It also shows
 the pipeline by stage, each case run with its timeline and stage results, and the releases.
 
@@ -116,7 +116,7 @@ the pipeline by stage, each case run with its timeline and stage results, and th
   Releases is the one setting the console writes (`CFR_RELEASE_ID`); it applies at once.
 - **Releases:** **New release** copies a release's file with a new snapshot or knowledge
   document (stage versions stay as they are) and writes it to `registry/releases/` for you to
-  commit; Make current is offered once its snapshot's LightRAG store is built.
+  commit; Make current is offered once its snapshot's store is complete in Postgres.
 - **Each action is the terminal command,** run as a job under `var/console/jobs/<id>/`: its
   `log.txt`, `inputs/` (uploads) and `outputs/` (files it wrote). The job page shows the exact
   command line. Jobs run in their own process session, so restarting the console doesn't stop
@@ -220,7 +220,8 @@ definitions (LDR-0019, LDR-0020, LDR-0021). Prepare once per update, in this ord
 
 ```bash
 python -m cfr_v2.procedures snapshot /path/to/pdfs                         # extract, redact, store; prints the snapshot ref
-python -m cfr_v2.procedures lightrag-build sha256:<snapshot>                         # ~3 gpt-5 calls per section; resumable
+python -m cfr_v2.stores setup                                              # once: the stores database (Postgres, pgvector)
+python -m cfr_v2.stores build sha256:<snapshot>                            # ~3 gpt-5 calls per section; resumable
 python -m cfr_v2.routing publish-verticals config/verticals/knowledge_document.txt      # prints the document's ref
 ```
 
@@ -228,12 +229,13 @@ python -m cfr_v2.routing publish-verticals config/verticals/knowledge_document.t
   `procedure_snapshot` in `registry/releases/<release>.yaml`. A run is routed with what its release
   names, so updating either means a new release.
 - **The knowledge document is internal:** keep it in `config/verticals/` (gitignored), never in git.
-- **Each snapshot has its own store, named after it:** `lightrag_store_<first 12 of its hash>`.
-  `lightrag-build` creates it, and the worker finds it from the release's `procedure_snapshot`, so
-  moving to a new snapshot means building it, then changing the release; nothing else. The store's
-  `cfr_store.json` names the snapshot it was built from, and a store that doesn't match is refused,
-  for search and for a build alike. `CFR_LIGHTRAG_WORKDIR` (or `--workdir`) overrides the folder,
-  for a store kept somewhere else.
+- **Each snapshot has its own store in Postgres, named after it:** `cfr_procedures_<first 12 of its
+  hash>` in `CFR_STORES_DATABASE_URL` (LDR-0049), a document per procedure and a chunk per section.
+  The worker finds it from the release's `procedure_snapshot` and refuses one that is unfinished or
+  doesn't hold exactly that snapshot's procedures. A later snapshot's store comes from an earlier
+  one's, changed by the difference only, and the earlier store stays as it is:
+  `python -m cfr_v2.stores append sha256:<later> --from sha256:<earlier> [--plan]`.
+  `python -m cfr_v2.stores list` shows the stores; `delete` removes one no release pins.
 - **A claim set with no claims is routed without any of this.** Any failed claim fails the stage,
   and the worker retries it. A search the gateway blocks routes that claim without sections.
 

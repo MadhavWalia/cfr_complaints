@@ -90,4 +90,16 @@
     <button class="btn primary" type="submit">Write the File</button>
   </form>
 </section>
+
+{% if commands %}
+<section class="section" aria-labelledby="sources-h">
+  <h2 id="sources-h">Pass 2's evidence sources</h2>
+  <p class="muted lede-sm">The evidence-source taxonomy releases pin for Pass 2 (<span class="mono">evidence_sources</span>). Only Pass 2 uses it, until <span class="mono">pass2-2</span> retires it (LDR-0046).</p>
+  <div class="commands">
+  {% for command in commands %}
+  {% with values = command_values, error = command_error %}{% include "_command.html" %}{% endwith %}
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
 {% endblock %}

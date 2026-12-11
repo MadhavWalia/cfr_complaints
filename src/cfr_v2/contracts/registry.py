@@ -176,6 +176,14 @@ class EvidenceServiceRegistry(Contract):
         return service is not None and service.status is ServiceStatus.AVAILABLE
 
 
+class StorePin(Contract):
+    """A LightRAG store in Postgres pinned by a release (LDR-0049 decision 9): its name, and the
+    fingerprint it had when the release was made. A store whose fingerprint differs is refused."""
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")
+    fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")  # as the store's record writes it
+
+
 class ProgramRef(Contract):
     program_id: str = Field(min_length=1)
     version: str = Field(min_length=1)
@@ -196,9 +204,12 @@ _OPTIONAL_PINS = (
     "routing_verticals",
     "procedure_snapshot",
     "evidence_services",
-    "chc_snapshot",
-    "amex_policies_snapshot",
+    "chc_store",
+    "amex_policies_store",
 )
+# Fields that stood where chc_store and amex_policies_store are (C05 contracts) and were never set:
+# manifests pinned since then carry them as null, and still load.
+_RETIRED_PINS = ("chc_snapshot", "amex_policies_snapshot")
 
 
 class ReleaseManifest(Contract):
@@ -216,10 +227,12 @@ class ReleaseManifest(Contract):
     routing_verticals: ArtifactRef | None = None
     procedure_snapshot: ArtifactRef | None = None  # also the documents.cfr_procedures service's snapshot
     # C05 (LDR-0047): the evidence services registry version (registry/evidence_services/<version>.yaml);
-    # None: the release can't plan. The chc and amex-policies stores' snapshots, once they exist.
+    # None: the release can't plan.
     evidence_services: str | None = None
-    chc_snapshot: ArtifactRef | None = None
-    amex_policies_snapshot: ArtifactRef | None = None
+    # The chc and amex-policies stores in Postgres (LDR-0049), pinned by name and fingerprint once a
+    # stage reads them (C07). The procedure store needs no pin: procedure_snapshot names it.
+    chc_store: StorePin | None = None
+    amex_policies_store: StorePin | None = None
     checksum: str = Field(pattern=SHA256_PATTERN)
 
     def _checksum_body(self) -> dict[str, Any]:
@@ -228,6 +241,15 @@ class ReleaseManifest(Contract):
             if body[optional] is None:
                 del body[optional]
         return body
+
+    @model_validator(mode="before")
+    @classmethod
+    def _retired_pins(cls, data: Any) -> Any:
+        if isinstance(data, dict) and any(k in data for k in _RETIRED_PINS):
+            if any(data.get(k) is not None for k in _RETIRED_PINS):
+                raise ValueError("chc_snapshot and amex_policies_snapshot are retired: pin chc_store instead")
+            data = {k: v for k, v in data.items() if k not in _RETIRED_PINS}
+        return data
 
     @classmethod
     def build(cls, **body: Any) -> "ReleaseManifest":

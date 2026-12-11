@@ -22,7 +22,6 @@ from typing import Any
 from urllib.parse import quote
 
 from cfr_v2.contracts import AuthorizationContext, Classification, ReleaseManifest
-from cfr_v2.procedures import stores
 from cfr_v2.runtime.release_check import Mismatch, stage_mismatches
 from cfr_v2.runtime.stages import STAGES
 
@@ -769,10 +768,34 @@ class Release:
         return sum(p.runs for p in self.pinned)
 
 
-def blockers(release: Release, root: Path, env: Mapping[str, str]) -> list[str]:
+def procedure_store_problem(snapshot: str, env: Mapping[str, str]) -> str | None:
+    """Why the snapshot's store in Postgres can't serve routing (LDR-0049), or None when it can."""
+    from cfr_v2.state import Database
+    from cfr_v2.stores import StoreRecords, stores_url
+    from cfr_v2.stores.procedures import ProcedureStoreError, procedure_store
+
+    db = Database(stores_url(env), max_connections=1)
+    try:
+        procedure_store(StoreRecords(db), snapshot)
+        return None
+    except ProcedureStoreError as exc:
+        return str(exc)
+    except db.driver.Error as exc:
+        return f"can't read the stores database ({type(exc).__name__})"
+    finally:
+        db.close()
+
+
+def blockers(
+    release: Release,
+    root: Path,
+    env: Mapping[str, str],
+    *,
+    store_problem: Callable[[str], str | None] | None = None,
+) -> list[str]:
     """Why new cases shouldn't be admitted under ``release``; empty when it can be made current.
     The same checks intake and the worker make, and the C04 stage's: a release that fails one
-    would admit cases certain to fail."""
+    would admit cases certain to fail. ``store_problem``: the snapshot's store check (Postgres)."""
     if release.problem or release.manifest is None:
         return ["its file can't be read" if release.problem else "its file is no longer in the registry"]
     found = []
@@ -781,10 +804,10 @@ def blockers(release: Release, root: Path, env: Mapping[str, str]) -> list[str]:
     manifest = release.manifest
     if not manifest.routing_verticals or not manifest.procedure_snapshot:
         found.append("it pins no knowledge document or procedure snapshot, so routing would fail")
-    elif stores.built_from(stores.store_dir(manifest.procedure_snapshot, root=root, env=env)) != (
-        manifest.procedure_snapshot
-    ):
-        found.append("its procedure snapshot has no LightRAG store here: build it under Procedures")
+    else:
+        check = store_problem or (lambda ref: procedure_store_problem(ref, env))
+        if problem := check(manifest.procedure_snapshot):
+            found.append(f"its procedure snapshot's store isn't ready: {problem}")
     return found
 
 

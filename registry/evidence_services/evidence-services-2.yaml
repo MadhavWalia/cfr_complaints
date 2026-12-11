@@ -1,0 +1,52 @@
+# Evidence services C05 plans for (P4, LDR-0047); contracts: lld/components/c05-planner/contracts.md §2.
+# Version 2: as version 1, with documents.chc AVAILABLE: its store (chc_1) is in cfr's Postgres
+# (LDR-0049), copied from AILN GraphRAG. A release pins chc_store once C07 searches it.
+# C05 knows services, never tables or source types: those live inside each service.
+# `description` and `examples` reach the verification model. A status changes only in a new
+# version, which a release then pins, so a case is planned against the services of its release.
+version: evidence-services-2
+services:
+- service_id: structured_data
+  version: '1'
+  kind: STRUCTURED_DATA
+  status: NOT_AVAILABLE
+  description: 'Account records: transactions, payments, fees, disputes, merchant blocks, account and card status, credit,
+    rewards and benefits.'
+  examples:
+  - Was the second hotel charge reversed after the dispute was raised?
+  - Was a replacement card issued, and when?
+- service_id: documents.cfr_procedures
+  version: '1'
+  kind: DOCUMENT_SEARCH
+  status: AVAILABLE
+  description: 'The CFR operating procedures: how a process should work, its steps and its timelines.'
+  examples:
+  - How many days does the dispute process allow before a provisional credit?
+- service_id: documents.chc
+  version: '1'
+  kind: DOCUMENT_SEARCH
+  status: AVAILABLE
+  description: 'Servicing guidance: what an agent should tell the customer or do for them.'
+  examples:
+  - What should an agent tell a customer who asks for a fee waiver?
+- service_id: documents.amex_policies
+  version: '1'
+  kind: DOCUMENT_SEARCH
+  status: NOT_AVAILABLE
+  description: 'Compliance policies: what the rules require.'
+  examples:
+  - What must be disclosed before a balance transfer is set up?
+- service_id: historical_calls
+  version: '1'
+  kind: HISTORICAL_CALLS
+  status: NOT_AVAILABLE
+  description: The customer's earlier calls in the last 6 months, not counting the call that raised the case.
+  examples:
+  - Did the customer call earlier about the same charge?
+- service_id: correspondence
+  version: '1'
+  kind: CORRESPONDENCE
+  status: NOT_AVAILABLE
+  description: 'Letters and documents sent to or received from the customer: their type, dates and delivery.'
+  examples:
+  - Was a letter about the dispute outcome sent, and was it delivered?

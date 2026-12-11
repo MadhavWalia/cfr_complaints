@@ -109,6 +109,28 @@ def queue_problems(releases: Sequence[QueuedRelease]) -> list[str]:
     return problems
 
 
+def store_problems(
+    releases: Sequence[QueuedRelease],
+    resolve: Callable[[str], ReleaseManifest],
+    check_store: Callable[[str], None],
+) -> list[str]:
+    """Releases with work whose procedure snapshot's store can't serve routing (LDR-0049): each would
+    run Pass 1, Pass 2 and C03 with real model calls, then fail at routing. ``check_store`` raises,
+    with what to do, for a snapshot whose store is missing or unfinished."""
+    problems = []
+    for r in releases:
+        if not r.compatible or not (r.queued or r.running):
+            continue
+        snapshot = resolve(r.manifest_ref).procedure_snapshot
+        if snapshot is None:
+            continue
+        try:
+            check_store(snapshot)
+        except Exception as exc:  # noqa: BLE001 - reported, with what to do, not raised
+            problems.append(f"{r.queued} queued and {r.running} running under {r.manifest_ref}: {exc}")
+    return problems
+
+
 def over_cap(releases: Sequence[QueuedRelease], max_queued: int | None) -> str | None:
     queued = sum(r.queued for r in releases)
     if max_queued is not None and queued > max_queued:

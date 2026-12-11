@@ -25,9 +25,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# LightRAG, the engine behind procedure.search (LDR-0019). Install alongside the pinned opentelemetry-api:
-# on its own it upgrades it past what ee-logging supports.
-lightrag = ["lightrag-hku>=1.5.7"]
+# LightRAG, the engine behind procedure.search (LDR-0019), on Postgres (LDR-0049). Install alongside the
+# pinned opentelemetry-api: on its own it upgrades it past what ee-logging supports. Below 1.6, as AILN
+# GraphRAG pins it, so the stores' tables match. asyncpg and pgvector are what LightRAG's Postgres
+# storages import; undeclared, LightRAG tries to pip-install them at run time.
+lightrag = ["lightrag-hku>=1.5.7,<1.6", "asyncpg>=0.31,<1", "pgvector>=0.4.2,<1"]
 # The CFR console (LDR-0023): python -m cfr_v2.console. Install alongside the pinned
 # opentelemetry-api, as for lightrag: newer fastapi releases otherwise pull a newer one.
 console = ["fastapi>=0.135", "uvicorn>=0.32", "python-multipart>=0.0.18"]

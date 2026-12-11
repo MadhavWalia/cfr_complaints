@@ -27,10 +27,9 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from cfr_v2.procedures import stores
 from cfr_v2.telemetry import get_logger
 
-from . import cases, commands, evaluation_view, facts, formats, optimize_view, release_files
+from . import cases, commands, evaluation_view, facts, formats, optimize_view, release_files, store_view
 from . import status as pipeline
 from .diagnosis import diagnose
 from .jobs import Job, JobRunner, JobStatus, read_progress
@@ -41,6 +40,7 @@ HERE = Path(__file__).parent
 DB_CONNECT_TIMEOUT_SEC = 3  # a stopped Postgres must not hang the page
 JOURNAL_ROWS = 10
 AREA_ROWS = 5  # recent jobs under an area's commands
+AREA_PREFIXES = {"stores": ("stores", "procedures")}  # an area's jobs by command prefix, where it has more than one
 LOG_TAIL_BYTES = 200_000  # the job page opens on the log's last 200 KB; the full log downloads
 LOG_CHUNK = 64_000
 LOG_POLL_SEC = 0.5
@@ -54,7 +54,7 @@ AREAS = (
     ("/releases", "Releases"),
     ("/intake", "Intake"),
     ("/routing", "Routing"),
-    ("/procedures", "Procedures"),
+    ("/stores", "Stores"),
     ("/evaluation", "Evaluation"),
     ("/optimize", "Optimize"),
     ("/system", "System"),
@@ -63,8 +63,8 @@ AREAS = (
 LEDES = {  # one line under an area's title: what it's for
     "/intake": "Admit a date window, a spreadsheet of case numbers, or synthetic cases; show the query.",
     "/routing": "Publish the vertical definitions. To route runs again, re-run them from Routing on Cases.",
-    "/procedures": "Inspect, extract and snapshot procedure PDFs; add documents to a snapshot; build, append to, "
-    "search and remove LightRAG stores; edit the evidence-source workbook.",
+    "/stores": "The LightRAG stores in Postgres, a tab per kind: procedure PDFs to a snapshot to its store, "
+    "and the servicing-guidance (CHC) and policy stores. Build, append, search, import and delete.",
     "/evaluation": "Review each stage's results: export them to a workbook, review it, upload it, and get the "
     "stage's metrics.",
     "/optimize": "Improve a prompt's instructions with DSPy against a gold set: write the template, check the "
@@ -209,29 +209,6 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
         running=lambda: [j for j in runner.list() if j.status is JobStatus.RUNNING],
     )
 
-    def store_rows() -> list[dict[str, Any]]:
-        """The Stores table on Procedures (LDR-0043): read from the markers, so it costs nothing."""
-        rows = []
-        for info in stores.list_stores(settings.repo_root, settings.env):
-            lineage = info.marker.get("lineage") or []
-            last = lineage[-1] if lineage else {}
-            made = {"build": "Built", "append": "Appended"}.get(last.get("made"), "")
-            when = last.get("at")
-            rows.append(
-                {
-                    "folder": info.folder.name,
-                    "snapshot": f"{info.snapshot.removeprefix('sha256:')[:12]}…" if info.snapshot else "—",
-                    "state": info.state,
-                    "passages": info.passages,
-                    "failed": info.failed,
-                    "size": formats.size(info.bytes),
-                    "pinned_by": ", ".join(info.pinned_by),
-                    "last": (f"{made} {formats.when(when)}" if made and when else made) or "—",
-                    "rebuild": info.appends >= 5,
-                }
-            )
-        return rows
-
     def console_worker(jobs: list[Job]) -> Job | None:
         return next((j for j in jobs if j.command == "system.worker" and j.status is JobStatus.RUNNING), None)
 
@@ -263,7 +240,8 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
     def listed(*, area: str | None = None, status: str | None = None, everything: bool = False) -> list[Job]:
         jobs = runner.list(None if everything or area else JOURNAL_ROWS)
         if area:
-            jobs = [j for j in jobs if j.command.split(".")[0] == area][:AREA_ROWS]
+            prefixes = AREA_PREFIXES.get(area, (area,))
+            jobs = [j for j in jobs if j.command.split(".")[0] in prefixes][:AREA_ROWS]
         if status in {s.value for s in JobStatus}:
             jobs = [j for j in jobs if j.status.value == status]
         return jobs
@@ -651,7 +629,12 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
         return page(request, "help.html", title="Help")
 
     @app.get("/releases", response_class=HTMLResponse)
-    def releases(request: Request):
+    def releases(request: Request, again: str | None = None, fill: str | None = None):
+        return releases_view(request, form=form_state(request, "releases", None, again, fill))
+
+    def releases_view(request: Request, *, form: dict):
+        """The Releases page; ``form``: the state of a command form on it (the Pass 2 workbook's)."""
+
         def rows():
             with database().transaction() as tx:
                 return tx.all(cases.RELEASES_SQL)
@@ -668,9 +651,11 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
         by_id = {r.release_id: r for r in found}
         written = by_id.get(query.get("written", ""))
         base = by_id.get(query.get("base", ""))
-        return releases_page(request, found, error, values=values, written=written, base=base)
+        return releases_page(request, found, error, values=values, written=written, base=base, form=form)
 
-    def releases_page(request: Request, found, error, *, values, form_error=None, written=None, base=None):
+    def releases_page(
+        request: Request, found, error, *, values, form_error=None, written=None, base=None, form: dict | None = None
+    ):
         changed = []
         if written and written.manifest and base and base.manifest:
             changed = [
@@ -691,6 +676,12 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             base=base,
             changed=changed,
             ctx=form_context,
+            commands=commands.for_area("releases"),
+            filled=(form or {}).get("filled"),
+            command_values=(form or {}).get("values") or {},
+            command_error=(form or {}).get("error"),
+            again=(form or {}).get("again"),
+            source=(form or {}).get("source"),
         )
 
     @app.post("/releases/new", dependencies=[Depends(require_csrf)])
@@ -763,10 +754,23 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
                 source=source,
                 status_code=status_code,
             )
+        if area == "stores":
+            return stores_page(
+                request,
+                group or "procedures",
+                error=error,
+                filled=filled,
+                values=values,
+                again=again,
+                source=source,
+                status_code=status_code,
+            )
+        if area == "releases":
+            return releases_view(
+                request, form={"error": error, "filled": filled, "values": values, "again": again, "source": source}
+            )
         found = commands.for_area(area)
         extra = optimize_page(request) if area == "optimize" else {}
-        if area == "procedures":
-            extra = {"store_rows": store_rows()}
         response = page(
             request,
             "area.html",
@@ -846,7 +850,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
         return {"filled": command.id, "values": job.form, "again": job}
 
     for path, label in AREAS[1:]:
-        if path in ("/jobs", "/cases", "/releases", "/help", "/evaluation"):
+        if path in ("/jobs", "/cases", "/releases", "/help", "/evaluation", "/stores"):
             continue
 
         def show(
@@ -859,6 +863,63 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             return area_page(request, area, label, **form_state(request, area, None, again, fill))
 
         app.add_api_route(path, show, methods=["GET"], response_class=HTMLResponse, name=label.lower())
+
+    # --- Stores, a tab per kind (LDR-0049) -------------------------------------------------------
+
+    def stores_page(
+        request: Request,
+        tab: str,
+        *,
+        error: str | None = None,
+        filled: str | None = None,
+        values: dict | None = None,
+        again: Job | None = None,
+        source: Job | None = None,
+        status_code: int = 200,
+    ):
+        from cfr_v2.stores.manage import pinned_by, registry_releases
+
+        kind = store_view.BY_KEY.get(tab)
+        if kind is None:
+            raise HTTPException(status_code=404, detail="No such kind of store.")
+        found, problem = store_view.read(settings.env, kind.key)
+        releases = registry_releases(settings.repo_root / "registry")
+        rows = [store_view.row(s, pinned_by(s.record, releases)) for s in found]
+        response = page(
+            request,
+            "stores.html",
+            title="Stores",
+            area="stores",
+            plan=LEDES["/stores"],
+            tabs=store_view.KINDS,
+            tab=kind,
+            rows=rows,
+            problem=problem,
+            commands=[c for c in commands.for_area("stores") if c.group == kind.key],
+            error=error,
+            filled=filled,
+            values=values or {},
+            again=again,
+            source=source,
+            ctx=form_context,
+            recent=listed(area="stores"),
+        )
+        response.status_code = status_code
+        return response
+
+    @app.get("/stores", name="stores")
+    def stores_home():
+        return RedirectResponse("/stores/procedures", status_code=307)
+
+    @app.get("/procedures")
+    def procedures_moved():
+        return RedirectResponse("/stores/procedures", status_code=301)  # LDR-0049: Procedures became Stores
+
+    @app.get("/stores/{tab}", response_class=HTMLResponse)
+    def stores_tab(request: Request, tab: str, again: str | None = None, fill: str | None = None):
+        if tab not in store_view.BY_KEY:
+            raise HTTPException(status_code=404, detail="No such kind of store.")
+        return stores_page(request, tab, **form_state(request, "stores", tab, again, fill))
 
     # --- Evaluation, by stage (LDR-0042) -----------------------------------------------------
 
