@@ -5,8 +5,8 @@ request, transcript, baseline or case categories. Routes every claim (LDR-0020) 
 ``RoutingResult`` bound to the claim set's hash; a later claim-set revision makes it stale.
 
 What a decision depends on outside the code comes from the run's pinned release manifest: the
-knowledge document (an artifact) and the procedure snapshot. The LightRAG store is the local
-folder named after that snapshot (``cfr_v2.procedures.stores``), and must have been built from it.
+knowledge document (an artifact) and the procedure snapshot. The LightRAG store is that snapshot's
+store in Postgres, ``cfr_procedures_<hash12>``, checked to hold exactly its procedures (LDR-0049).
 
 Any failed claim fails the stage, so the runner retries it: a case never moves on with a partial
 routing. A search the gateway blocks is not a failure: that claim is routed without sections.

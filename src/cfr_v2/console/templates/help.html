@@ -120,7 +120,7 @@
     <div><dt>Case run</dt><dd>One pass of one case through the pipeline. A case can have several, under different releases.</dd></div>
     <div><dt>Release</dt><dd>A file in <span class="mono">registry/releases/</span> naming the stage versions, the procedure snapshot and the knowledge document a run is processed with. Each run keeps the release it was admitted under.</dd></div>
     <div><dt>Snapshot</dt><dd>The procedure PDFs, extracted, redacted and stored together, named by a <span class="mono">sha256:</span> ref.</dd></div>
-    <div><dt>LightRAG store</dt><dd>The search index of one snapshot, in the folder <span class="mono">lightrag_store_</span> and the start of the snapshot's hash. C04 searches it. Built from a snapshot, or appended to: moved in place from an earlier snapshot to a later one.</dd></div>
+    <div><dt>Store</dt><dd>A LightRAG search index in Postgres, under Stores. A procedure snapshot's is <span class="mono">cfr_procedures_</span> and the start of the snapshot's hash, a document per procedure and a chunk per section; C04 searches the one its release's snapshot names. Built from a snapshot, or appended: a later snapshot's store made from an earlier one's, which stays as it is.</dd></div>
     <div><dt>Knowledge document</dt><dd>The definitions of the verticals, published as a ref for a release to pin. It stays out of git.</dd></div>
     <div><dt>Vertical</dt><dd>Where a claim is routed: one of the areas the knowledge document defines.</dd></div>
     <div><dt>Worker</dt><dd>The process that takes queued runs through the stages. It refuses to start over runs whose release doesn't match the code.</dd></div>

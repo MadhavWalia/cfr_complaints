@@ -541,7 +541,7 @@ BUDGETS = (("light", "Light"), ("medium", "Medium"), ("heavy", "Heavy"))
 
 
 def _ref_after(job: Any, word: str) -> str:
-    """The argument after ``word`` in a job's command line (e.g. the snapshot after lightrag-build)."""
+    """The argument after ``word`` in a job's command line (e.g. the snapshot after build)."""
     argv = list(job.argv)
     return argv[argv.index(word) + 1] if word in argv[:-1] else ""
 
@@ -797,21 +797,6 @@ def _append_check(values: Values, ctx: Context) -> None:
         raise FormError(f"Later snapshot: its store, {target.name}, wasn't started from this earlier store.")
 
 
-def store_folders(ctx: Context) -> list[tuple[str, str]]:
-    """Folder stores on this machine that can be imported: complete, and not in Postgres yet."""
-    from cfr_v2.procedures import stores as folders
-
-    held = {s.record.holds for s in store_records(ctx)}
-    found = []
-    for path in sorted(ctx.root.glob(f"{folders.STORE_PREFIX}*")):
-        marker = folders.read_marker(path) or {}
-        ref = marker.get("procedures_ref")
-        if ref and folders.state(marker) == folders.COMPLETE:
-            imported = " · imported already" if ref in held else ""
-            found.append((path.name, f"{path.name} · holds {str(ref).removeprefix('sha256:')[:12]}…{imported}"))
-    return found
-
-
 def _deletable(kind: str) -> Callable[[Context], list[tuple[str, str]]]:
     """Stores of ``kind`` no release in the registry pins."""
 
@@ -832,7 +817,7 @@ def _delete_check(values: Values, ctx: Context) -> None:
     if not values["confirm"]:
         raise FormError(f"Tick “Delete {values['store']} for good” to delete it.")
     for job in ctx.running():
-        if job.command in ("system.worker", "stores.build", "stores.append", "stores.import"):
+        if job.command in ("system.worker", "stores.build", "stores.append"):
             raise FormError(f"{job.title} is running: wait for it to end, then delete the store.")
 
 
@@ -994,35 +979,6 @@ STORE_COMMANDS: tuple[Command, ...] = (
         check=_store_check(),
         action="Search",
         tags=("calls gpt-5", "keep output local"),
-    ),
-    Command(
-        id="stores.import",
-        area="stores",
-        group="procedures",
-        title="Import a folder store",
-        effect="Brings a lightrag_store_<hash> folder into Postgres as its snapshot's store, a document per "
-        "procedure: no model call, its vectors reused. It checks every chunk is a section of the snapshot. Plan "
-        "first: the counts, with nothing written. Until the folders are gone (LDR-0049 step 7).",
-        module="cfr_v2.stores",
-        fields=(
-            Field("folder", "Folder", "choice", required=True, choices=store_folders),
-            Field("plan", "Plan only", "check", default=True, help="What it would import; writes nothing."),
-        ),
-        args=lambda v, folder: ["import", str(Path(v["folder"])), *_flag(v["plan"], "--plan")],
-        job_title=lambda v: f"Import · {v['folder']}" + (" · plan" if v["plan"] else ""),
-        summarize=_printed(
-            r"^((?:complete|problems): \S+ in [\d.]+s|cfr_procedures_\w+: [\d,]+ procedures from [\d,]+ sections)"
-        ),
-        action="Start",
-        next=(
-            Next(
-                "Import it",
-                "stores.import",
-                lambda job: {k: v for k, v in (job.form or {}).items() if k != "plan"},
-                when=lambda job: job.status.value == "done" and "--plan" in job.argv,
-            ),
-        ),
-        tags=("writes the database",),
     ),
     _delete_command("procedures", "procedures"),
     _delete_command("chc", "chc"),

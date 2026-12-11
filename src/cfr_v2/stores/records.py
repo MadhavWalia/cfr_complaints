@@ -1,7 +1,7 @@
 """Store records (LDR-0049): what each LightRAG store holds, and in what state.
 
 A store is a LightRAG workspace in ``cfr_stores``; its record, in ``cfr.store`` in the same database,
-replaces the folder's ``cfr_store.json``: the kind, what it holds (a procedure snapshot's ref, or a
+says what it is: the kind, what it holds (a procedure snapshot's ref, or a
 version for chc), its fingerprint, the embedding model and size it was made with, its chunking,
 whether it is complete or part-way through a change, and where it came from.
 

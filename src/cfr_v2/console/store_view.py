@@ -23,7 +23,7 @@ KINDS = (
         "Procedures",
         "The CFR operating procedures: PDFs to a snapshot, a snapshot to its store. Routing and C05's checks "
         "search the store of the snapshot their release pins.",
-        "No procedure store yet: build one from a snapshot, or import a folder store.",
+        "No procedure store yet: build one from a snapshot, or append a later snapshot to an earlier store.",
     ),
     Kind(
         "chc",

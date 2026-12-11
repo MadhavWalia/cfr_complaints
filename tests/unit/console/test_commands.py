@@ -3,7 +3,6 @@ values come back named, and every area's forms render and run."""
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 import time
@@ -61,9 +60,6 @@ def stores(monkeypatch):
 @pytest.fixture
 def ctx(tmp_path):
     (tmp_path / "pdfs").mkdir()
-    for folder in ("store", "lightrag_store_built"):  # a store elsewhere, and the snapshot's own
-        (tmp_path / folder).mkdir()
-        (tmp_path / folder / "cfr_store.json").write_text(json.dumps({"procedures_ref": "sha256:built"}))
     (tmp_path / "config" / "verticals").mkdir(parents=True)
     (tmp_path / commands.VERTICALS_DOCUMENT).write_text("verticals")
     (tmp_path / "registry" / "releases").mkdir(parents=True)
@@ -161,12 +157,8 @@ def test_procedures_commands_take_paths_and_the_store_commands_read_postgres(ctx
         BY_ID["stores.append"].parse(append | {"snapshot": "sha256:new"}, ctx)  # cfr_procedures_new is a build
 
 
-def test_folder_stores_can_be_imported_and_unpinned_stores_deleted(ctx, tmp_path):
-    imports = dict(BY_ID["stores.import"].fields[0].choices(ctx))
-    assert list(imports) == ["lightrag_store_built"] and imports["lightrag_store_built"].endswith("imported already")
-    assert _args("stores.import", {"folder": "lightrag_store_built", "plan": "on"}, ctx, tmp_path) == [
-        "import", "lightrag_store_built", "--plan",
-    ]  # fmt: skip
+def test_only_stores_no_release_pins_can_be_deleted(ctx, tmp_path):
+    assert "stores.import" not in BY_ID  # folder stores are gone (LDR-0049 step 7)
     (tmp_path / "registry" / "releases" / "cfr-v2-phase-x.yaml").write_text(
         (REPO / "registry" / "releases" / "cfr-v2-phase-i.yaml").read_text().replace("cfr-v2-phase-i", "cfr-v2-phase-x")
     )
@@ -304,7 +296,7 @@ def test_every_area_renders_its_forms(console):
     for tab, commands_shown in (
         (
             "procedures",
-            ("procedures.snapshot", "stores.build", "stores.append", "stores.import", "stores.delete_procedures"),
+            ("procedures.snapshot", "stores.build", "stores.append", "stores.delete_procedures"),
         ),
         ("chc", ("stores.delete_chc",)),
         ("amex_policies", ()),

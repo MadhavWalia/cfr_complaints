@@ -4,8 +4,6 @@
     python -m cfr_v2.stores list      # every store: kind, state, what it holds, counts, model, pinned by
     python -m cfr_v2.stores delete <store> --yes
                                       # a store no release pins: its LightRAG rows and its record
-    python -m cfr_v2.stores import lightrag_store_9fa877e8xxxx [--plan]
-                                      # a procedure snapshot's folder store into cfr_procedures_<hash12>
     python -m cfr_v2.stores copy-ailn --workspace chc --as chc_1 [--dsn postgresql://…]
                                       # a store copied once, as it is, from AILN GraphRAG's Postgres
     python -m cfr_v2.stores build sha256:<snapshot> [--concurrency 16]
@@ -14,9 +12,9 @@
                                       # the later snapshot's store: a copy of the earlier one, changed
                                       # by the difference only (model calls for what changed)
 
-All use ``CFR_STORES_DATABASE_URL`` (default: the local Docker database ``cfr_stores``). ``import``
-reads the snapshot's passages from the artifact store (S3 settings) for its section check, and makes
-no model call: the folder's own vectors are reused (only vectors the folder lacks are embedded).
+All use ``CFR_STORES_DATABASE_URL`` (default: the local Docker database ``cfr_stores``). ``build``
+and ``append`` read the snapshot's passages from the artifact store (S3 settings). ``copy-ailn`` makes
+no model call.
 """
 
 from __future__ import annotations
@@ -27,7 +25,6 @@ from pathlib import Path
 
 from cfr_v2.state import Database
 
-from .records import StoreRecords
 from .settings import stores_url
 from .setup import setup
 
@@ -40,9 +37,6 @@ def main(argv: list[str] | None = None) -> int:
     de = sub.add_parser("delete", help="delete a store no release pins")
     de.add_argument("store")
     de.add_argument("--yes", action="store_true", help="delete it; otherwise only say what it holds")
-    imp = sub.add_parser("import", help="import a procedure snapshot's folder store into Postgres")
-    imp.add_argument("folder", type=Path, help="the lightrag_store_<hash12> folder")
-    imp.add_argument("--plan", action="store_true", help="say what the import would do, and write nothing")
     cp = sub.add_parser("copy-ailn", help="copy a store once from AILN GraphRAG's Postgres (chc)")
     cp.add_argument("--workspace", required=True, help="the store's name in AILN, e.g. chc")
     cp.add_argument("--as", dest="target", required=True, help="its name here, e.g. chc_1")
@@ -59,8 +53,6 @@ def main(argv: list[str] | None = None) -> int:
     url = stores_url()
     if args.command in ("build", "append"):
         return run_build_command(args, url)
-    if args.command == "import":
-        return run_import_command(args.folder, url, plan_only=args.plan)
     if args.command == "copy-ailn":
         return run_copy_command(args.workspace, args.target, args.dsn, url)
     if args.command == "setup":
@@ -146,58 +138,6 @@ class _LazyEmbedder:
 
             self._client = GatewayEmbeddingClient(self.settings)
         return await self._client.embed(texts, **kwargs)
-
-
-def run_import_command(folder: Path, url: str, *, plan_only: bool) -> int:
-    from cfr_v2.artifacts import S3ArtifactStore, S3Settings
-    from cfr_v2.llm import model_loop
-    from cfr_v2.procedures.search import corpus_passages
-
-    from .importer import ImportRefusedError, Progress, plan_import, read_procedure_folder, run_import
-
-    embedder = _LazyEmbedder()
-    db = Database(url, max_connections=2)
-    try:
-        print(f"reading {folder} …", flush=True)
-        try:
-            source, marker = read_procedure_folder(folder)
-            plan = plan_import(source, marker, StoreRecords(db), embedder.dimensions)
-        except (ImportRefusedError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        print(
-            f"{plan.store}: {plan.documents:,} procedures from {plan.passages:,} sections of {plan.procedures_ref}"
-            f"{' (continuing an unfinished import)' if plan.resumes else ''}"
-        )
-        print(f"  {plan.counts}")
-        for warning in plan.warnings:
-            print(f"  warning: {warning}")
-        if plan_only:
-            return 0
-        passages = corpus_passages(S3ArtifactStore(S3Settings.from_env()), plan.procedures_ref)
-
-        def show(p: Progress) -> None:
-            if p.done in (0, p.total):
-                print(f"[{p.phase_index}/{p.phases}] {p.phase}: {p.done:,} of {p.total:,}", flush=True)
-
-        try:
-            report = model_loop().run(
-                run_import(
-                    source, marker, passages, db=db, url=url, embedder=embedder, client=_NoModelCalls(), progress=show
-                )
-            )
-        except ImportRefusedError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        print(
-            f"{report.status}: {report.plan.store} in {report.seconds}s; vectors {report.vectors_reused:,} reused,"
-            f" {report.vectors_embedded:,} embedded; sections {report.sections}"
-        )
-        for problem in report.problems:
-            print(f"  problem: {problem}")
-        return 0 if report.status == "complete" else 1
-    finally:
-        db.close()
 
 
 def run_copy_command(workspace: str, target: str, dsn: str | None, url: str) -> int:

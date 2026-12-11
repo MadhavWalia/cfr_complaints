@@ -20,10 +20,7 @@ from cfr_v2.contracts import (
     ProcedureStatus,
     canonical_json,
 )
-from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
-from cfr_v2.procedures import __main__ as cli
 from cfr_v2.procedures import corpus_passages
-from cfr_v2.procedures.stores import store_name
 
 _ANY = AuthorizationContext(principal="test", purpose="check")
 
@@ -116,26 +113,3 @@ def test_anything_else_is_refused():
     ref = store.put(b"{}", media_type="application/json", classification=Classification.INTERNAL).metadata.ref
     with pytest.raises(ValueError, match="not a procedure snapshot"):
         corpus_passages(store, ref)
-
-
-def test_build_then_search_from_the_command_line(tmp_path, monkeypatch, capsys):
-    """Both commands in order, on the model loop as on the Mac: a late failure would waste a long build."""
-    pytest.importorskip("lightrag")
-    from tests.unit.procedures.test_lightrag import _extraction
-
-    store, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
-    monkeypatch.setattr(cli, "_store", lambda: store)
-    monkeypatch.setattr(cli, "_embedder", lambda *_: embedder)
-    monkeypatch.setattr(cli, "_chat_client", lambda: FakeModelClient(responder=_extraction))
-    monkeypatch.setattr(cli, "_masker", lambda: type("M", (), {"mask": lambda self, text: text})())
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CFR_LIGHTRAG_WORKDIR", raising=False)
-    ref = _snapshot(store, _corpus())
-    assert cli.main(["lightrag-build", ref, "--concurrency", "2"]) == 0  # into the snapshot's own folder
-    printed = capsys.readouterr().out
-    assert f"store: {store_name(ref)}" in printed and "3 of 3 passages in the graph; 0 failed" in printed
-    assert (tmp_path / store_name(ref)).is_dir()
-    # searching reads the snapshot's store in Postgres (LDR-0049; tests/db/test_stores.py): a folder is refused
-    workdir = str(tmp_path / store_name(ref))
-    assert cli.main(["search", ref, "late fees waived", "--workdir", workdir]) == 2
-    assert "stores are in Postgres now" in capsys.readouterr().err

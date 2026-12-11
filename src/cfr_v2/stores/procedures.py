@@ -47,8 +47,8 @@ def procedure_store(records: StoreRecords, procedures_ref: str) -> StoreRecord:
     record = records.find(name)
     if record is None:
         raise ProcedureStoreError(
-            f"no store {name} for snapshot {procedures_ref}: import its folder"
-            f" (python -m cfr_v2.stores import lightrag_store_{name.removeprefix('cfr_procedures_')}) or build it"
+            f"no store {name} for snapshot {procedures_ref}: build it (python -m cfr_v2.stores build), or append it"
+            " to an earlier snapshot's store (python -m cfr_v2.stores append)"
         )
     if not record.complete:
         raise ProcedureStoreError(f"store {name} is {record.state}, not complete: finish it first")

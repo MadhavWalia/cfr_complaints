@@ -291,10 +291,6 @@ def run(args: argparse.Namespace) -> int:
     from cfr_v2.stores import stores_url
     from cfr_v2.stores.procedures import ProcedureStoreError, open_procedure_search
 
-    if args.workdir:
-        print("error: --workdir: stores are in Postgres now (LDR-0049); leave it out", file=sys.stderr)
-        return 2
-
     catalog = VerticalCatalog.load(args.verticals)
     cases = load_cases(args.claims_from, args.cases)
     if not cases:
@@ -388,7 +384,6 @@ def main(argv: list[str] | None = None) -> int:
         return publish_verticals(argv[1:])
     parser = argparse.ArgumentParser(prog="python -m cfr_v2.routing", description=__doc__.splitlines()[0])
     parser.add_argument("procedures", help="the ref the LightRAG store was built from: snapshot, or old index")
-    parser.add_argument("--workdir", type=Path, help=argparse.SUPPRESS)  # stores are in Postgres (LDR-0049)
     parser.add_argument("--verticals", type=Path, required=True, help="the knowledge document defining the verticals")
     parser.add_argument("--claims-from", type=Path, required=True, help="folder of C02 trial review files")
     parser.add_argument("--cases", type=int, help="route only the first N cases")

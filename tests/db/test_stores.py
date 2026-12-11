@@ -219,67 +219,6 @@ def test_a_store_embedded_with_another_model_is_refused(stores_db):
         asyncio.run(run())
 
 
-def test_a_folder_store_is_imported_a_document_per_procedure_and_searched(lightrag_on, tmp_path):
-    """The import of LDR-0049 step 3, end to end: a folder built by cfr's own build goes into
-    Postgres with no model call and no new vector, every chunk a section of the snapshot."""
-    from cfr_v2.contracts import ProcedureSearchRequest
-    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch, build_lightrag, open_store_rag
-    from cfr_v2.stores.importer import ImportRefusedError, plan_import, read_procedure_folder, run_import
-    from tests.unit.procedures.test_lightrag import REF, _extraction, _passages
-
-    passages, embedder = _passages(), FakeEmbeddingClient()
-    asyncio.run(
-        build_lightrag(
-            tmp_path, passages, embedder, FakeModelClient(responder=_extraction), concurrency=2, procedures_ref=REF
-        )
-    )
-
-    def no_calls(request):
-        raise AssertionError("an import makes no model call")
-
-    db = Database(lightrag_on, max_connections=3)
-    try:
-        source, marker = read_procedure_folder(tmp_path)
-        report = asyncio.run(
-            run_import(
-                source,
-                marker,
-                passages,
-                db=db,
-                url=lightrag_on,
-                embedder=embedder,
-                client=FakeModelClient(responder=no_calls),
-            )
-        )
-        assert (report.status, report.problems) == ("complete", [])
-        assert report.plan.store == "cfr_procedures_000000000000"
-        assert (report.plan.passages, report.plan.documents) == (3, 2)  # sections, procedures
-        assert report.vectors_embedded == 0 and report.vectors_reused > 0  # the folder's own vectors
-        assert report.sections == {"exact": 3}
-        record = StoreRecords(db).get(report.plan.store)
-        assert record.complete and record.holds == REF and record.fingerprint.startswith("sha256:")
-        assert record.lineage["folder_fingerprint"] == source.fingerprint
-
-        async def search():
-            llm = GatewayLlm(FakeModelClient(responder=_extraction))
-            async with open_store_rag(record, lightrag_on, embedder, llm, query_only=True) as rag:
-                found = await LightRagProcedureSearch(rag, REF, passages, llm).search(
-                    ProcedureSearchRequest(query="late fees waived", redacted=True)
-                )
-            return {h.section_title for h in found.hits}
-
-        assert asyncio.run(search()) == {"Late fees", "Plans", "Declines"}
-
-        again, marker = read_procedure_folder(tmp_path)
-        with pytest.raises(ImportRefusedError, match="already holds this import"):
-            plan_import(again, marker, StoreRecords(db), embedder.dimensions)
-        StoreRecords(db).set_state(record.name, StoreState.IMPORTING)  # as if it had stopped part-way
-        assert plan_import(again, marker, StoreRecords(db), embedder.dimensions).resumes
-    finally:
-        db.close()
-
-
 def test_a_store_is_copied_as_it_is_from_ailn(lightrag_on):
     """The chc copy (LDR-0049 decision 4): every LightRAG table's rows of AILN's workspace, under
     cfr's name, then fingerprinted. AILN's database is stood in for by this one: its store record in
@@ -380,28 +319,30 @@ def test_a_store_is_copied_as_it_is_from_ailn(lightrag_on):
 # --- routing over a store in Postgres (LDR-0049 step 4) -----------------------------------------
 
 
-def _imported(lightrag_on, tmp_path, artifacts, snapshot, embedder, client):
-    """A snapshot's folder built by cfr's build, then imported: the store the worker opens."""
+def _built(lightrag_on, artifacts, snapshot, embedder, client):
+    """A snapshot's store, built in Postgres: the store the worker opens."""
     from cfr_v2.procedures import corpus_passages
-    from cfr_v2.procedures.lightrag_engine import build_lightrag
-    from cfr_v2.stores.importer import read_procedure_folder, run_import
+    from cfr_v2.stores.build import build_store
 
-    passages = corpus_passages(artifacts, snapshot)
-    folder = tmp_path / "folder"
-    asyncio.run(build_lightrag(folder, passages, embedder, client, procedures_ref=snapshot))
-    source, marker = read_procedure_folder(folder)
     db = Database(lightrag_on, max_connections=2)
     try:
         report = asyncio.run(
-            run_import(source, marker, passages, db=db, url=lightrag_on, embedder=embedder, client=client)
+            build_store(
+                snapshot,
+                corpus_passages(artifacts, snapshot),
+                db=db,
+                url=lightrag_on,
+                embedder=embedder,
+                client=client,
+            )
         )
     finally:
         db.close()
-    assert report.status == "complete", report.problems
-    return report.plan.store
+    assert report.state is StoreState.COMPLETE
+    return report.store
 
 
-def test_two_cases_routed_over_a_snapshots_store_in_postgres(lightrag_on, tmp_path):
+def test_two_cases_routed_over_a_snapshots_store_in_postgres(lightrag_on):
     """The worker's routing (PinnedRouting over store_opener): the store opened once on the model
     loop, both cases routed with sections, per case one keyword call, two router calls and one
     embedding call (LDR-0044), then closed."""
@@ -415,7 +356,7 @@ def test_two_cases_routed_over_a_snapshots_store_in_postgres(lightrag_on, tmp_pa
     artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
     client = FakeModelClient(responder=_responder)
     snapshot = _snapshot(artifacts, _corpus())
-    _imported(lightrag_on, tmp_path, artifacts, snapshot, embedder, client)
+    _built(lightrag_on, artifacts, snapshot, embedder, client)
 
     loop = ModelLoop()
     open_search = store_opener(artifacts, lightrag_on, embedder, client)
@@ -437,7 +378,7 @@ def test_two_cases_routed_over_a_snapshots_store_in_postgres(lightrag_on, tmp_pa
     assert len(embedder.calls) - embedded == 2
 
 
-def test_routing_refuses_a_store_that_isnt_the_snapshots_as_it_is(lightrag_on, tmp_path):
+def test_routing_refuses_a_store_that_isnt_the_snapshots_as_it_is(lightrag_on):
     from cfr_v2.artifacts import InMemoryArtifactStore
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient, ModelLoop
     from cfr_v2.routing.handler import PinnedRouting, RoutingSetupError, store_opener
@@ -460,9 +401,9 @@ def test_routing_refuses_a_store_that_isnt_the_snapshots_as_it_is(lightrag_on, t
 
     db = Database(lightrag_on, max_connections=2)
     try:
-        with pytest.raises(RoutingSetupError, match="no store cfr_procedures_.*: import its folder"):
+        with pytest.raises(RoutingSetupError, match="no store cfr_procedures_.*: build it"):
             route()
-        name = _imported(lightrag_on, tmp_path, artifacts, snapshot, embedder, client)
+        name = _built(lightrag_on, artifacts, snapshot, embedder, client)
         records = StoreRecords(db)
         records.set_state(name, StoreState.APPENDING)
         with pytest.raises(RoutingSetupError, match=f"store {name} is appending, not complete"):
@@ -488,7 +429,7 @@ def test_routing_refuses_a_store_that_isnt_the_snapshots_as_it_is(lightrag_on, t
         loop.close()
 
 
-def test_procedures_search_reads_the_snapshots_store_in_postgres(lightrag_on, tmp_path, monkeypatch, capsys):
+def test_procedures_search_reads_the_snapshots_store_in_postgres(lightrag_on, monkeypatch, capsys):
     from cfr_v2.artifacts import InMemoryArtifactStore
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
     from cfr_v2.procedures import __main__ as cli
@@ -498,7 +439,7 @@ def test_procedures_search_reads_the_snapshots_store_in_postgres(lightrag_on, tm
     artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
     client = FakeModelClient(responder=_extraction)
     ref = _snapshot(artifacts, _corpus())
-    _imported(lightrag_on, tmp_path, artifacts, ref, embedder, client)
+    _built(lightrag_on, artifacts, ref, embedder, client)
     monkeypatch.setattr(cli, "_store", lambda: artifacts)
     monkeypatch.setattr(cli, "_embedder", lambda *_: embedder)
     monkeypatch.setattr(cli, "_chat_client", lambda: client)
@@ -565,7 +506,7 @@ def test_a_snapshots_store_is_built_a_document_per_procedure_and_resumes(lightra
         db.close()
 
 
-def test_a_later_snapshot_is_appended_to_a_copy_changing_only_the_difference(lightrag_on, tmp_path):
+def test_a_later_snapshot_is_appended_to_a_copy_changing_only_the_difference(lightrag_on):
     from cfr_v2.artifacts import InMemoryArtifactStore
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
