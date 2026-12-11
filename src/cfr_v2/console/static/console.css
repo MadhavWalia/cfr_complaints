@@ -150,8 +150,8 @@
 /* ---- Base ------------------------------------------------------------------------------- */
 
 *, *::before, *::after { box-sizing: border-box; }
-/* Every size is in rem at the DLS's own scale (16 px body; the 85% scale of LDR-0041 was dropped
-   to match the AILN console), so a reader's browser text size scales type, controls and panels
+/* Every size is in rem at the DLS's own scale (16 px body; the 85% scale of LDR-0041 was dropped,
+   LDR-0048), so a reader's browser text size scales type, controls and panels
    together. Hairlines and focus rings stay in px; breakpoints too. */
 html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--border-emphasis) transparent; }
 body {
@@ -665,7 +665,7 @@ pre.log::selection { background: var(--selection-bg); color: var(--selection-tex
 .tags { font-size: 0.875rem; color: var(--text-subtle); margin-top: 2px; }
 .needs { margin: var(--s2) 0 0; padding-left: var(--s4); display: grid; gap: 2px; }
 /* C05 verification points: one accordion each inside "Show verification points", a level below the
-   Panel accordion (as AILN's document chunks): 14 px 600 heading (the id, then the services), the
+   Panel accordion: 14 px 600 heading (the id, then the services), the
    question as a one-line preview, dividers on top, the 32 px Tint circle and chevron. */
 .points { list-style: none; margin: var(--s2) 0 0; padding: 0 0 0 var(--s4); }
 .point-fold { border-top: 1px solid var(--border-subtle); }
@@ -944,7 +944,7 @@ th.pick, td.pick { width: 2.75rem; }
 th.pick input, td.pick input { width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--primary-bg); vertical-align: middle; }
 .selection-bar:has(input[name="case_action"]:checked) { position: static; }  /* a form open: it stays in place */
 
-/* ---- From the AILN console ----------------------------------------------------------------- */
+/* ---- Back link, dismissible notices, confirmation dialog (LDR-0048) ---------------------------- */
 
 /* The link back to the parent page: the back chevron then the parent's name, Link blue,
    underlined on hover and (2 px) on press only, Size/16 above the first box. */

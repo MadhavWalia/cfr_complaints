@@ -3,6 +3,8 @@
     python -m cfr_v2.stores setup     # the stores database, pgvector and the store records (safe to repeat)
     python -m cfr_v2.stores list      # every store: kind, state, what it holds, counts, model, pinned by
     python -m cfr_v2.stores delete <store> --yes
+    python -m cfr_v2.stores relabel <store> "help-center articles, copied"
+                                      # what a copied store is shown to hold (not a procedure store)
                                       # a store no release pins: its LightRAG rows and its record
     python -m cfr_v2.stores copy-ailn --workspace chc --as chc_1 [--dsn postgresql://…]
                                       # a store copied once, as it is, from AILN GraphRAG's Postgres
@@ -25,6 +27,7 @@ from pathlib import Path
 
 from cfr_v2.state import Database
 
+from .records import StoreRecords
 from .settings import stores_url
 from .setup import setup
 
@@ -34,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup", help="create the stores database, pgvector and the store records")
     sub.add_parser("list", help="list the stores")
+    rl = sub.add_parser("relabel", help="change what a copied store is shown to hold")
+    rl.add_argument("store")
+    rl.add_argument("holds")
     de = sub.add_parser("delete", help="delete a store no release pins")
     de.add_argument("store")
     de.add_argument("--yes", action="store_true", help="delete it; otherwise only say what it holds")
@@ -61,6 +67,17 @@ def main(argv: list[str] | None = None) -> int:
             ("Created the stores database. " if report.database_created else "The stores database exists. ")
             + f"pgvector {report.vector_version}; store records ready."
         )
+        return 0
+    if args.command == "relabel":
+        db = Database(url, max_connections=1)
+        try:
+            record = StoreRecords(db).set_holds(args.store, args.holds)
+        except (ValueError, LookupError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        finally:
+            db.close()
+        print(f"{record.name} now holds {record.holds}")
         return 0
     if args.command == "delete":
         return run_delete_command(args.store, url, yes=args.yes)

@@ -656,3 +656,16 @@ def test_stores_are_listed_with_counts_and_deleted_only_when_no_release_pins_the
                 assert not tx.scalar(f"SELECT count(*) FROM {table} WHERE workspace = %(w)s", {"w": built.store})
     finally:
         db.close()
+
+
+def test_a_copied_store_is_relabelled_but_a_procedure_store_isnt(stores_db):
+    db = Database(stores_db, max_connections=1)
+    try:
+        records = StoreRecords(db)
+        records.create(_record("chc_1", kind=StoreKind.CHC, holds="another system's store chc"))
+        records.create(_record())
+        assert records.set_holds("chc_1", "help-center articles, copied").holds == "help-center articles, copied"
+        with pytest.raises(ValueError, match="holds a snapshot, which isn't relabelled"):
+            records.set_holds("cfr_procedures_9fa877e80000", "anything")
+    finally:
+        db.close()

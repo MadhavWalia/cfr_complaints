@@ -28,9 +28,9 @@ KINDS = (
     Kind(
         "chc",
         "CHC",
-        "Servicing guidance from the help-center articles, copied from AILN GraphRAG "
-        "(python -m cfr_v2.stores copy-ailn). C07 will search it; a release pins it by name and fingerprint then.",
-        "No CHC store yet: copy it from AILN GraphRAG with python -m cfr_v2.stores copy-ailn --workspace chc --as chc_1.",
+        "Servicing guidance from the help-center articles: what an agent should tell or do for the customer. "
+        "C07 will search it; a release pins the store it searches then.",
+        "No CHC store yet.",
     ),
     Kind(
         "amex_policies",

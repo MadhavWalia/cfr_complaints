@@ -172,6 +172,18 @@ class StoreRecords:
             raise StoreNotFoundError(f"no store named {name!r}")
         return _record(row)
 
+    def set_holds(self, name: str, holds: str) -> StoreRecord:
+        """What a store is shown to hold. Not for a procedure store: its ``holds`` is the snapshot it is
+        checked against."""
+        if self.get(name).kind is StoreKind.PROCEDURES:
+            raise ValueError(f"store {name} holds a snapshot, which isn't relabelled")
+        with self.db.transaction() as tx:
+            row = tx.one(
+                f"UPDATE cfr.store SET holds = %(holds)s, updated_at = now() WHERE name = %(name)s RETURNING {_COLUMNS}",
+                {"name": name, "holds": holds},
+            )
+        return _record(row)
+
     def set_lineage(self, name: str, lineage: dict[str, Any]) -> StoreRecord:
         with self.db.transaction() as tx:
             row = tx.one(
