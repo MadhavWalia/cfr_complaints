@@ -6,6 +6,11 @@
                                       # a procedure snapshot's folder store into cfr_procedures_<hash12>
     python -m cfr_v2.stores copy-ailn --workspace chc --as chc_1 [--dsn postgresql://…]
                                       # a store copied once, as it is, from AILN GraphRAG's Postgres
+    python -m cfr_v2.stores build sha256:<snapshot> [--concurrency 16]
+                                      # a snapshot's store, a document per procedure (model calls)
+    python -m cfr_v2.stores append sha256:<later> --from sha256:<earlier> [--plan]
+                                      # the later snapshot's store: a copy of the earlier one, changed
+                                      # by the difference only (model calls for what changed)
 
 All use ``CFR_STORES_DATABASE_URL`` (default: the local Docker database ``cfr_stores``). ``import``
 reads the snapshot's passages from the artifact store (S3 settings) for its section check, and makes
@@ -37,8 +42,18 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--workspace", required=True, help="the store's name in AILN, e.g. chc")
     cp.add_argument("--as", dest="target", required=True, help="its name here, e.g. chc_1")
     cp.add_argument("--dsn", default=None, help="AILN's database (default: its local Docker one, port 5433)")
+    bd = sub.add_parser("build", help="build a snapshot's store (gpt-5 calls: hours for a full snapshot)")
+    bd.add_argument("snapshot")
+    bd.add_argument("--concurrency", type=int, default=16, help="model calls at once (default 16)")
+    ap = sub.add_parser("append", help="the later snapshot's store from the earlier one's, changing the difference")
+    ap.add_argument("snapshot", help="the later snapshot")
+    ap.add_argument("--from", dest="from_ref", required=True, help="the earlier snapshot, whose store is complete")
+    ap.add_argument("--plan", action="store_true", help="say what would change, and write nothing")
+    ap.add_argument("--concurrency", type=int, default=16, help="model calls at once (default 16)")
     args = parser.parse_args(argv)
     url = stores_url()
+    if args.command in ("build", "append"):
+        return run_build_command(args, url)
     if args.command == "import":
         return run_import_command(args.folder, url, plan_only=args.plan)
     if args.command == "copy-ailn":
@@ -171,6 +186,67 @@ def run_copy_command(workspace: str, target: str, dsn: str | None, url: str) -> 
     for table, columns in report.dropped_columns.items():
         print(f"  not copied, {table}: {', '.join(columns)}")
     return 0
+
+
+def run_build_command(args: argparse.Namespace, url: str) -> int:
+    import signal
+    import threading
+
+    from cfr_v2.artifacts import S3ArtifactStore, S3Settings
+    from cfr_v2.llm import EmbeddingSettings, GatewayEmbeddingClient, GatewayModelClient, model_loop
+    from cfr_v2.procedures.lightrag_engine import build_embedding_settings
+    from cfr_v2.procedures.search import corpus_passages
+
+    from .build import BuildRefusedError, append_store, build_store, plan_store_append
+    from .procedures import ProcedureStoreError
+
+    artifacts = S3ArtifactStore(S3Settings.from_env())
+    passages = corpus_passages(artifacts, args.snapshot)
+    db = Database(url, max_connections=3)
+    stop = threading.Event()
+
+    def ask_to_stop(signum: int, _frame: object) -> None:
+        """Stop (SIGTERM) or Ctrl+C: finish the batch in progress. A second one: now."""
+        if stop.is_set():
+            raise SystemExit(128 + signum)
+        stop.set()
+        print("stopping after the batch in progress; stop again to end now", flush=True)
+
+    try:
+        if args.command == "append" and args.plan:
+            plan, source = plan_store_append(db, args.from_ref, passages)
+            print(f"from {source.name}: {plan.line()}")
+            return 0
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, ask_to_stop)
+        embedder = GatewayEmbeddingClient(build_embedding_settings(EmbeddingSettings.from_env()))
+        common = {"db": db, "url": url, "embedder": embedder, "client": GatewayModelClient(), "stop": stop}
+        if args.command == "build":
+            run = build_store(args.snapshot, passages, concurrency=args.concurrency, **common)
+        else:
+            run = append_store(args.from_ref, args.snapshot, passages, concurrency=args.concurrency, **common)
+        report = model_loop().run(run)
+    except (BuildRefusedError, ProcedureStoreError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        db.close()
+    inserted = report.inserted
+    if report.plan is not None:
+        print(
+            f"{report.plan.line()}; {report.deleted} deleted"
+            + (f", {len(report.delete_failed)} could not be" if report.delete_failed else "")
+        )
+    if inserted is not None:
+        print(
+            f"{inserted.processed} of {inserted.documents} procedures processed, {len(inserted.failed)} failed;"
+            f" {inserted.model_calls} model calls, {inserted.blocked_calls} blocked"
+        )
+    print(
+        f"{report.store}: {report.state} in {report.seconds}s"
+        + ("" if report.state == "complete" else "; run again to resume")
+    )
+    return 0 if report.state == "complete" else 1
 
 
 if __name__ == "__main__":

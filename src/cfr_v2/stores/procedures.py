@@ -58,10 +58,16 @@ def procedure_store(records: StoreRecords, procedures_ref: str) -> StoreRecord:
 
 
 def check_snapshot(db: Database, record: StoreRecord, passages: Sequence[Passage]) -> SnapshotCheck:
-    """Whether the store's documents are exactly the snapshot's current procedures (counts only)."""
+    """Whether the store's processed documents are exactly the snapshot's current procedures (counts
+    only): a failed or unfinished procedure counts as missing."""
     expected = {procedure_id(p.document.source_sha256) for p in passages}
     with db.transaction() as tx:
-        held = set(tx.column("SELECT id FROM lightrag_doc_status WHERE workspace = %(w)s", {"w": record.name}))
+        held = set(
+            tx.column(
+                "SELECT id FROM lightrag_doc_status WHERE workspace = %(w)s AND status = 'processed'",
+                {"w": record.name},
+            )
+        )
     return SnapshotCheck(record.name, len(held), len(expected - held), len(held - expected))
 
 

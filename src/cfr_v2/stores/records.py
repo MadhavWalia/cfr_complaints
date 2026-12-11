@@ -172,6 +172,17 @@ class StoreRecords:
             raise StoreNotFoundError(f"no store named {name!r}")
         return _record(row)
 
+    def set_lineage(self, name: str, lineage: dict[str, Any]) -> StoreRecord:
+        with self.db.transaction() as tx:
+            row = tx.one(
+                f"UPDATE cfr.store SET lineage = %(lineage)s::jsonb, updated_at = now() WHERE name = %(name)s"
+                f" RETURNING {_COLUMNS}",
+                {"name": name, "lineage": json.dumps(lineage)},
+            )
+        if row is None:
+            raise StoreNotFoundError(f"no store named {name!r}")
+        return _record(row)
+
     def delete(self, name: str, tx: Tx | None = None) -> bool:
         """The record only; the workspace's LightRAG rows are dropped by the caller."""
         if tx is not None:

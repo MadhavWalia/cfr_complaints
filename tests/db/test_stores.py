@@ -514,3 +514,159 @@ def test_procedures_search_reads_the_snapshots_store_in_postgres(lightrag_on, tm
     assert cli.main(["search", ref, "late fees"]) == 2
     err = capsys.readouterr().err
     assert "can't read the stores database" in err and ":x@" not in err
+
+
+# --- building and appending in Postgres (LDR-0049 step 5) -------------------------------------------
+
+
+def test_a_snapshots_store_is_built_a_document_per_procedure_and_resumes(lightrag_on):
+    import threading
+
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures import corpus_passages
+    from cfr_v2.procedures.search import procedure_id
+    from cfr_v2.stores.build import BuildRefusedError, build_store
+    from cfr_v2.stores.procedures import check_snapshot
+    from tests.unit.procedures.test_lightrag import _extraction
+    from tests.unit.procedures.test_search import _corpus, _snapshot
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    ref = _snapshot(artifacts, _corpus())
+    passages = corpus_passages(artifacts, ref)
+    db = Database(lightrag_on, max_connections=3)
+    try:
+
+        def build(stop=None):
+            return asyncio.run(
+                build_store(ref, passages, db=db, url=lightrag_on, embedder=embedder, client=client, stop=stop)
+            )
+
+        stopped = threading.Event()
+        stopped.set()  # asked to stop: the batch in progress finishes, the store stays building
+        first = build(stopped)
+        assert first.state is StoreState.BUILDING and first.inserted.ended == "asked"
+        done = build()  # run again: resumes
+        assert done.state is StoreState.COMPLETE and done.inserted.complete
+        assert (done.inserted.documents, done.inserted.processed) == (2, 2)  # two procedures
+        record = StoreRecords(db).get(done.store)
+        assert record.fingerprint and record.chunking["shape"] == "a document per procedure, a chunk per section"
+        check = check_snapshot(db, record, passages)
+        assert check.ok and check.documents == 2
+        with db.transaction() as tx:
+            chunks = tx.scalar("SELECT count(*) FROM lightrag_doc_chunks WHERE workspace = %(w)s", {"w": record.name})
+            ids = set(tx.column("SELECT id FROM lightrag_doc_status WHERE workspace = %(w)s", {"w": record.name}))
+        assert chunks == len(passages) == 3  # a chunk per section
+        assert ids == {procedure_id(p.document.source_sha256) for p in passages}
+        with pytest.raises(BuildRefusedError, match="exists \\(complete"):
+            build()
+    finally:
+        db.close()
+
+
+def test_a_later_snapshot_is_appended_to_a_copy_changing_only_the_difference(lightrag_on, tmp_path):
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.contracts import ProcedureSearchRequest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures import corpus_passages
+    from cfr_v2.stores.build import append_store, build_store, plan_store_append
+    from cfr_v2.stores.procedures import check_snapshot, open_procedure_search
+    from tests.unit.procedures.test_lightrag import _extraction
+    from tests.unit.procedures.test_search import _corpus, _document, _snapshot
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    earlier = {**_corpus(), "Old": _document("Old", [("Fees", "The old fee rules for annual fees")])}
+    later = {
+        "Collections": _document(
+            "Collections",
+            [
+                ("Payment plans", "Arrears payment plans for customers in hardship"),
+                ("Late fees", "How late fees are refunded after a missed payment"),  # changed
+            ],
+        ),
+        "Authorizations": _corpus()["Authorizations"],  # unchanged
+        "Disputes": _document("Disputes", [("Chargebacks", "How a disputed charge is credited back")]),  # new
+    }  # Old is gone
+    a, b = _snapshot(artifacts, earlier), _snapshot(artifacts, later)
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        built = asyncio.run(
+            build_store(a, corpus_passages(artifacts, a), db=db, url=lightrag_on, embedder=embedder, client=client)
+        )
+        assert built.state is StoreState.COMPLETE
+        fingerprint = StoreRecords(db).get(built.store).fingerprint
+        plan, source = plan_store_append(db, a, corpus_passages(artifacts, b))
+        assert source.name == built.store and plan.counts() == {"new": 1, "gone": 1, "changed": 1, "unchanged": 1}
+
+        calls_before = len(client.requests)
+        report = asyncio.run(
+            append_store(a, b, corpus_passages(artifacts, b), db=db, url=lightrag_on, embedder=embedder, client=client)
+        )
+        assert report.state is StoreState.COMPLETE and report.deleted == 2 and not report.delete_failed
+        assert (
+            report.copied["lightrag_doc_status"] == 3
+            and report.plan.line() == "1 new · 1 gone · 1 changed · 1 unchanged"
+        )
+        sent = " ".join(m.content for r in client.requests[calls_before:] for m in r.messages)
+        assert "card authorization" not in sent  # the unchanged procedure wasn't extracted again
+        assert "disputed charge" in sent and "refunded" in sent
+
+        records = StoreRecords(db)
+        later_record = records.get(report.store)
+        assert later_record.holds == b and later_record.lineage["appended"] == plan.counts()
+        assert check_snapshot(db, later_record, corpus_passages(artifacts, b)).ok
+        earlier_record = records.get(built.store)  # untouched: releases pinning it keep working
+        assert earlier_record.fingerprint == fingerprint
+        assert check_snapshot(db, earlier_record, corpus_passages(artifacts, a)).ok
+
+        async def search():
+            from contextlib import AsyncExitStack
+
+            async with AsyncExitStack() as stack:
+                found = await open_procedure_search(
+                    b, stack, artifacts=artifacts, db=db, url=lightrag_on, embedder=embedder, client=client
+                )
+                hits = await found.search(ProcedureSearchRequest(query="disputed charge credited", redacted=True))
+                return {h.section_title for h in hits.hits}
+
+        assert "Chargebacks" in asyncio.run(search())
+    finally:
+        db.close()
+
+
+def test_the_append_plan_from_the_command_line_writes_nothing(lightrag_on, monkeypatch, capsys):
+    from cfr_v2.artifacts import InMemoryArtifactStore, S3Settings
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures import corpus_passages
+    from cfr_v2.stores.__main__ import main
+    from cfr_v2.stores.build import build_store
+    from tests.unit.procedures.test_lightrag import _extraction
+    from tests.unit.procedures.test_search import _corpus, _document, _snapshot
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    a = _snapshot(artifacts, _corpus())
+    b = _snapshot(artifacts, {**_corpus(), "Disputes": _document("Disputes", [("Chargebacks", "Credits")])})
+    db = Database(lightrag_on, max_connections=2)
+    try:
+        asyncio.run(
+            build_store(
+                a,
+                corpus_passages(artifacts, a),
+                db=db,
+                url=lightrag_on,
+                embedder=embedder,
+                client=FakeModelClient(responder=_extraction),
+            )
+        )
+        monkeypatch.setenv("CFR_STORES_DATABASE_URL", lightrag_on)
+        monkeypatch.setattr("cfr_v2.artifacts.S3ArtifactStore", lambda settings: artifacts)
+        monkeypatch.setattr(S3Settings, "from_env", staticmethod(lambda: None))
+        assert main(["append", b, "--from", a, "--plan"]) == 0
+        assert "1 new · 0 gone · 0 changed · 2 unchanged" in capsys.readouterr().out
+        assert StoreRecords(db).find("cfr_procedures_" + b.removeprefix("sha256:")[:12]) is None  # nothing written
+        assert main(["append", b, "--from", "sha256:" + "e" * 64, "--plan"]) == 2
+        assert "no store cfr_procedures_eeeeeeeeeeee" in capsys.readouterr().err
+    finally:
+        db.close()
