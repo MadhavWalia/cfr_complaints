@@ -9,6 +9,7 @@ from __future__ import annotations
 from ._base import Contract
 from .artifacts import ArtifactMetadata, ArtifactRef, Classification, ref_from_sha256, sha256_from_ref
 from .baseline import BaselineAccount, BaselineProfile, BaselineRefEntry, BaselineRefMap
+from .chc import ChcArticle, ChcFailure, ChcSection, ChcSnapshot, ChcSnapshotEntry
 from .evidence import (
     EvidenceFact,
     EvidenceRequest,
@@ -159,6 +160,11 @@ __all__ = [
     "CaseLevelItem",
     "CaseLevelReason",
     "CaseNote",
+    "ChcArticle",
+    "ChcFailure",
+    "ChcSection",
+    "ChcSnapshot",
+    "ChcSnapshotEntry",
     "ClaimRouting",
     "ClaimRoutingOutcome",
     "ClaimScope",

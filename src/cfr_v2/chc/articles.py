@@ -128,26 +128,29 @@ def sections_of(data: dict[str, Any]) -> tuple[ArticleSection, ...]:
     return tuple(found)
 
 
-def read_article(path: Path, root: Path) -> Article:
-    raw = path.read_bytes()
+def parse_article(raw: bytes, relative: str) -> Article:
+    """An article from its file's bytes; ``relative`` is its path under the folder (an upload: its
+    file name). Its folder is its category when the article names none."""
+    name = relative.rsplit("/", 1)[-1]
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        raise NotAnArticleError(f"{path.name}: not JSON") from None
+        raise NotAnArticleError(f"{name}: not JSON") from None
     if not isinstance(data, dict) or not str(data.get("title") or "").strip():
-        raise NotAnArticleError(f"{path.name}: no title, so not an article")
-    relative = path.relative_to(root).as_posix()
+        raise NotAnArticleError(f"{name}: no title, so not an article")
     folder = relative.rsplit("/", 1)[0] if "/" in relative else None
-    url = str(data.get("url") or "").strip() or None
-    category = str(data.get("category") or "").strip() or folder
     return Article(
         path=relative,
-        url=url,
+        url=str(data.get("url") or "").strip() or None,
         title=str(data["title"]).strip(),
-        category=category,
+        category=str(data.get("category") or "").strip() or folder,
         sections=sections_of(data),
         source_sha256=hashlib.sha256(raw).hexdigest(),
     )
+
+
+def read_article(path: Path, root: Path) -> Article:
+    return parse_article(path.read_bytes(), path.relative_to(root).as_posix())
 
 
 def article_files(folder: Path) -> list[Path]:
