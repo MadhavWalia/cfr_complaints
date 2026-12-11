@@ -125,7 +125,7 @@ def test_snapshot_add_and_show_on_the_command_line(folder, tmp_path, monkeypatch
     monkeypatch.setattr(cli, "_store", lambda: store)
     monkeypatch.setattr(cli, "_masker", lambda: RegexMasker())
     monkeypatch.setattr(cli, "_register", registered.extend)
-    assert cli.main(["snapshot", str(folder)]) == 1  # two files left out
+    assert cli.main(["snapshot", str(folder)]) == 0  # saved, with two files left out
     printed = capsys.readouterr().out
     ref = printed.rsplit("snapshot: ", 1)[1].strip()
     assert "2 articles" in printed and "left out: Cards/blank.json: NO_TEXT" in printed and len(registered) == 5

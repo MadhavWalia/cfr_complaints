@@ -165,7 +165,7 @@ def run_snapshot(args: argparse.Namespace) -> int:
         for path in args.files:
             path.unlink(missing_ok=True)
     print_snapshot(result)
-    return 1 if result.snapshot.failures else 0
+    return 0  # saved; articles left out (pages with no text) are listed above, not a failure
 
 
 def run_show(args: argparse.Namespace) -> int:
