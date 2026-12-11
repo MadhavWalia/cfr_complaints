@@ -39,6 +39,16 @@ class Passage:
         return f"Procedure: {self.document.name}\nSection: {self.section.title}\n\n{self.section.text}"
 
 
+def passage_id(passage: Passage) -> str:
+    """``p-<source sha256[:16]>-<section NNNN>``: a passage's id in a store built a section per document."""
+    return f"p-{passage.document.source_sha256[:16]}-{passage.section.index:04d}"
+
+
+def procedure_id(source_sha256: str) -> str:
+    """``p-<source sha256[:16]>``: a procedure's document id in a store built a document per procedure."""
+    return f"p-{source_sha256[:16]}"
+
+
 class ProcedureSearch(Protocol):
     async def search(self, request: ProcedureSearchRequest) -> ProcedureSearchResult: ...
 

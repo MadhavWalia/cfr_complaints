@@ -34,9 +34,11 @@ from cfr_v2.contracts import (
 from cfr_v2.llm import EmbeddingClient, ModelBlockedError, ModelClient, ModelRequest, UnredactedPayloadError
 from cfr_v2.llm.client import ChatTurn
 from cfr_v2.llm.embeddings import EmbeddingSettings, embed_allowing_blocks
+from cfr_v2.stores import STORAGES, StoreRecord, export_lightrag_environment
 from cfr_v2.telemetry import get_logger, record_passages, record_stage, set_attributes, span
 
-from .search import Passage
+from .search import Passage, passage_id
+from .sections import SectionMatcher
 from .stores import APPENDING, COMPLETE, STORE_MARKER, read_marker, write_marker
 from .stores import state as store_state
 
@@ -154,10 +156,6 @@ def build_embedding_settings(settings: EmbeddingSettings) -> EmbeddingSettings:
         max_concurrency=min(settings.max_concurrency, BUILD_EMBEDDING_CONCURRENCY),
         call_deadline_sec=max(settings.call_deadline_sec, BUILD_EMBEDDING_DEADLINE_SEC),
     )
-
-
-def passage_id(passage: Passage) -> str:
-    return f"p-{passage.document.source_sha256[:16]}-{passage.section.index:04d}"
 
 
 # One search's own count of gateway blocks (a one-item list, so the calls LightRAG runs in copies of
@@ -462,10 +460,63 @@ def _import_lightrag() -> Any:
 async def open_rag(
     workdir: Path, embedder: EmbeddingClient, llm: GatewayLlm, *, concurrency: int = 16, query_only: bool = False
 ) -> AsyncIterator[Any]:
-    """``query_only``: for searching. LightRAG's query cache is then off: it would cache each query's
+    """A store in a folder, on LightRAG's file storages (until LDR-0049 removes them).
+
+    ``query_only``: for searching. LightRAG's query cache is then off: it would cache each query's
     keywords and, after every query, save the whole LLM cache file, which holds every extraction
     answer of the build, for queries that almost never repeat. The extraction cache, which builds,
     appends and deletes use, has its own switch and stays on."""
+    async with _opened(workdir, embedder, llm, concurrency=concurrency, query_only=query_only) as rag:
+        yield rag
+
+
+STORES_WORKDIR = Path("var/lightrag")  # LightRAG still wants a working directory; Postgres holds the store
+
+
+@asynccontextmanager
+async def open_store_rag(
+    record: StoreRecord,
+    url: str,
+    embedder: EmbeddingClient,
+    llm: GatewayLlm,
+    *,
+    concurrency: int = 16,
+    query_only: bool = False,
+    root: Path = STORES_WORKDIR,
+) -> AsyncIterator[Any]:
+    """A store in Postgres (LDR-0049): the workspace named after ``record`` in the stores database at
+    ``url``, on LightRAG's Postgres storages. Refused when the store was embedded with another model
+    or size than ``embedder``: its vectors and the queries' would not be comparable. Whether the store
+    is complete and holds the right snapshot is the caller's check (it may be building it)."""
+    if (record.embedding_model, record.embedding_dimensions) != (embedder.model_id, embedder.dimensions):
+        raise StoreMismatchError(
+            f"store {record.name} was embedded with {record.embedding_model} ({record.embedding_dimensions}), "
+            f"not {embedder.model_id} ({embedder.dimensions})"
+        )
+    export_lightrag_environment(url)
+    async with _opened(
+        root / record.name,
+        embedder,
+        llm,
+        concurrency=concurrency,
+        query_only=query_only,
+        workspace=record.name,
+        storages=STORAGES,
+    ) as rag:
+        yield rag
+
+
+@asynccontextmanager
+async def _opened(
+    workdir: Path,
+    embedder: EmbeddingClient,
+    llm: GatewayLlm,
+    *,
+    concurrency: int,
+    query_only: bool,
+    workspace: str | None = None,
+    storages: Mapping[str, str] | None = None,
+) -> AsyncIterator[Any]:
     LightRAG = _import_lightrag()
 
     # A plain function on purpose: LightRAG deep-copies its configuration on every extraction, which
@@ -476,6 +527,8 @@ async def open_rag(
     workdir.mkdir(parents=True, exist_ok=True)
     rag = LightRAG(
         working_dir=str(workdir),
+        **({"workspace": workspace} if workspace else {}),
+        **(storages or {}),
         llm_model_func=model_func,
         embedding_func=_embedding_func(embedder, llm),
         embedding_batch_num=EMBEDDING_BATCH,
@@ -844,7 +897,7 @@ class LightRagProcedureSearch:
         self.rag = rag
         self.llm = llm
         self.procedures_ref = procedures_ref
-        self.passages = {passage_id(p): p for p in passages}
+        self.matcher = SectionMatcher(passages)  # a hit back to its section (LDR-0049 decision 7)
 
     async def search(self, request: ProcedureSearchRequest) -> ProcedureSearchResult:
         from lightrag import QueryParam
@@ -870,10 +923,14 @@ class LightRagProcedureSearch:
         seen: set[str] = set()
         per_document: Counter[str] = Counter()
         hits: list[ProcedureHit] = []
+        unmatched = 0
         for rank, chunk in enumerate(data.get("chunks", ()), start=1):
-            key = chunk.get("file_path", "")
-            passage = self.passages.get(key)
-            if passage is None or key in seen:
+            passage = self.matcher.match(chunk)
+            if passage is None:
+                unmatched += 1
+                continue
+            key = passage_id(passage)  # two chunks of one cut section are one hit
+            if key in seen:
                 continue
             seen.add(key)
             document, section = passage.document, passage.section
@@ -898,6 +955,8 @@ class LightRagProcedureSearch:
             )
             if len(hits) == request.limit:
                 break
+        if unmatched:  # a store that doesn't hold the pinned snapshot's passages, or text that changed
+            logger.warning("lightrag: %d chunks of a search matched no passage of the snapshot", unmatched)
         return ProcedureSearchResult(
             # A blocked keyword call raises nothing: LightRAG just finds less, or nothing
             procedures_ref=self.procedures_ref,

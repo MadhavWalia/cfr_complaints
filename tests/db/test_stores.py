@@ -1,0 +1,218 @@
+"""The stores database (LDR-0049): setup, store records, and LightRAG on its Postgres storages.
+
+Needs the docker-compose Postgres with pgvector (``pgvector/pgvector:0.8.0-pg16``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import tempfile
+import uuid
+
+import numpy as np
+import pytest
+
+from cfr_v2.state import Database
+from cfr_v2.stores import (
+    STORAGES,
+    StoreExistsError,
+    StoreKind,
+    StoreNotFoundError,
+    StoreRecord,
+    StoreRecords,
+    StoreState,
+    setup,
+)
+from cfr_v2.stores import settings as store_settings
+
+from .conftest import _url_for, admin_execute
+
+
+@pytest.fixture
+def stores_db(admin_available):
+    """A new, empty stores database, set up; dropped afterwards."""
+    name = f"cfr_stores_test_{uuid.uuid4().hex[:8]}"
+    url = _url_for(name)
+    report = setup(url)  # creates it
+    assert report.database_created and report.vector_version
+    yield url
+    admin_execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_setup_creates_the_database_and_can_run_again(stores_db):
+    again = setup(stores_db)
+    assert not again.database_created and again.vector_version
+
+
+def _record(name: str = "cfr_procedures_9fa877e80000", **more) -> StoreRecord:
+    fields = {
+        "name": name,
+        "kind": StoreKind.PROCEDURES,
+        "holds": "sha256:9fa877e8" + "0" * 56,
+        "embedding_model": "text-embedding-3-large",
+        "embedding_dimensions": 3072,
+        "lightrag_version": "1.5.7",
+        "state": StoreState.IMPORTING,
+        "chunking": {"chunk_token_size": 2048, "shape": "a document per procedure, a chunk per section"},
+        "lineage": {"imported_from": "lightrag_store_9fa877e80000"},
+    }
+    return StoreRecord(**(fields | more))
+
+
+def test_store_records(stores_db):
+    db = Database(stores_db, max_connections=2)
+    try:
+        records = StoreRecords(db)
+        made = records.create(_record())
+        assert made.state is StoreState.IMPORTING and not made.complete and made.created_at
+        assert made.lineage == {"imported_from": "lightrag_store_9fa877e80000"}
+        with pytest.raises(StoreExistsError):
+            records.create(_record())
+        done = records.set_state(made.name, StoreState.COMPLETE, fingerprint="sha256:abc")
+        assert done.complete and done.fingerprint == "sha256:abc"
+        assert records.set_state(made.name, StoreState.APPENDING).fingerprint == "sha256:abc"  # kept
+        records.create(_record("chc_1", kind=StoreKind.CHC, holds="chc v1", state=StoreState.COPYING))
+        assert [r.name for r in records.list()] == ["chc_1", "cfr_procedures_9fa877e80000"]  # by kind, then name
+        assert records.delete("chc_1") and records.find("chc_1") is None
+        with pytest.raises(StoreNotFoundError, match="no store named 'nope'"):
+            records.get("nope")
+        with pytest.raises(ValueError, match="not a store name"):
+            records.create(_record("Bad-Name"))
+    finally:
+        db.close()
+
+
+async def _fake_embed(texts, **_):
+    vectors = []
+    for text in texts:
+        raw = np.frombuffer(hashlib.sha256(text.encode()).digest() * 96, dtype=np.uint8)[:3072].astype(np.float32)
+        vectors.append(raw / np.linalg.norm(raw))
+    return np.array(vectors)
+
+
+async def _no_entities(*_, **__):
+    return ""
+
+
+@pytest.fixture
+def lightrag_on(stores_db, monkeypatch):
+    """This test's stores database for LightRAG, undone afterwards: LightRAG keeps one client per
+    process, set up from the environment on first use."""
+    pytest.importorskip("lightrag")
+    pytest.importorskip("asyncpg")
+    from lightrag.kg.postgres_impl import ClientManager
+
+    for key, value in store_settings.lightrag_environment(stores_db).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(store_settings, "_exported", stores_db)
+    monkeypatch.setattr(ClientManager, "_instances", {"db": None, "ref_count": 0, "vector_signature": None})
+    return stores_db
+
+
+def test_lightrag_stores_a_workspace_in_the_stores_database(lightrag_on):
+    """LightRAG on its Postgres storages, 3072-dimension vectors (half-precision HNSW), a workspace
+    per store, and the plain vector table names a store copied from AILN GraphRAG uses."""
+    from lightrag import LightRAG, QueryParam
+    from lightrag.utils import EmbeddingFunc
+
+    stores_db = lightrag_on
+
+    async def run() -> list[str]:
+        rag = LightRAG(
+            working_dir=tempfile.mkdtemp(),
+            workspace="cfr_procedures_test",
+            **STORAGES,
+            llm_model_func=_no_entities,
+            embedding_func=EmbeddingFunc(embedding_dim=3072, max_token_size=8192, func=_fake_embed),
+            enable_llm_cache=False,
+            chunk_token_size=2048,
+            chunk_overlap_token_size=0,
+        )
+        await rag.initialize_storages()
+        try:
+            text = "Procedure: Fees\nSection: Late fees\n\nA late fee is charged after the due date."
+            await rag.ainsert([text], ids=["p-0123456789abcdef"], file_paths=["Fees"])
+            found = await rag.aquery_data("late fee", QueryParam(mode="naive", chunk_top_k=5, enable_rerank=False))
+            return [c["content"] for c in (found.get("data") or {}).get("chunks", [])]
+        finally:
+            await rag.finalize_storages()
+
+    assert asyncio.run(run()) == ["Procedure: Fees\nSection: Late fees\n\nA late fee is charged after the due date."]
+    db = Database(stores_db, max_connections=1)
+    try:
+        with db.transaction() as tx:
+            tables = set(tx.column("SELECT tablename FROM pg_tables WHERE schemaname = 'public'"))
+            index = tx.scalar(
+                "SELECT indexdef FROM pg_indexes WHERE tablename = 'lightrag_vdb_chunks' AND indexdef ILIKE '%hnsw%'"
+            )
+            workspaces = tx.column("SELECT DISTINCT workspace FROM lightrag_doc_status")
+    finally:
+        db.close()
+    assert {"lightrag_vdb_chunks", "lightrag_doc_status", "lightrag_doc_chunks"} <= tables  # plain names
+    assert index and "halfvec" in index.lower()
+    assert workspaces == ["cfr_procedures_test"]
+
+
+def test_a_store_of_a_document_per_procedure_finds_sections(lightrag_on):
+    """A procedure store as LDR-0049 shapes it: a document per procedure, each section one chunk
+    (inserted split on a separator only), searched through procedure.search; hits name sections."""
+    from cfr_v2.contracts import ProcedureSearchRequest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch, open_store_rag
+    from cfr_v2.procedures.search import procedure_id
+    from cfr_v2.procedures.sections import SECTION_SEPARATOR
+    from tests.unit.procedures.test_lightrag import REF, _extraction, _passages
+
+    passages, embedder = _passages(), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    record = _record(
+        "cfr_procedures_000000000000", embedding_model=embedder.model_id, embedding_dimensions=embedder.dimensions
+    )
+    by_procedure: dict[str, list] = {}
+    for p in passages:
+        by_procedure.setdefault(p.document.source_sha256, []).append(p)
+
+    async def run():
+        llm = GatewayLlm(client)
+        async with open_store_rag(record, lightrag_on, embedder, llm, concurrency=2) as rag:
+            for sha, sections in by_procedure.items():
+                await rag.ainsert(
+                    SECTION_SEPARATOR.join(p.text for p in sections),
+                    split_by_character=SECTION_SEPARATOR,
+                    split_by_character_only=True,
+                    ids=procedure_id(sha),
+                    file_paths=sections[0].document.name,
+                )
+        async with open_store_rag(record, lightrag_on, embedder, llm, query_only=True) as rag:
+            search = LightRagProcedureSearch(rag, REF, passages, llm)
+            found = await search.search(ProcedureSearchRequest(query="late fees waived", redacted=True))
+            return found, dict(search.matcher.counts)
+
+    found, counts = asyncio.run(run())
+    late = next(h for h in found.hits if h.section_title == "Late fees")  # fake vectors: no meaningful order
+    assert (late.file_name, late.page_start, late.page_end) == ("Collections.pdf", 3, 4)
+    assert {h.section_title for h in found.hits} == {"Late fees", "Plans", "Declines"}
+    assert set(counts) == {"exact"}  # every chunk is a whole section
+
+    db = Database(lightrag_on, max_connections=1)
+    try:
+        with db.transaction() as tx:
+            documents = tx.column("SELECT id FROM lightrag_doc_status WHERE workspace = %(w)s", {"w": record.name})
+            chunks = tx.scalar("SELECT count(*) FROM lightrag_doc_chunks WHERE workspace = %(w)s", {"w": record.name})
+    finally:
+        db.close()
+    assert sorted(documents) == sorted(procedure_id(sha) for sha in by_procedure)  # a document per procedure
+    assert chunks == len(passages)  # a chunk per section
+
+
+def test_a_store_embedded_with_another_model_is_refused(stores_db):
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures.lightrag_engine import GatewayLlm, StoreMismatchError, open_store_rag
+
+    async def run():
+        async with open_store_rag(_record(), stores_db, FakeEmbeddingClient(), GatewayLlm(FakeModelClient())):
+            pass
+
+    with pytest.raises(StoreMismatchError, match="embedded with text-embedding-3-large \\(3072\\), not fake-embedding"):
+        asyncio.run(run())
