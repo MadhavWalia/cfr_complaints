@@ -170,28 +170,28 @@ def test_a_failed_job_says_why_and_offers_the_fix(tmp_path):
     runner = app.state.runner
     job = Job(
         "20261112-123053-63f6",
-        "procedures.build",
-        "LightRAG build · lightrag_store",
+        "stores.search",
+        "Search",
         ("python", "-m", "cfr_v2.procedures"),
         JobStatus.FAILED,
         "2026-11-12T12:30:53+00:00",
         ended_at="2026-11-12T12:30:58+00:00",
         exit_code=1,
-        reason="StoreMismatchError: lightrag_store was built from sha256:6a0c: build sha256:b724 in a new directory",
-        form={"procedures": "sha256:b724", "workdir": "lightrag_store", "concurrency": "16"},
+        reason="ProcedureStoreError: store cfr_procedures_b72453c4ef4c is appending, not complete: finish it first",
+        form={"query": "fees", "snapshot": "sha256:b724", "limit": "8"},
     )
     (runner.folder(job.id)).mkdir(parents=True)
     runner._save(job)
     runner.log_path(job.id).write_text("Traceback …\n")
 
     page = client.get(f"/jobs/{job.id}").text
-    assert "Why it failed" in page and "StoreMismatchError: lightrag_store was built from" in page
-    assert "a store holds only one" in page and 'href="/procedures#procedures.build">Build the Store' in page
-    assert f'href="/procedures?again={job.id}#procedures.build">Run Again' in page
+    assert "Why it failed" in page and "ProcedureStoreError: store cfr_procedures_b72453c4ef4c is appending" in page
+    assert "missing or unfinished" in page and 'href="/stores/procedures">Open the Stores' in page
+    assert f'href="/stores/procedures?again={job.id}#stores.search">Run Again' in page
     journal = client.get("/partials/journal").text
-    assert "StoreMismatchError: lightrag_store was built" in journal and "exit 1" not in journal
-    again = client.get(f"/procedures?again={job.id}").text
-    assert 'value="lightrag_store"' in again and "Filled in from" in again
+    assert "ProcedureStoreError: store cfr_procedures_b72453c4ef4c" in journal and "exit 1" not in journal
+    again = client.get(f"/stores/procedures?again={job.id}").text
+    assert 'value="fees"' in again and "Filled in from" in again
 
     lost = replace(job, id="20261112-130000-aaaa", status=JobStatus.LOST, reason=None, form=None)
     runner.folder(lost.id).mkdir()
@@ -269,7 +269,7 @@ def test_the_help_page_covers_the_recurring_tasks_and_the_words(tmp_path, monkey
     for anchor in ("new-procedures", "run-cases", "review", "failed", "stages", "words"):
         assert f'id="{anchor}"' in page, anchor
     for link in (
-        "/procedures#procedures.snapshot",
+        "/stores/procedures#procedures.snapshot",
         "/releases#new-release",
         "/system#system.worker",
         "/evaluation",

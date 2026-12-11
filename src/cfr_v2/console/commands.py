@@ -25,7 +25,6 @@ from urllib.parse import urlencode
 
 import yaml
 
-from cfr_v2.procedures import stores
 from cfr_v2.registry.manifests import ReleaseRegistry
 
 from . import formats
@@ -170,13 +169,13 @@ Values = Mapping[str, Any]
 # What a command does, as the same few words everywhere (LDR-0025 step 4).
 TAGS = {
     "changes nothing": "Reads only; writes nothing but its own job folder",
-    "writes the database": "Writes to the state database or the artifact store",
+    "writes the database": "Writes to the state or stores database, or the artifact store",
     "changes repository files": "Changes files under registry/: review with git diff, then commit",
     "calls gpt-5": "Spends model calls on the gateway",
     "long-running": "Runs for hours, or until stopped",
     "keep output local": "Its files hold case or procedure text: keep them on this machine",
     "deletes files": "Deletes files on this machine for good",
-    "deletes data": "Deletes rows from the state database for good",
+    "deletes data": "Deletes rows from the state or stores database for good",
 }
 
 
@@ -335,7 +334,6 @@ def _intake_counts(folder: Path, code: int) -> str | None:
 # --- defaults and choices read from this machine -------------------------------------------------
 
 VERTICALS_DOCUMENT = "config/verticals/knowledge_document.txt"
-STORE_HELP = "Empty: the snapshot's own folder, lightrag_store_ and the start of its hash, where the worker looks."
 
 
 def _release_snapshot(ctx: Context) -> str | None:
@@ -355,9 +353,34 @@ def _latest_snapshot(ctx: Context) -> str | None:
     return _release_snapshot(ctx)
 
 
+def store_records(ctx: Context) -> list[Any]:
+    """The stores in Postgres (LDR-0049), with their counts; none when the stores database can't be read."""
+    from cfr_v2.state import Database
+    from cfr_v2.stores import stores_url
+    from cfr_v2.stores.manage import summaries
+
+    try:
+        db = Database(stores_url(ctx.env), max_connections=1)
+    except Exception:  # noqa: BLE001 - no driver, a bad URL: the forms say no store
+        return []
+    try:
+        return summaries(db)
+    except Exception:  # noqa: BLE001 - not running or not set up: the Stores tab says which
+        return []
+    finally:
+        db.close()
+
+
+def _store_of(ref: str, ctx: Context) -> Any:
+    """The record of the snapshot's procedure store, or None."""
+    return next(
+        (s.record for s in store_records(ctx) if s.record.kind.value == "procedures" and s.record.holds == ref), None
+    )
+
+
 def known_snapshots(ctx: Context) -> list[tuple[str, str]]:
-    """Snapshots the console knows: from snapshot jobs, release pins and stores on disk, each
-    labelled with where it was seen and whether its LightRAG store is built here."""
+    """Snapshots the console knows: from snapshot jobs, release pins and the stores in Postgres, each
+    labelled with where it was seen and its store's state."""
     seen: dict[str, list[str]] = {}
     for command, verb in (("procedures.snapshot", "taken"), ("procedures.add", "added to")):
         for job in ctx.done_jobs(command):
@@ -370,37 +393,18 @@ def known_snapshots(ctx: Context) -> list[tuple[str, str]]:
             continue
         if isinstance(pinned, str) and pinned.startswith("sha256:"):
             seen.setdefault(pinned, []).append(f"pinned by {path.stem}")
-    for folder in sorted(ctx.root.glob(f"{stores.STORE_PREFIX}*")):
-        if (ref := stores.built_from(folder)) is not None:
-            seen.setdefault(ref, [])
-        elif (heading := (stores.read_marker(folder) or {}).get("appending_to")) is not None:
-            seen.setdefault(heading, [])  # an append in progress: Run Again needs it offered
+    states = {s.record.holds: s.record.state for s in store_records(ctx) if s.record.kind.value == "procedures"}
+    for ref in states:
+        seen.setdefault(ref, [])
     choices = []
     for ref, where in seen.items():
         try:
-            label = " · ".join([f"{ref.removeprefix('sha256:')[:12]}…", *where, _store_word(ref, ctx)])
+            word = f"store {states[ref]}" if ref in states else "no store"
+            label = " · ".join([f"{ref.removeprefix('sha256:')[:12]}…", *where, word])
         except ValueError:
             continue
         choices.append((ref, label))
     return choices
-
-
-def _store_word(ref: str, ctx: Context) -> str:
-    """Store complete, appending, or no store: for a snapshot's label."""
-    folder = stores.store_dir(ref, root=ctx.root, env=ctx.env)
-    marker = stores.read_marker(folder)
-    if stores.built_from(folder) == ref:
-        return "store complete"
-    if (
-        marker
-        and stores.state(marker) == stores.APPENDING
-        and ref in (marker.get("procedures_ref"), marker.get("appending_to"))
-    ):
-        return "store appending"
-    for info in stores.list_stores(ctx.root, ctx.env):  # an append in progress, still under the old name
-        if info.state == stores.APPENDING and info.appending_to == ref:
-            return "store appending"
-    return "no store"
 
 
 def _newest_snapshot(ctx: Context) -> str | None:
@@ -410,21 +414,6 @@ def _newest_snapshot(ctx: Context) -> str | None:
             if job.summary and job.summary.startswith("sha256:"):
                 return job.summary
     return _release_snapshot(ctx)
-
-
-def _removable_stores(ctx: Context) -> list[tuple[str, str]]:
-    """Stores Remove may delete: none a release pins or ``CFR_LIGHTRAG_WORKDIR`` names."""
-    found = []
-    for info in stores.list_stores(ctx.root, ctx.env):
-        if stores.removable(info, ctx.env, ctx.root) is None:
-            holds = (info.snapshot or "no recorded snapshot").removeprefix("sha256:")[:12]
-            found.append(
-                (
-                    info.folder.name,
-                    f"{info.folder.name} · holds {holds}… · {info.state or 'no marker'} · {formats.size(info.bytes)}",
-                )
-            )
-    return found
 
 
 RERUN_STAGES = (  # the stages a run can be re-run from, in order (LDR-0045): intake isn't one
@@ -442,95 +431,6 @@ CASE_ACTIONS = (  # what the Cases page's selection bar offers, in order: (comma
     ("cases.restore", "Restore…"),
     ("cases.purge", "Purge…"),
 )
-
-
-STORE_JOBS = (
-    "procedures.build",
-    "procedures.append",
-    "procedures.search",
-    "procedures.remove_store",
-)
-
-
-IN_PLACE_WARNING = (
-    "caution",
-    "This changes the store the current release uses.",
-    (
-        "While it runs, and until a release pins the new snapshot, routing can't search procedures. Stop the worker "
-        "first: an append won't start while one runs or case runs are queued. Afterwards the store holds the new "
-        "snapshot only: going back means rebuilding the old one, unless you keep a copy first."
-    ),
-)
-
-
-def _store_busy(ctx: Context) -> str | None:
-    for job in ctx.running():
-        if job.command in STORE_JOBS or job.command == "system.worker":
-            return job.title
-    return None
-
-
-def _append_check(values: Values, ctx: Context) -> None:
-    base, new = values["from_ref"], values["procedures"]
-    if base == new:
-        raise FormError("New snapshot: that's the one the store holds. Choose a later snapshot.")
-    try:
-        folder = values["workdir"] or stores.store_dir(base, root=ctx.root, env=ctx.env)
-        target = stores.store_dir(new, root=ctx.root, env=ctx.env)
-    except ValueError:
-        raise FormError("Snapshot: a ref such as sha256:…") from None
-    marker = stores.read_marker(folder)
-    if marker is None:
-        last = ((stores.read_marker(target) or {}).get("lineage") or [{}])[-1]
-        if not values["workdir"] and stores.built_from(target) == new and last.get("from") == base:
-            raise FormError(f"Store: already appended. {target.name} holds the new snapshot.")
-        raise FormError(f"Store: there's no store for {base[:19]}… at {folder.name}. Build it first.")
-    if stores.state(marker) == stores.APPENDING:
-        if marker.get("procedures_ref") != base or marker.get("appending_to") != new:
-            raise FormError(
-                f"Store: {folder.name} is part-way through an append to {str(marker.get('appending_to'))[:19]}…. "
-                "Finish that one first: Run Again on its job."
-            )
-    elif marker.get("procedures_ref") != base:
-        raise FormError(
-            f"Store: {folder.name} holds {str(marker.get('procedures_ref'))[:19]}…, not the snapshot chosen."
-        )
-    renamed = not values["workdir"] and not ctx.env.get(stores.WORKDIR_ENV)
-    if renamed and target.exists() and target.resolve() != Path(folder).resolve():
-        raise FormError(
-            f"New snapshot: it already has a store, {target.name}. Remove that one first, under Remove a store."
-        )
-    if values["count_only"]:
-        return
-    if not values["confirm"]:
-        raise FormError("Tick “I've read this” to change the store in place, or keep Preview only on.")
-    if busy := _store_busy(ctx):
-        raise FormError(
-            f"{busy} is running. Stop the worker under System, or wait for the job to end, then append."
-            if "orker" in busy
-            else f"{busy} is running against a store: wait for it to end, then append."
-        )
-
-
-def _remove_check(values: Values, ctx: Context) -> None:
-    if not values["confirm"]:
-        raise FormError(f"Tick “Delete {values['folder']} for good” to remove it.")
-    if busy := _store_busy(ctx):
-        raise FormError(f"{busy} is running: wait for it to end, then remove the store.")
-
-
-def _append_estimate(ctx: Context) -> Estimate | None:
-    """From the newest preview: about three calls per passage to insert."""
-    for job in ctx.done_jobs("procedures.append"):
-        if job.summary and (match := re.match(r"([\d,]+) new · [\d,]+ gone · ([\d,]+) changed", job.summary)):
-            inserting = int(match.group(1).replace(",", "")) + int(match.group(2).replace(",", ""))
-            return Estimate(
-                "About {calls} gpt-5 calls for the last preview's {n} passages to insert, about 3 each; deletes "
-                "make few.",
-                inserting,
-                3,
-            )
-    return None
 
 
 def known_verticals(ctx: Context) -> list[tuple[str, str]]:
@@ -644,42 +544,6 @@ def _ref_after(job: Any, word: str) -> str:
     """The argument after ``word`` in a job's command line (e.g. the snapshot after lightrag-build)."""
     argv = list(job.argv)
     return argv[argv.index(word) + 1] if word in argv[:-1] else ""
-
-
-def _store_field(help: str) -> Field:
-    return Field("workdir", "LightRAG store", "path", help=help)
-
-
-def _store_args(values: Values) -> list[str]:
-    return _opt("--workdir", values["workdir"])
-
-
-def _store_check(build: bool) -> Callable[[Values, Context], None]:
-    """The store a command will use must hold its snapshot; a build may also start a new one."""
-
-    def check(values: Values, ctx: Context) -> None:
-        ref = values["procedures"]
-        try:
-            folder = values["workdir"] or stores.store_dir(ref, root=ctx.root, env=ctx.env)
-        except ValueError:
-            raise FormError("Snapshot: a ref such as sha256:…") from None
-        built = stores.built_from(folder)
-        if built == ref or (build and built is None):
-            return
-        name = folder.name
-        if built is None:
-            problem = f"there is no store for it at {name}. Build it first, under Procedures"
-        else:
-            problem = f"{name} was built from {built[:19]}…, and a store holds one snapshot"
-        if values["workdir"]:
-            fix = "Leave the store empty to use the snapshot's own"
-        elif ctx.env.get(stores.WORKDIR_ENV):
-            fix = f"{stores.WORKDIR_ENV} in .env chooses that folder: remove it to use {stores.store_name(ref)}"
-        else:
-            fix = ""
-        raise FormError(f"LightRAG store: {problem}." + (f" {fix}." if fix else ""))
-
-    return check
 
 
 def _registry(kind: str) -> Callable[[Context], list[tuple[str, str]]]:
@@ -899,6 +763,272 @@ ALLOW_INCOMPATIBLE = Field(
 )
 KEEP_LOCAL = "Keep them on this machine and delete this job once reviewed."
 
+# --- Stores (LDR-0049): a tab per kind; the stores are LightRAG workspaces in Postgres ------------------
+
+
+def _store_check(*, building: bool = False) -> Callable[[Values, Context], None]:
+    """The snapshot's store must be complete (a search); a build may start it or resume it."""
+
+    def check(values: Values, ctx: Context) -> None:
+        record = _store_of(values["snapshot"], ctx)
+        if building:
+            if record is not None and record.state.value != "building":
+                raise FormError(f"Snapshot: its store, {record.name}, is {record.state}. A build makes a new one only.")
+            return
+        if record is None:
+            raise FormError("Snapshot: it has no store. Build it, append it, or import its folder first.")
+        if record.state.value != "complete":
+            raise FormError(f"Snapshot: its store, {record.name}, is {record.state}: finish it first.")
+
+    return check
+
+
+def _append_check(values: Values, ctx: Context) -> None:
+    earlier, later = values["from_ref"], values["snapshot"]
+    if earlier == later:
+        raise FormError("Later snapshot: that's the earlier one. Choose a later snapshot.")
+    source = _store_of(earlier, ctx)
+    if source is None or source.state.value != "complete":
+        raise FormError("Earlier snapshot: its store isn't complete. Build or import it first.")
+    target = _store_of(later, ctx)
+    if target is not None and target.state.value == "complete":
+        raise FormError(f"Later snapshot: its store, {target.name}, is complete already.")
+    if target is not None and target.lineage.get("copied_from") != source.name:
+        raise FormError(f"Later snapshot: its store, {target.name}, wasn't started from this earlier store.")
+
+
+def store_folders(ctx: Context) -> list[tuple[str, str]]:
+    """Folder stores on this machine that can be imported: complete, and not in Postgres yet."""
+    from cfr_v2.procedures import stores as folders
+
+    held = {s.record.holds for s in store_records(ctx)}
+    found = []
+    for path in sorted(ctx.root.glob(f"{folders.STORE_PREFIX}*")):
+        marker = folders.read_marker(path) or {}
+        ref = marker.get("procedures_ref")
+        if ref and folders.state(marker) == folders.COMPLETE:
+            imported = " · imported already" if ref in held else ""
+            found.append((path.name, f"{path.name} · holds {str(ref).removeprefix('sha256:')[:12]}…{imported}"))
+    return found
+
+
+def _deletable(kind: str) -> Callable[[Context], list[tuple[str, str]]]:
+    """Stores of ``kind`` no release in the registry pins."""
+
+    def choices(ctx: Context) -> list[tuple[str, str]]:
+        from cfr_v2.stores.manage import pinned_by, registry_releases
+
+        releases = registry_releases(ctx.root / "registry")
+        return [
+            (s.record.name, f"{s.record.name} · {s.record.state} · {s.documents:,} documents")
+            for s in store_records(ctx)
+            if s.record.kind.value == kind and not pinned_by(s.record, releases)
+        ]
+
+    return choices
+
+
+def _delete_check(values: Values, ctx: Context) -> None:
+    if not values["confirm"]:
+        raise FormError(f"Tick “Delete {values['store']} for good” to delete it.")
+    for job in ctx.running():
+        if job.command in ("system.worker", "stores.build", "stores.append", "stores.import"):
+            raise FormError(f"{job.title} is running: wait for it to end, then delete the store.")
+
+
+def _append_estimate(ctx: Context) -> Estimate | None:
+    """From the newest plan: about three calls per section of the procedures to insert."""
+    for job in ctx.done_jobs("stores.append"):
+        if job.summary and (match := re.match(r"([\d,]+) new · [\d,]+ gone · ([\d,]+) changed", job.summary)):
+            inserting = int(match.group(1).replace(",", "")) + int(match.group(2).replace(",", ""))
+            return Estimate(
+                "About 3 gpt-5 calls per section of the {n} procedures the last plan inserts; deletes make few.",
+                inserting,
+                0,
+            )
+    return None
+
+
+def _delete_command(kind: str, tab: str) -> Command:
+    return Command(
+        id=f"stores.delete_{kind}",
+        area="stores",
+        group=kind,
+        title="Delete a store",
+        effect=f"Deletes a {tab} store from Postgres for good: its LightRAG rows and its record. Only stores no "
+        "release pins are offered.",
+        module="cfr_v2.stores",
+        fields=(
+            Field("store", "Store", "choice", required=True, choices=_deletable(kind)),
+            Field("confirm", "Delete it for good", "check"),
+        ),
+        check=_delete_check,
+        args=lambda v, folder: ["delete", v["store"], "--yes"],
+        job_title=lambda v: f"Delete · {v['store']}",
+        summarize=_printed(r"^deleted (.+)$"),
+        action="Delete",
+        tags=("deletes data",),
+        warning=(
+            "critical",
+            "Deleting a store can't be undone.",
+            "Building it again takes hours of model calls. Delete only a store you won't go back to.",
+        ),
+    )
+
+
+STORE_COMMANDS: tuple[Command, ...] = (
+    Command(
+        id="stores.build",
+        area="stores",
+        group="procedures",
+        title="Build a store",
+        effect="Builds a snapshot's store in Postgres, a document per procedure and a chunk per section: about three "
+        "gpt-5 calls per section, hours for a full set. It resumes when run again, and is complete only when every "
+        "procedure is in. Stop finishes the batch in progress first.",
+        module="cfr_v2.stores",
+        fields=(
+            Field("snapshot", "Snapshot", "ref", required=True, default=_latest_snapshot, choices=known_snapshots),
+            Field("concurrency", "Model calls at once", "int", required=True, default=16, minimum=1, maximum=64),
+        ),
+        check=_store_check(building=True),
+        args=lambda v, folder: ["build", v["snapshot"], "--concurrency", str(v["concurrency"])],
+        job_title=lambda v: f"Build · {v['snapshot'][:19]}…",
+        summarize=_printed(r"^(\d+ of \d+ procedures processed, \d+ failed)"),
+        action="Build",
+        next=(
+            Next(
+                "Make a release with this snapshot",
+                page=lambda job: f"/releases?{urlencode({'snapshot': _ref_after(job, 'build')})}#new-release",
+            ),
+            Next("Try a search", "stores.search", lambda job: {"snapshot": _ref_after(job, "build")}),
+        ),
+        tags=("calls gpt-5", "long-running"),
+        estimate=_build_estimate,
+    ),
+    Command(
+        id="stores.append",
+        area="stores",
+        group="procedures",
+        title="Append a later snapshot",
+        effect="Makes the later snapshot's store from the earlier one's: a copy inside Postgres (no model calls), "
+        "then only the difference: procedures gone or changed are deleted, new and changed ones inserted (about "
+        "three gpt-5 calls per section). The earlier store isn't touched, so releases pinning it keep working. "
+        "Plan first: the counts, with nothing written.",
+        module="cfr_v2.stores",
+        fields=(
+            Field(
+                "from_ref",
+                "Earlier snapshot",
+                "ref",
+                required=True,
+                default=_release_snapshot,
+                choices=known_snapshots,
+                help="Its store must be complete. It stays as it is.",
+            ),
+            Field(
+                "snapshot", "Later snapshot", "ref", required=True, default=_newest_snapshot, choices=known_snapshots
+            ),
+            Field("plan", "Plan only", "check", default=True, help="The counts: new, gone, changed, unchanged."),
+            Field("concurrency", "Model calls at once", "int", required=True, default=16, minimum=1, maximum=64),
+        ),
+        check=_append_check,
+        args=lambda v, folder: [
+            "append",
+            v["snapshot"],
+            "--from",
+            v["from_ref"],
+            *_flag(v["plan"], "--plan"),
+            "--concurrency",
+            str(v["concurrency"]),
+        ],
+        job_title=lambda v: f"Append · {v['snapshot'][:19]}…" + (" · plan" if v["plan"] else ""),
+        summarize=_printed(r"^(?:from \S+: )?([\d,]+ new · [\d,]+ gone · [\d,]+ changed · [\d,]+ unchanged)"),
+        action="Start",
+        next=(
+            Next(
+                "Append them",
+                "stores.append",
+                lambda job: {k: v for k, v in (job.form or {}).items() if k != "plan"},
+                when=lambda job: job.status.value == "done" and "--plan" in job.argv,
+            ),
+            Next(
+                "Try a search",
+                "stores.search",
+                lambda job: {"snapshot": (job.form or {}).get("snapshot", "")},
+                when=lambda job: job.status.value == "done" and "--plan" not in job.argv,
+            ),
+            Next(
+                "Make a release with this snapshot",
+                page=lambda job: (
+                    f"/releases?{urlencode({'snapshot': (job.form or {}).get('snapshot', '')})}#new-release"
+                ),
+                when=lambda job: job.status.value == "done" and "--plan" not in job.argv,
+            ),
+        ),
+        tags=("calls gpt-5", "long-running"),
+        estimate=_append_estimate,
+    ),
+    Command(
+        id="stores.search",
+        area="stores",
+        group="procedures",
+        title="Try a search",
+        effect="Searches a snapshot's store as the router does (one gpt-5 call for keywords), and prints each hit's "
+        f"procedure and section, and the passages if asked. {KEEP_LOCAL}",
+        module="cfr_v2.procedures",
+        fields=(
+            Field("query", "Query", required=True),
+            Field("snapshot", "Snapshot", "ref", required=True, default=_release_snapshot, choices=known_snapshots),
+            Field("limit", "Results", "int", required=True, default=8, minimum=1, maximum=50),
+            Field("text", "Show the passages", "check"),
+        ),
+        args=lambda v, folder: [
+            "search",
+            v["snapshot"],
+            v["query"],
+            "--limit",
+            str(v["limit"]),
+            *_flag(v["text"], "--text"),
+        ],
+        job_title=lambda v: "Search",
+        check=_store_check(),
+        action="Search",
+        tags=("calls gpt-5", "keep output local"),
+    ),
+    Command(
+        id="stores.import",
+        area="stores",
+        group="procedures",
+        title="Import a folder store",
+        effect="Brings a lightrag_store_<hash> folder into Postgres as its snapshot's store, a document per "
+        "procedure: no model call, its vectors reused. It checks every chunk is a section of the snapshot. Plan "
+        "first: the counts, with nothing written. Until the folders are gone (LDR-0049 step 7).",
+        module="cfr_v2.stores",
+        fields=(
+            Field("folder", "Folder", "choice", required=True, choices=store_folders),
+            Field("plan", "Plan only", "check", default=True, help="What it would import; writes nothing."),
+        ),
+        args=lambda v, folder: ["import", str(Path(v["folder"])), *_flag(v["plan"], "--plan")],
+        job_title=lambda v: f"Import · {v['folder']}" + (" · plan" if v["plan"] else ""),
+        summarize=_printed(
+            r"^((?:complete|problems): \S+ in [\d.]+s|cfr_procedures_\w+: [\d,]+ procedures from [\d,]+ sections)"
+        ),
+        action="Start",
+        next=(
+            Next(
+                "Import it",
+                "stores.import",
+                lambda job: {k: v for k, v in (job.form or {}).items() if k != "plan"},
+                when=lambda job: job.status.value == "done" and "--plan" in job.argv,
+            ),
+        ),
+        tags=("writes the database",),
+    ),
+    _delete_command("procedures", "procedures"),
+    _delete_command("chc", "chc"),
+)
+
+
 CATALOGUE: tuple[Command, ...] = (
     # --- Intake ---------------------------------------------------------------------------------
     Command(
@@ -1014,7 +1144,8 @@ CATALOGUE: tuple[Command, ...] = (
     # --- Procedures -----------------------------------------------------------------------------
     Command(
         id="procedures.inspect",
-        area="procedures",
+        area="stores",
+        group="procedures",
         title="Inspect PDFs",
         effect="Reports pages, text, tables and duplicates for a folder of procedure PDFs. Numbers and file names "
         "only, so the report can be shared. Stores nothing.",
@@ -1028,7 +1159,8 @@ CATALOGUE: tuple[Command, ...] = (
     ),
     Command(
         id="procedures.extract",
-        area="procedures",
+        area="stores",
+        group="procedures",
         title="Extraction trial",
         effect="Extracts and redacts the PDFs' sections without storing anything, and writes the redacted text "
         f"to read. That text is procedure content. {KEEP_LOCAL}",
@@ -1042,7 +1174,8 @@ CATALOGUE: tuple[Command, ...] = (
     ),
     Command(
         id="procedures.snapshot",
-        area="procedures",
+        area="stores",
+        group="procedures",
         title="Snapshot",
         effect="Extracts, redacts and stores the PDFs and their sections as a new snapshot, and prints its ref. "
         "With a previous snapshot, unchanged PDFs aren't read again.",
@@ -1062,18 +1195,19 @@ CATALOGUE: tuple[Command, ...] = (
         summarize=_printed(r"^snapshot: (\S+)"),
         action="Take the snapshot",
         next=(
-            Next("Build its LightRAG store", "procedures.build", lambda job: {"procedures": job.summary or ""}),
+            Next("Build its store", "stores.build", lambda job: {"snapshot": job.summary or ""}),
             Next(
-                "Preview adding it to a store",
-                "procedures.append",
-                lambda job: {"procedures": job.summary or "", "count_only": "on"},
+                "Plan appending it to a store",
+                "stores.append",
+                lambda job: {"snapshot": job.summary or "", "plan": "on"},
             ),
         ),
         tags=("writes the database",),
     ),
     Command(
         id="procedures.add",
-        area="procedures",
+        area="stores",
+        group="procedures",
         title="Add documents",
         effect="Makes a snapshot of the previous one's documents plus the PDFs chosen, and prints its ref. A PDF "
         "for a procedure already there becomes its new version when its dates are later. Only the chosen PDFs are "
@@ -1112,210 +1246,22 @@ CATALOGUE: tuple[Command, ...] = (
         action="Add them",
         next=(
             Next(
-                "Preview the append",
-                "procedures.append",
+                "Plan the append",
+                "stores.append",
                 lambda job: {
-                    "procedures": job.summary or "",
+                    "snapshot": job.summary or "",
                     "from_ref": (job.form or {}).get("previous", ""),
-                    "count_only": "on",
+                    "plan": "on",
                 },
             ),
-            Next("Build a new store instead", "procedures.build", lambda job: {"procedures": job.summary or ""}),
+            Next("Build a new store instead", "stores.build", lambda job: {"snapshot": job.summary or ""}),
         ),
         tags=("writes the database",),
     ),
-    Command(
-        id="procedures.build",
-        area="procedures",
-        title="Build the LightRAG store",
-        effect="Builds the graph and vectors from a snapshot's current procedures: about three gpt-5 calls per "
-        "passage, hours for a full set. It resumes: passages already in the store are skipped. Stop saves the "
-        "batch in progress before ending.",
-        module="cfr_v2.procedures",
-        fields=(
-            Field("procedures", "Snapshot", "ref", required=True, default=_latest_snapshot, choices=known_snapshots),
-            _store_field(STORE_HELP + " Created if missing."),
-            Field("concurrency", "Passages at once", "int", required=True, default=16, minimum=1, maximum=64),
-            Field(
-                "save_every",
-                "Save every … passages",
-                "int",
-                default=64,
-                minimum=1,
-                maximum=1024,
-                help="Each save rewrites the whole store, over a gigabyte late in a build. Fewer saves use far less "
-                "disk; a crash redoes the passages since the last one. 1 saves after each passage.",
-            ),
-        ),
-        check=_store_check(build=True),
-        args=lambda v, folder: [
-            "lightrag-build",
-            v["procedures"],
-            *_store_args(v),
-            "--concurrency",
-            str(v["concurrency"]),
-            *(["--save-every", str(v["save_every"])] if v.get("save_every") else []),
-        ],
-        job_title=lambda v: f"LightRAG build · {v['procedures'][:19]}…",
-        summarize=_printed(r"^(\d+ of \d+ passages in the graph; \d+ failed)"),
-        action="Build",
-        next=(
-            Next(
-                "Make a release with this snapshot",
-                page=lambda job: f"/releases?{urlencode({'snapshot': _ref_after(job, 'lightrag-build')})}#new-release",
-            ),
-            Next("Try a search", "procedures.search", lambda job: {"procedures": _ref_after(job, "lightrag-build")}),
-        ),
-        tags=("calls gpt-5", "long-running"),
-        estimate=_build_estimate,
-    ),
-    Command(
-        id="procedures.append",
-        area="procedures",
-        title="Append to the store",
-        effect="Moves a store, in place, to a later snapshot: deletes the passages it no longer holds, inserts the "
-        "new ones (about three gpt-5 calls each) and renames the folder after the new snapshot. Preview first: "
-        "counts, cost and disk, with no model calls. Stop saves what's in progress; Run Again resumes.",
-        module="cfr_v2.procedures",
-        fields=(
-            Field(
-                "from_ref",
-                "Store of",
-                "ref",
-                required=True,
-                default=_release_snapshot,
-                choices=known_snapshots,
-                help="The snapshot the store holds now. Its store is the one that changes.",
-            ),
-            Field(
-                "procedures", "New snapshot", "ref", required=True, default=_newest_snapshot, choices=known_snapshots
-            ),
-            Field("count_only", "Preview only", "check", default=True, help="Counts, cost and disk; changes nothing."),
-            Field(
-                "remove_gone",
-                "Remove passages it no longer holds",
-                "check",
-                default=True,
-                help="Superseded and left-out documents. Off is cheaper; search ignores them either way.",
-            ),
-            Field(
-                "backup",
-                "Keep a copy first",
-                "check",
-                help="Copies the store before changing it, so the old snapshot can come back. Needs its size again on disk.",
-            ),
-            Field("concurrency", "Passages at once", "int", required=True, default=16, minimum=1, maximum=64),
-            Field(
-                "save_every",
-                "Save every … passages",
-                "int",
-                default=64,
-                minimum=1,
-                maximum=1024,
-                help="Deletes count too. Each save rewrites the whole store.",
-            ),
-            _store_field("Empty: the folder of the snapshot the store holds now."),
-            Field("confirm", "I've read this: the store changes in place", "check"),
-        ),
-        check=_append_check,
-        args=lambda v, folder: [
-            "lightrag-append",
-            v["procedures"],
-            "--from",
-            v["from_ref"],
-            *_store_args(v),
-            "--concurrency",
-            str(v["concurrency"]),
-            *(["--save-every", str(v["save_every"])] if v.get("save_every") else []),
-            *_flag(v["count_only"], "--count-only"),
-            *_flag(not v["remove_gone"], "--keep-gone"),
-            *_flag(v["backup"] and not v["count_only"], "--backup"),
-            *_flag(not v["count_only"], "--in-place"),
-        ],
-        job_title=lambda v: f"Append · {v['procedures'][:19]}…" + (" · preview" if v["count_only"] else ""),
-        summarize=_printed(
-            r"^(?:preview: )?([\d,]+ new · [\d,]+ gone · .+|\d+ of \d+ passages in the graph; \d+ failed|already appended)"
-        ),
-        action="Start",
-        next=(
-            Next(
-                "Append them",
-                "procedures.append",
-                lambda job: {k: v for k, v in (job.form or {}).items() if k not in ("count_only", "confirm")},
-                when=lambda job: job.status.value == "done" and "--count-only" in job.argv,
-            ),
-            Next(
-                "Try a search",
-                "procedures.search",
-                lambda job: {"procedures": (job.form or {}).get("procedures", "")},
-                when=lambda job: job.status.value == "done" and "--in-place" in job.argv,
-            ),
-            Next(
-                "Make a release with this snapshot",
-                page=lambda job: (
-                    f"/releases?{urlencode({'snapshot': (job.form or {}).get('procedures', '')})}#new-release"
-                ),
-                when=lambda job: job.status.value == "done" and "--in-place" in job.argv,
-            ),
-        ),
-        tags=("calls gpt-5", "long-running"),
-        estimate=_append_estimate,
-        warning=IN_PLACE_WARNING,
-    ),
-    Command(
-        id="procedures.search",
-        area="procedures",
-        title="Try a search",
-        effect="Searches the LightRAG store as the router would (one gpt-5 call for keywords). It prints section "
-        f"titles, and passages if asked. {KEEP_LOCAL}",
-        module="cfr_v2.procedures",
-        fields=(
-            Field("query", "Query", required=True),
-            Field("procedures", "Snapshot", "ref", required=True, default=_release_snapshot, choices=known_snapshots),
-            _store_field(STORE_HELP),
-            Field("limit", "Results", "int", required=True, default=8, minimum=1, maximum=50),
-            Field("text", "Show the passages", "check"),
-        ),
-        args=lambda v, folder: [
-            "search",
-            v["procedures"],
-            v["query"],
-            *_store_args(v),
-            "--limit",
-            str(v["limit"]),
-            *_flag(v["text"], "--text"),
-        ],
-        job_title=lambda v: "Search",
-        check=_store_check(build=False),
-        action="Search",
-        tags=("calls gpt-5", "keep output local"),
-    ),
-    Command(
-        id="procedures.remove_store",
-        area="procedures",
-        title="Remove a store",
-        effect="Deletes a LightRAG store's folder for good. Only stores no release pins are offered: the Stores "
-        "table says why the others aren't.",
-        module="cfr_v2.procedures",
-        fields=(
-            Field("folder", "Store", "choice", required=True, choices=_removable_stores),
-            Field("confirm", "Delete it for good", "check"),
-        ),
-        check=_remove_check,
-        args=lambda v, folder: ["remove-store", v["folder"], "--yes"],
-        job_title=lambda v: f"Remove · {v['folder']}",
-        summarize=_printed(r"^removed (.+)$"),
-        action="Remove",
-        tags=("deletes files",),
-        warning=(
-            "critical",
-            "Deleting a store can't be undone.",
-            "Building it again takes hours of model calls. Remove only a store you won't go back to.",
-        ),
-    ),
+    *STORE_COMMANDS,
     Command(
         id="procedures.sources_export",
-        area="procedures",
+        area="releases",
         title="Export evidence sources",
         effect="Writes an evidence-source version, with its proposals and change log, to a workbook to edit.",
         module="cfr_v2.registry.evidence_sources",
@@ -1328,7 +1274,7 @@ CATALOGUE: tuple[Command, ...] = (
     ),
     Command(
         id="procedures.sources_import",
-        area="procedures",
+        area="releases",
         title="Import evidence sources",
         effect="Applies an edited workbook's backends, proposals and change log to its version in registry/. "
         "That changes files in the repository: review them with git diff, then commit.",
@@ -1341,7 +1287,7 @@ CATALOGUE: tuple[Command, ...] = (
     ),
     Command(
         id="procedures.sources_check",
-        area="procedures",
+        area="releases",
         title="Check evidence sources",
         effect="Validates and lints every evidence-source version in registry/. Changes nothing.",
         module="cfr_v2.registry.evidence_sources",

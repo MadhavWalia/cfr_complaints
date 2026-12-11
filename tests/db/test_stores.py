@@ -670,3 +670,48 @@ def test_the_append_plan_from_the_command_line_writes_nothing(lightrag_on, monke
         assert "no store cfr_procedures_eeeeeeeeeeee" in capsys.readouterr().err
     finally:
         db.close()
+
+
+# --- listing and deleting stores (LDR-0049 step 6) ----------------------------------------------
+
+
+def test_stores_are_listed_with_counts_and_deleted_only_when_no_release_pins_them(lightrag_on):
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.contracts import ReleaseManifest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures import corpus_passages
+    from cfr_v2.stores.build import build_store
+    from cfr_v2.stores.manage import StorePinnedError, delete_store, pinned_by, summaries
+    from tests.unit.procedures.test_lightrag import _extraction
+    from tests.unit.procedures.test_search import _corpus, _snapshot
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    ref = _snapshot(artifacts, _corpus())
+    db = Database(lightrag_on, max_connections=2)
+    try:
+        built = asyncio.run(
+            build_store(
+                ref,
+                corpus_passages(artifacts, ref),
+                db=db,
+                url=lightrag_on,
+                embedder=embedder,
+                client=FakeModelClient(responder=_extraction),
+            )
+        )
+        (summary,) = summaries(db, StoreKind.PROCEDURES)
+        assert (summary.record.name, summary.documents, summary.failed, summary.chunks) == (built.store, 2, 0, 3)
+        assert summaries(db, StoreKind.CHC) == []
+        pinning = ReleaseManifest.build(release_id="cfr-v2-test", procedure_snapshot=ref)
+        other = ReleaseManifest.build(release_id="cfr-v2-other", procedure_snapshot="sha256:" + "d" * 64)
+        assert pinned_by(summary.record, [pinning, other]) == ["cfr-v2-test"]
+        with pytest.raises(StorePinnedError, match="pinned by cfr-v2-test"):
+            delete_store(db, built.store, [pinning])
+        rows = delete_store(db, built.store, [other])
+        assert rows["lightrag_doc_status"] == 2 and rows["lightrag_doc_chunks"] == 3
+        assert StoreRecords(db).find(built.store) is None
+        with db.transaction() as tx:
+            for table in rows:
+                assert not tx.scalar(f"SELECT count(*) FROM {table} WHERE workspace = %(w)s", {"w": built.store})
+    finally:
+        db.close()

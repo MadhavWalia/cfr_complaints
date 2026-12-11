@@ -460,10 +460,10 @@ def test_a_next_step_opens_its_form_filled_in(repo, monkeypatch):
     settings = ConsoleSettings.load(repo, workspace=repo / "var")
     client = TestClient(create_app(settings), base_url="http://127.0.0.1:8765")
     snapshot = "sha256:" + "c" * 64
-    page = client.get(f"/procedures?fill=procedures.build&procedures={snapshot}").text
-    assert 'id="procedures.build" open' in page and f'value="{snapshot}"' in page
+    page = client.get(f"/stores/procedures?fill=stores.build&snapshot={snapshot}").text
+    assert 'id="stores.build" open' in page and f'value="{snapshot}"' in page
     assert 'value="16"' in page  # the other fields keep their defaults
-    assert client.get("/procedures?fill=routing.trial").status_code == 404
+    assert client.get("/stores/procedures?fill=routing.publish").status_code == 404  # another area's command
 
 
 # --- Pass 2's customer data (LDR-0037) -----------------------------------------------------------

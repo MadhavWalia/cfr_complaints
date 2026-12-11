@@ -1,7 +1,9 @@
 """The LightRAG stores (LDR-0049).
 
     python -m cfr_v2.stores setup     # the stores database, pgvector and the store records (safe to repeat)
-    python -m cfr_v2.stores list      # every store: kind, what it holds, state, embedding model
+    python -m cfr_v2.stores list      # every store: kind, state, what it holds, counts, model, pinned by
+    python -m cfr_v2.stores delete <store> --yes
+                                      # a store no release pins: its LightRAG rows and its record
     python -m cfr_v2.stores import lightrag_store_9fa877e8xxxx [--plan]
                                       # a procedure snapshot's folder store into cfr_procedures_<hash12>
     python -m cfr_v2.stores copy-ailn --workspace chc --as chc_1 [--dsn postgresql://…]
@@ -35,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup", help="create the stores database, pgvector and the store records")
     sub.add_parser("list", help="list the stores")
+    de = sub.add_parser("delete", help="delete a store no release pins")
+    de.add_argument("store")
+    de.add_argument("--yes", action="store_true", help="delete it; otherwise only say what it holds")
     imp = sub.add_parser("import", help="import a procedure snapshot's folder store into Postgres")
     imp.add_argument("folder", type=Path, help="the lightrag_store_<hash12> folder")
     imp.add_argument("--plan", action="store_true", help="say what the import would do, and write nothing")
@@ -65,16 +70,55 @@ def main(argv: list[str] | None = None) -> int:
             + f"pgvector {report.vector_version}; store records ready."
         )
         return 0
+    if args.command == "delete":
+        return run_delete_command(args.store, url, yes=args.yes)
+    from .manage import pinned_by, registry_releases, summaries
+
     db = Database(url, max_connections=1)
     try:
-        records = StoreRecords(db).list()
+        found = summaries(db)
     finally:
         db.close()
-    if not records:
+    if not found:
         print("No stores yet.")
         return 0
-    for r in records:
-        print(f"{r.name}\t{r.kind}\t{r.state}\t{r.holds}\t{r.embedding_model} ({r.embedding_dimensions})")
+    releases = registry_releases(Path("registry"))
+    for s in found:
+        r = s.record
+        pins = ", ".join(pinned_by(r, releases)) or "no release"
+        print(
+            f"{r.name}\t{r.kind}\t{r.state}\t{r.holds}\t{s.documents:,} documents, {s.failed:,} not processed,"
+            f" {s.chunks:,} chunks\t{r.embedding_model} ({r.embedding_dimensions})\tpinned by {pins}"
+        )
+    return 0
+
+
+def run_delete_command(name: str, url: str, *, yes: bool) -> int:
+    from .manage import StorePinnedError, delete_store, pinned_by, registry_releases, summaries
+    from .records import StoreNotFoundError
+
+    releases = registry_releases(Path("registry"))
+    db = Database(url, max_connections=2)
+    try:
+        found = next((s for s in summaries(db) if s.record.name == name), None)
+        if found is None:
+            print(f"error: no store named {name!r}", file=sys.stderr)
+            return 2
+        if pins := pinned_by(found.record, releases):
+            print(f"error: store {name} is pinned by {', '.join(pins)}: it stays", file=sys.stderr)
+            return 2
+        print(f"{name}: {found.documents:,} documents, {found.chunks:,} chunks ({found.record.state})")
+        if not yes:
+            print("nothing deleted: add --yes to delete it")
+            return 0
+        try:
+            rows = delete_store(db, name, releases)
+        except (StorePinnedError, StoreNotFoundError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    finally:
+        db.close()
+    print(f"deleted {name} ({sum(rows.values()):,} rows)")
     return 0
 
 

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{# Stores (LDR-0049): DLS Navigational Tabs, a tab per kind of store. A tab: what the kind is for, its
+   stores in Postgres, then its commands (the Procedures tab starts with the PDF steps), then its jobs. #}
+{% block main %}
+<div class="head"><h1>{{ title }}</h1></div>
+<p class="lede muted">{{ plan }}</p>
+<nav class="filters tabs" aria-label="Kinds of store">
+  {% for k in tabs %}<a href="/stores/{{ k.key }}"{% if tab.key == k.key %} aria-current="page"{% endif %}>{{ k.tab }}</a>{% endfor %}
+</nav>
+<p class="lede-sm">{{ tab.does }}</p>
+
+<section class="section" aria-labelledby="stores-h">
+  <h2 id="stores-h">{{ tab.tab }} stores</h2>
+  {% if problem %}
+  <div class="notice caution" role="status"><strong>The stores can't be listed</strong><p>The console {{ problem }}</p></div>
+  {% elif rows %}
+  <div class="table-wrap">
+    <table class="stack stores">
+      <caption class="visually-hidden">{{ tab.tab }} stores in Postgres</caption>
+      <thead><tr><th scope="col">Store</th><th scope="col">State</th><th scope="col">Documents</th><th scope="col">Fingerprint</th><th scope="col">Embedded With</th><th scope="col">Pinned By</th></tr></thead>
+      <tbody>
+      {% for s in rows %}
+      <tr>
+        <td data-label="Store"><span><span class="mono">{{ s.name }}</span><span class="detail" title="{{ s.holds }}">holds <span class="mono">{{ s.holds_short }}</span></span></span></td>
+        <td data-label="State"><span>{% if s.state == "complete" %}Complete{% else %}<span class="badge caution">{{ s.state | capitalize }}</span>{% endif %}</span></td>
+        <td data-label="Documents"><span>{{ "{:,}".format(s.documents) }}<span class="detail">{{ "{:,}".format(s.chunks) }} chunks{% if s.failed %} · {{ "{:,}".format(s.failed) }} not processed{% endif %}</span></span></td>
+        <td data-label="Fingerprint"><span class="mono">{{ s.fingerprint ~ "…" if s.fingerprint else "—" }}</span></td>
+        <td data-label="Embedded with"><span><span class="nowrap">{{ s.model }}</span><span class="detail">{{ "{:,}".format(s.dimensions) }} dimensions</span></span></td>
+        <td data-label="Pinned by"><span>{% for r in s.pinned_by %}<span class="nowrap">{{ r }}</span>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</span></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty"><h3>No stores</h3><p>{{ tab.empty }}</p></div>
+  {% endif %}
+</section>
+
+{% if commands %}
+<div class="commands">
+{% for command in commands %}
+{% include "_command.html" %}
+{% endfor %}
+</div>
+{% endif %}
+
+{% if recent and tab.key == "procedures" %}
+<section class="section" aria-labelledby="recent-h">
+  <h2 id="recent-h">Recent store jobs</h2>
+  {% with jobs = recent, journal_url = "/partials/journal?area=stores" %}{% include "_journal.html" %}{% endwith %}
+</section>
+{% endif %}
+{% endblock %}
