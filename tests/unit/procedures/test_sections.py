@@ -69,7 +69,7 @@ def test_containment_never_crosses_procedures_and_unknown_text_matches_nothing()
     assert matcher.match(other) is None
     assert matcher.match({"file_path": "Fees", "content": "text from another snapshot"}) is None
     assert matcher.match({"file_path": "Fees", "content": "   "}) is None
-    assert matcher.counts[Match.NONE] == 3
+    assert (matcher.counts[Match.NONE], matcher.counts[Match.EMPTY]) == (2, 1)
 
 
 def test_both_sides_are_cleaned_as_lightrag_cleans_what_it_stores():
@@ -80,3 +80,28 @@ def test_both_sides_are_cleaned_as_lightrag_cleans_what_it_stores():
     stored = "Procedure: Odd\nSection: Bell\n\nRing the bell & wait."
     assert matcher.match({"file_path": "Odd", "content": stored}) is passage
     assert matcher.counts[Match.EXACT] == 1
+
+
+def test_a_piece_cut_inside_a_character_still_finds_its_section():
+    """LightRAG cuts long sections by tokens; a cut inside a multi-byte character leaves U+FFFD at the
+    edges of both pieces."""
+    quoted = _document("Quotes", [("Long", "He said “wait” " * 30)])
+    (passage,) = [Passage(quoted, s) for s in quoted.sections]
+    matcher = SectionMatcher([passage])
+    chunk_id = f"{procedure_id(quoted.source_sha256)}-chunk-001"
+    middle = passage.text[40:200]
+    assert matcher.match({"chunk_id": chunk_id, "content": "�" + middle + "��"}) is passage
+    assert matcher.counts[Match.CONTAINED] == 1
+
+
+def test_why_a_chunk_matches_nothing_is_counted():
+    matcher = SectionMatcher(PASSAGES)
+    fees = f"{procedure_id(FEES.source_sha256)}-chunk-009"
+    assert matcher.match({"chunk_id": fees, "content": "not in any section"}) is None
+    assert matcher.match({"chunk_id": "p-ffffffffffffffff-chunk-000", "file_path": "Gone", "content": "x"}) is None
+    assert matcher.match({"chunk_id": fees, "content": ""}) is None
+    assert (matcher.counts[Match.NONE], matcher.counts[Match.UNKNOWN_PROCEDURE], matcher.counts[Match.EMPTY]) == (
+        1,
+        1,
+        1,
+    )

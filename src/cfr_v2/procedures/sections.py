@@ -10,7 +10,9 @@ section, pages or dates, so a hit is matched to the pinned snapshot's passages:
 3. **By containment**: a section LightRAG cut in two (a single block too long for one chunk, in an
    imported store) gives chunks that are parts of a passage. The procedure comes from the chunk id
    (``p-<sha16>-chunk-NNN``) or, failing that, from ``file_path`` (the procedure's name); the
-   passage of that procedure containing the chunk's text is the hit.
+   passage of that procedure containing the chunk's text is the hit. LightRAG cuts by tokens, and a
+   cut inside a multi-byte character (a curly quote, a dash) leaves a replacement character (U+FFFD)
+   at the edge of each piece, so those are ignored at a piece's ends.
 
 A chunk that matches none of these is dropped by the caller and counted. No model call; no LightRAG
 import, so tests need neither.
@@ -47,7 +49,12 @@ class Match(StrEnum):
     PASSAGE_ID = "passage_id"
     EXACT = "exact"
     CONTAINED = "contained"
-    NONE = "none"
+    NONE = "none"  # its procedure is in the snapshot, its text in none of the procedure's sections
+    UNKNOWN_PROCEDURE = "unknown_procedure"  # neither its chunk id nor its name is a procedure of the snapshot
+    EMPTY = "empty"
+
+
+CUT = "\ufffd"  # what decoding half a multi-byte character gives
 
 
 def cleaned(text: str) -> str:
@@ -90,7 +97,7 @@ class SectionMatcher:
             return self._by_id[file_path], Match.PASSAGE_ID
         content = cleaned(str(chunk.get("content") or ""))
         if not content:
-            return None, Match.NONE
+            return None, Match.EMPTY
         exact = self._by_text.get(_digest(content))
         if exact is not None:
             return exact, Match.EXACT
@@ -98,7 +105,10 @@ class SectionMatcher:
         candidates = self._by_procedure.get(of.group(1), []) if of else []
         if not candidates:
             candidates = self._by_name.get(file_path, [])
+        if not candidates:
+            return None, Match.UNKNOWN_PROCEDURE
+        piece = content.strip(CUT).strip() or content
         for passage, text in candidates:
-            if content in text:
+            if piece in text:
                 return passage, Match.CONTAINED
         return None, Match.NONE

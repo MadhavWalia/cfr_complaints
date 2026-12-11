@@ -366,8 +366,14 @@ async def _verify(
     for key, chunk in source.kv["text_chunks"].items():
         matcher.match({"chunk_id": key, "content": chunk.get("content"), "file_path": chunk.get("file_path")})
     sections = {str(m): n for m, n in matcher.counts.items()}
-    if unmatched := matcher.counts.get(Match.NONE, 0):
-        problems.append(f"{unmatched} chunks are no section of snapshot {source.path.name}'s procedures")
+    reasons = {
+        Match.NONE: "their procedure is in the snapshot but their text is in none of its sections",
+        Match.UNKNOWN_PROCEDURE: "their procedure isn't in the snapshot",
+        Match.EMPTY: "they have no text",
+    }
+    for how, why in reasons.items():
+        if n := matcher.counts.get(how, 0):
+            problems.append(f"{n} chunks are no section of the snapshot: {why}")
     tracker.advance(1)
     return problems, sections
 
