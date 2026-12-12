@@ -91,3 +91,16 @@ def test_the_queue_gauge_is_never_summed_across_processes():
 def test_the_two_dashboards_link_to_each_other():
     assert DASHBOARDS["cfr-overview"]["links"][0]["url"] == f"/d/{DASHBOARDS['cfr-pipeline']['uid']}"
     assert DASHBOARDS["cfr-pipeline"]["links"][0]["url"] == f"/d/{DASHBOARDS['cfr-overview']['uid']}"
+
+
+def test_store_panels_follow_the_kind_picker_and_the_store_picker_where_a_store_is_known():
+    """LDR-0051: one Stores dashboard for procedures and CHC, filtered by its Kind and Store variables."""
+    names = {v["name"] for v in DASHBOARDS["cfr-overview"]["templating"]["list"]}
+    assert names == {"kind", "store"}
+    for panel, target in _targets("cfr-overview"):
+        query = target.get("expr") or target.get("query") or ""
+        if "cfr_stores_" in query or ("stores." in query and target.get("queryType") == "traceql"):
+            follows = "$kind" in query or "$store" in query
+            assert follows, panel["title"]
+        if "cfr_stores_documents" in query or 'name = "stores.build.' in query:
+            assert "$kind" in query and "$store" in query, panel["title"]

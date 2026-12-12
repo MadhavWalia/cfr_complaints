@@ -1,11 +1,11 @@
 {
   "uid": "cfr-overview",
-  "title": "CFR LightRAG build",
+  "title": "CFR stores",
   "tags": [
     "cfr"
   ],
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": true,
   "refresh": "30s",
   "time": {
@@ -14,16 +14,82 @@
   },
   "timezone": "browser",
   "templating": {
-    "list": []
+    "list": [
+      {
+        "name": "kind",
+        "label": "Kind",
+        "type": "custom",
+        "query": "procedures,chc",
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": false,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "All",
+            "value": "$__all"
+          },
+          {
+            "selected": false,
+            "text": "procedures",
+            "value": "procedures"
+          },
+          {
+            "selected": false,
+            "text": "chc",
+            "value": "chc"
+          }
+        ]
+      },
+      {
+        "name": "store",
+        "label": "Store",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(cfr_stores_documents{kind=~\"$kind\"}, store)",
+        "query": {
+          "query": "label_values(cfr_stores_documents{kind=~\"$kind\"}, store)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "qryType": 1
+        },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": false,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      }
+    ]
   },
   "annotations": {
     "list": []
   },
+  "links": [
+    {
+      "title": "CFR pipeline",
+      "type": "link",
+      "url": "/d/cfr-pipeline",
+      "icon": "dashboard"
+    }
+  ],
   "panels": [
     {
       "id": 1,
-      "title": "Build",
       "type": "row",
+      "title": "Build or append: the store's documents",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -35,7 +101,7 @@
     },
     {
       "id": 2,
-      "title": "In the graph",
+      "title": "Processed",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -54,11 +120,12 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(cfr_stores_documents{status=\"processed\"})",
-          "legendFormat": "__auto",
+          "expr": "max by (store) (cfr_stores_documents{status=\"processed\", kind=~\"$kind\", store=~\"$store\"})",
+          "legendFormat": "{{store}}",
           "range": true
         }
       ],
+      "description": "After each batch of the store's build or append.",
       "options": {
         "graphMode": "area",
         "reduceOptions": {
@@ -89,8 +156,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(cfr_stores_documents{status=\"failed\"})",
-          "legendFormat": "__auto",
+          "expr": "max by (store) (cfr_stores_documents{status=\"failed\", kind=~\"$kind\", store=~\"$store\"})",
+          "legendFormat": "{{store}}",
           "range": true
         }
       ],
@@ -124,8 +191,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(cfr_stores_documents{status=\"queued\"})",
-          "legendFormat": "__auto",
+          "expr": "max by (store) (cfr_stores_documents{status=\"queued\", kind=~\"$kind\", store=~\"$store\"})",
+          "legendFormat": "{{store}}",
           "range": true
         }
       ],
@@ -140,7 +207,7 @@
     },
     {
       "id": 5,
-      "title": "Batch time",
+      "title": "Batch time (median)",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -159,23 +226,23 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_bucket\", stage=\"batch\"}[30m])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_bucket\", stage=\"batch\", kind=~\"$kind\", store=~\"$store\"}[30m])))",
           "legendFormat": "__auto",
           "range": true
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
       "options": {
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
           ]
         }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
       }
     },
     {
@@ -200,15 +267,16 @@
             "uid": "prometheus"
           },
           "expr": "sum by (stage, outcome, status) (increase({__name__=~\"cfr_llm_retries(_total)?\"}[5m]))",
-          "legendFormat": "{{stage}} {{outcome}} {{status}}"
+          "legendFormat": "{{stage}} {{outcome}} {{status}}",
+          "range": true
         }
       ],
-      "description": "Attempts that failed and were tried again, by chat or embedding, failure and HTTP status. From the cfr.llm.retries metric, so it doesn't depend on logs reaching Loki."
+      "description": "Attempts that failed and were tried again, by chat or embedding, failure and HTTP status: every cfr model call, not only the stores'. From the cfr.llm.retries metric, so it doesn't depend on logs reaching Loki."
     },
     {
       "id": 7,
-      "title": "Where the time goes",
       "type": "row",
+      "title": "Where a build's time goes",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -239,12 +307,12 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (stage) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_sum\", stage!=\"batch\"}[5m])) * 60",
+          "expr": "sum by (stage) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_sum\", stage!~\"batch|snapshot|redaction|search\", kind=~\"$kind\", store=~\"$store\"}[5m])) * 60",
           "legendFormat": "{{stage}}",
           "range": true
         }
       ],
-      "description": "Above 60 means calls overlapping. flush includes its embedding calls.",
+      "description": "Above 60 means calls overlapping. flush includes its embedding calls; copy and delete are an append's.",
       "fieldConfig": {
         "defaults": {
           "unit": "s"
@@ -273,7 +341,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_bucket\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_bucket\", stage!~\"batch|snapshot|redaction|search\", kind=~\"$kind\", store=~\"$store\"}[5m])))",
           "legendFormat": "{{stage}}",
           "range": true
         }
@@ -287,8 +355,8 @@
     },
     {
       "id": 10,
-      "title": "Traces: click a trace id to open it",
       "type": "row",
+      "title": "Snapshots and searches",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -300,64 +368,69 @@
     },
     {
       "id": 11,
-      "title": "Batches",
-      "type": "table",
+      "title": "Redactions per minute",
+      "type": "timeseries",
       "datasource": {
-        "type": "tempo",
-        "uid": "tempo"
+        "type": "prometheus",
+        "uid": "prometheus"
       },
       "gridPos": {
         "x": 0,
         "y": 16,
         "w": 8,
-        "h": 9
+        "h": 8
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "tempo",
-            "uid": "tempo"
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "queryType": "traceql",
-          "query": "{ name = \"stores.build.batch\" }",
-          "limit": 30,
-          "tableType": "traces"
+          "expr": "sum by (kind, outcome) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_count\", stage=\"redaction\", kind=~\"$kind\"}[5m])) * 60",
+          "legendFormat": "{{kind}} {{outcome}}",
+          "range": true
         }
-      ]
+      ],
+      "description": "While a snapshot is taken: three calls per CHC article (title, section titles, text), more per procedure."
     },
     {
       "id": 12,
-      "title": "Slow flushes (over 30s)",
-      "type": "table",
+      "title": "Search time, p95",
+      "type": "timeseries",
       "datasource": {
-        "type": "tempo",
-        "uid": "tempo"
+        "type": "prometheus",
+        "uid": "prometheus"
       },
       "gridPos": {
         "x": 8,
         "y": 16,
         "w": 8,
-        "h": 9
+        "h": 8
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "tempo",
-            "uid": "tempo"
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "queryType": "traceql",
-          "query": "{ name = \"stores.build.flush\" && duration > 30s }",
-          "limit": 30,
-          "tableType": "spans"
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_bucket\", stage=\"search\", kind=~\"$kind\", store=~\"$store\"}[15m])))",
+          "legendFormat": "{{kind}}",
+          "range": true
         }
       ],
-      "description": "One row per matching span, with its own duration. Click the trace id to open the batch it belongs to."
+      "description": "Searches in long-running processes: C04's in the worker. A console search ends before a rate can be taken; it is listed under Searches.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
     },
     {
       "id": 13,
-      "title": "Failed, slow or queued calls",
+      "title": "Snapshot runs",
       "type": "table",
       "datasource": {
         "type": "tempo",
@@ -367,6 +440,48 @@
         "x": 16,
         "y": 16,
         "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name =~ \"stores.snapshot.*\" && span.cfr.kind =~ \"$kind\" }",
+          "limit": 30,
+          "tableType": "spans"
+        }
+      ],
+      "description": "One trace per snapshot taken or added to: its ref, documents, reused, left out (failed) and redaction calls. Its redactions aren't nested under it."
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "Traces: click a trace id to open it",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 15,
+      "title": "Batches",
+      "type": "table",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 8,
         "h": 9
       },
       "targets": [
@@ -377,28 +492,143 @@
             "uid": "tempo"
           },
           "queryType": "traceql",
-          "query": "{ name = \"llm.call\" && (span.cfr.outcome != \"ok\" || duration > 60s || span.cfr.queue_wait_sec > 5) }",
+          "query": "{ name = \"stores.build.batch\" && span.cfr.kind =~ \"$kind\" && span.cfr.store =~ \"$store\" }",
+          "limit": 30,
+          "tableType": "traces"
+        }
+      ],
+      "description": "A trace per batch of a build or append, with its model calls, embeddings and flushes inside."
+    },
+    {
+      "id": 16,
+      "title": "Slow flushes (over 30s)",
+      "type": "table",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 25,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"stores.build.flush\" && span.cfr.kind =~ \"$kind\" && span.cfr.store =~ \"$store\" && duration > 30s }",
+          "limit": 30,
+          "tableType": "spans"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Failed, slow or queued calls",
+      "type": "table",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 25,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"llm.call\" && span.cfr.program =~ \"stores.$kind.*\" && (span.cfr.outcome != \"ok\" || duration > 60s || span.cfr.queue_wait_sec > 5) }",
           "limit": 30,
           "tableType": "spans"
         }
       ],
-      "description": "One row per matching span, with its own duration. Click the trace id to open the batch it belongs to."
+      "description": "Model and embedding calls for the stores of the kind chosen (not filtered by store). One row per matching span, with its own duration. Click the trace id to open the batch it belongs to."
     },
     {
-      "id": 14,
-      "title": "Logs",
+      "id": 18,
+      "title": "Searches",
+      "type": "table",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"stores.search\" && span.cfr.kind =~ \"$kind\" && span.cfr.store =~ \"$store\" }",
+          "limit": 30,
+          "tableType": "spans"
+        }
+      ],
+      "description": "Every search of a store, newest first, with its duration, hits and outcome (ok, blocked): the console's and the command line's too, which end too soon for the p95 above."
+    },
+    {
+      "id": 19,
+      "title": "Copies, deletes and relabels",
+      "type": "table",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 34,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name =~ \"stores.(copy|delete|relabel|append.copy|append.delete)\" && span.cfr.store =~ \"$store\" }",
+          "limit": 30,
+          "tableType": "spans"
+        }
+      ],
+      "description": "Store jobs and an append's first steps, with their outcome: ok, refused, asked, pinned, not_found."
+    },
+    {
+      "id": 20,
       "type": "row",
+      "title": "Logs",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 43,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 15,
+      "id": 21,
       "title": "Warnings and errors",
       "type": "logs",
       "datasource": {
@@ -407,7 +637,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 44,
         "w": 12,
         "h": 10
       },
@@ -431,8 +661,8 @@
       }
     },
     {
-      "id": 16,
-      "title": "Build progress",
+      "id": 22,
+      "title": "Progress",
       "type": "logs",
       "datasource": {
         "type": "loki",
@@ -440,7 +670,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 26,
+        "y": 44,
         "w": 12,
         "h": 10
       },
@@ -462,14 +692,6 @@
         "sortOrder": "Descending",
         "enableLogDetails": true
       }
-    }
-  ],
-  "links": [
-    {
-      "title": "CFR pipeline",
-      "type": "link",
-      "url": "/d/cfr-pipeline",
-      "icon": "dashboard"
     }
   ]
 }
