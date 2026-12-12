@@ -671,6 +671,48 @@ def test_a_copied_store_is_relabelled_but_a_procedure_store_isnt(stores_db):
         db.close()
 
 
+def test_relabel_delete_and_copy_from_the_command_line_each_send_a_span(
+    stores_db, monkeypatch, tmp_path, spans, capsys, caplog
+):
+    """LDR-0051: a trace per relabel, delete and copy, with the store, its kind and the outcome; their logs too."""
+    from cfr_v2.stores.__main__ import main
+
+    db = Database(stores_db, max_connections=1)
+    try:
+        records = StoreRecords(db)
+        records.create(_record("chc_1", kind=StoreKind.CHC, holds="another system's store chc"))
+        records.create(_record())
+    finally:
+        db.close()
+    monkeypatch.setenv("CFR_STORES_DATABASE_URL", stores_db)
+    monkeypatch.chdir(tmp_path)  # no releases: nothing pinned
+    caplog.set_level("INFO", logger="cfr_v2.stores")
+    assert main(["relabel", "chc_1", "help-center articles, copied"]) == 0
+    assert main(["relabel", "cfr_procedures_9fa877e80000", "anything"]) == 2
+    assert main(["delete", "nowhere"]) == 2
+    assert main(["delete", "chc_1"]) == 0
+    assert main(["delete", "chc_1", "--yes"]) == 0
+    assert main(["copy-ailn", "--workspace", "chc", "--as", "Not A Name"]) == 2  # refused before connecting
+    capsys.readouterr()
+
+    def outcomes(name):
+        return [
+            (s.attributes["cfr.store"], s.attributes.get("cfr.kind"), s.attributes["cfr.outcome"])
+            for s in sorted(spans.get_finished_spans(), key=lambda s: s.start_time)
+            if s.name == name and s.parent is None
+        ]
+
+    assert outcomes("stores.relabel") == [("chc_1", "chc", "ok"), ("cfr_procedures_9fa877e80000", None, "refused")]
+    assert outcomes("stores.delete") == [
+        ("nowhere", None, "not_found"),
+        ("chc_1", "chc", "asked"),
+        ("chc_1", "chc", "ok"),
+    ]
+    assert outcomes("stores.copy") == [("Not A Name", "chc", "refused")]
+    assert "stores: chc_1 relabelled" in caplog.text and "stores: deleted chc_1" in caplog.text
+    assert "anything" not in caplog.text  # a label isn't logged
+
+
 def _chc_snapshot(artifacts, folder, articles):
     """A CHC snapshot (LDR-0050) of invented articles: {path: (title, url, [(section, text)])}."""
     import json

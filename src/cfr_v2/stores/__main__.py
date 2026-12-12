@@ -28,10 +28,13 @@ import sys
 from pathlib import Path
 
 from cfr_v2.state import Database
+from cfr_v2.telemetry import get_logger, set_attributes, span
 
 from .records import StoreKind, StoreRecords
 from .settings import stores_url
 from .setup import setup
+
+logger = get_logger("cfr_v2.stores.cli")  # not __name__: run as -m, that is "__main__", outside cfr_v2's logging
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -83,16 +86,7 @@ def run_command(args: argparse.Namespace) -> int:
         )
         return 0
     if args.command == "relabel":
-        db = Database(url, max_connections=1)
-        try:
-            record = StoreRecords(db).set_holds(args.store, args.holds)
-        except (ValueError, LookupError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        finally:
-            db.close()
-        print(f"{record.name} now holds {record.holds}")
-        return 0
+        return run_relabel_command(args.store, args.holds, url)
     if args.command == "delete":
         return run_delete_command(args.store, url, yes=args.yes)
     from .manage import pinned_by, registry_releases, summaries
@@ -116,31 +110,63 @@ def run_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_relabel_command(name: str, holds: str, url: str) -> int:
+    """A span per relabel (LDR-0051): the store, its kind and the outcome; never the label."""
+    db = Database(url, max_connections=1)
+    with span("stores.relabel", new_trace=True, store=name, outcome="failed") as relabel_span:
+        try:
+            record = StoreRecords(db).set_holds(name, holds)
+        except (ValueError, LookupError) as exc:
+            set_attributes(relabel_span, outcome="refused")
+            logger.warning("stores: %s not relabelled: %s", name, type(exc).__name__)
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        finally:
+            db.close()
+        set_attributes(relabel_span, kind=str(record.kind), outcome="ok")
+    logger.info("stores: %s relabelled", name)
+    print(f"{record.name} now holds {record.holds}")
+    return 0
+
+
 def run_delete_command(name: str, url: str, *, yes: bool) -> int:
+    """A span per delete (LDR-0051): the store, its kind, documents and rows deleted, and the outcome:
+    ok, asked (no --yes: only said what it holds), pinned or not_found."""
     from .manage import StorePinnedError, delete_store, pinned_by, registry_releases, summaries
     from .records import StoreNotFoundError
 
     releases = registry_releases(Path("registry"))
     db = Database(url, max_connections=2)
-    try:
-        found = next((s for s in summaries(db) if s.record.name == name), None)
-        if found is None:
-            print(f"error: no store named {name!r}", file=sys.stderr)
-            return 2
-        if pins := pinned_by(found.record, releases):
-            print(f"error: store {name} is pinned by {', '.join(pins)}: it stays", file=sys.stderr)
-            return 2
-        print(f"{name}: {found.documents:,} documents, {found.chunks:,} chunks ({found.record.state})")
-        if not yes:
-            print("nothing deleted: add --yes to delete it")
-            return 0
+    with span("stores.delete", new_trace=True, store=name, outcome="failed") as delete_span:
         try:
-            rows = delete_store(db, name, releases)
-        except (StorePinnedError, StoreNotFoundError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-    finally:
-        db.close()
+            found = next((s for s in summaries(db) if s.record.name == name), None)
+            if found is None:
+                set_attributes(delete_span, outcome="not_found")
+                logger.warning("stores: no store %s to delete", name)
+                print(f"error: no store named {name!r}", file=sys.stderr)
+                return 2
+            set_attributes(delete_span, kind=str(found.record.kind), documents=found.documents)
+            if pins := pinned_by(found.record, releases):
+                set_attributes(delete_span, outcome="pinned")
+                logger.warning("stores: %s is pinned by %d releases: not deleted", name, len(pins))
+                print(f"error: store {name} is pinned by {', '.join(pins)}: it stays", file=sys.stderr)
+                return 2
+            print(f"{name}: {found.documents:,} documents, {found.chunks:,} chunks ({found.record.state})")
+            if not yes:
+                set_attributes(delete_span, outcome="asked")
+                print("nothing deleted: add --yes to delete it")
+                return 0
+            try:
+                rows = delete_store(db, name, releases)
+            except (StorePinnedError, StoreNotFoundError) as exc:
+                set_attributes(delete_span, outcome="pinned" if isinstance(exc, StorePinnedError) else "not_found")
+                logger.warning("stores: %s not deleted: %s", name, type(exc).__name__)
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+        finally:
+            db.close()
+        set_attributes(delete_span, deleted=sum(rows.values()), outcome="ok")
+    logger.info("stores: deleted %s (%d rows)", name, sum(rows.values()))
     print(f"deleted {name} ({sum(rows.values()):,} rows)")
     return 0
 
@@ -179,24 +205,29 @@ def run_copy_command(workspace: str, target: str, dsn: str | None, url: str) -> 
     source = dsn or DEFAULT_AILN_DSN
     print(f"copying AILN's {workspace} from {mask(source)} into {target} …", flush=True)
     db = Database(url, max_connections=2)
-    try:
-        report = model_loop().run(
-            copy_from_ailn(
-                workspace,
-                target,
-                source_dsn=source,
-                db=db,
-                url=url,
-                embedder=_LazyEmbedder(),
-                client=_NoModelCalls(),
-                progress=lambda table, n: print(f"  {table}: {n:,} rows", flush=True),
+    # A span per copy (LDR-0051): the store made, documents copied, outcome; never the source's address
+    with span("stores.copy", new_trace=True, store=target, kind=str(StoreKind.CHC), outcome="failed") as copy_span:
+        try:
+            report = model_loop().run(
+                copy_from_ailn(
+                    workspace,
+                    target,
+                    source_dsn=source,
+                    db=db,
+                    url=url,
+                    embedder=_LazyEmbedder(),
+                    client=_NoModelCalls(),
+                    progress=lambda table, n: print(f"  {table}: {n:,} rows", flush=True),
+                )
             )
-        )
-    except (CopyRefusedError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    finally:
-        db.close()
+        except (CopyRefusedError, ValueError) as exc:
+            set_attributes(copy_span, outcome="refused")
+            logger.warning("stores: %s not copied: %s", target, type(exc).__name__)
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        finally:
+            db.close()
+        set_attributes(copy_span, documents=report.rows.get("lightrag_doc_status"), outcome="ok")
     print(f"complete: {report.store} in {report.seconds}s, fingerprint {report.fingerprint}")
     for table, columns in report.dropped_columns.items():
         print(f"  not copied, {table}: {', '.join(columns)}")
