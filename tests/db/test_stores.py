@@ -788,6 +788,9 @@ def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snap
 
         hits = asyncio.run(search(earlier, "annual fee credits retention"))
         assert ("Annual fees", "Retention", ANNUAL[1]) in {(h.article_title, h.section_title, h.url) for h in hits}
+        searched = _one_span(spans, "stores.search", built.store).attributes
+        assert searched["cfr.outcome"] == "ok" and searched["cfr.hits"] == len(hits)
+        assert purposes >= {"stores.chc.query"}
 
         plan, _ = plan_store_append(db, earlier, chc_passages(artifacts, later), StoreKind.CHC)
         assert plan.counts() == {"new": 1, "gone": 1, "changed": 1, "unchanged": 0}

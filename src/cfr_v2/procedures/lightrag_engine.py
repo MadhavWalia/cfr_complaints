@@ -458,6 +458,16 @@ class LightRagSearch:
         raise NotImplementedError
 
     async def search(self, request: Any) -> Any:
+        """A span per search (LDR-0051), under the caller's: the store, its hits, whether a call was blocked."""
+        started = time.monotonic()
+        with span("stores.search", kind=self.llm.kind, store=self.llm.store) as search_span:
+            result = await self._search(request)
+            outcome = "blocked" if result.blocked else "ok"
+            set_attributes(search_span, hits=len(result.hits), outcome=outcome)
+        self.llm.stage("search", time.monotonic() - started, outcome)
+        return result
+
+    async def _search(self, request: Any) -> Any:
         from lightrag import QueryParam
 
         if not request.redacted:

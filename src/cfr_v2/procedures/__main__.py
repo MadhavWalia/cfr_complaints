@@ -255,22 +255,29 @@ def run_extract(args: argparse.Namespace) -> int:
 
 
 def run_snapshot(args: argparse.Namespace) -> int:
+    from cfr_v2.stores.traced import TimedMasker, finished, snapshot_run
+    from cfr_v2.telemetry import set_attributes
+
     store = _store()
     previous = load_snapshot(store, args.previous) if args.previous else None
     base = load_snapshot(store, args.add_to) if args.add_to else None
-    try:
-        result = build_snapshot(
-            _source(args),
-            store=store,
-            masker=_masker(),
-            previous=previous,
-            progress=_progress,
-            base=base,
-            leave_out=args.leave_out or (),
-        )
-    except ValueError as exc:  # a name to leave out that matches nothing: checked before anything is read
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+    masker = TimedMasker(_masker(), "procedures")
+    with snapshot_run("procedures", masker, adding=base is not None) as run_span:
+        try:
+            result = build_snapshot(
+                _source(args),
+                store=store,
+                masker=masker,
+                previous=previous,
+                progress=_progress,
+                base=base,
+                leave_out=args.leave_out or (),
+            )
+        except ValueError as exc:  # a name to leave out that matches nothing: checked before anything is read
+            set_attributes(run_span, outcome="refused")
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        finished(run_span, result.ref, result.snapshot, result.reused)
     _register(result.stored)
     print_snapshot(result)
     if result.added is not None:
@@ -423,17 +430,22 @@ def main(argv: list[str] | None = None) -> int:
     step.add_argument("--limit", type=int, default=8)
     step.add_argument("--text", action="store_true", help="print the passages too")
     args = parser.parse_args(argv)
-    runners = {"search": run_search}
-    if args.command in runners:
+    if args.command in ("snapshot", "search"):  # traces, metrics and logs to Grafana (LDR-0051)
         from cfr_v2.llm import close_model_loop
         from cfr_v2.telemetry import init_telemetry, shutdown_telemetry
 
         init_telemetry(service_name="cfr-v2-procedures")
         try:
-            return runners[args.command](args)
+            return run_command(parser, args)
         finally:
             close_model_loop()
             shutdown_telemetry()
+    return run_command(parser, args)
+
+
+def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    if args.command == "search":
+        return run_search(args)
     if args.command == "snapshot":
         if args.add_to:
             if not args.paths:

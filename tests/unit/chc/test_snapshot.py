@@ -119,7 +119,7 @@ def test_adding_files_replaces_by_url_keeps_the_rest_and_leaves_out_by_url_or_pa
         )
 
 
-def test_snapshot_add_and_show_on_the_command_line(folder, tmp_path, monkeypatch, capsys):
+def test_snapshot_add_and_show_on_the_command_line(folder, tmp_path, monkeypatch, capsys, spans):
     store = InMemoryArtifactStore()
     registered = []
     monkeypatch.setattr(cli, "_store", lambda: store)
@@ -138,3 +138,20 @@ def test_snapshot_add_and_show_on_the_command_line(folder, tmp_path, monkeypatch
     assert "2 articles, 2 sections, 0 left out" in capsys.readouterr().out
     assert cli.main(["add", ref, str(tmp_path / "missing.json")]) == 2
     assert cli.main(["add", ref, str(extra), "--leave-out", "nowhere"]) == 2
+    # LDR-0051: a trace per run, its counts and its redaction calls; nothing nested under it
+    runs = {s.name: [] for s in spans.get_finished_spans()}
+    for s in spans.get_finished_spans():
+        runs[s.name].append(dict(s.attributes))
+    (taken,) = runs["stores.snapshot"]
+    assert taken == {
+        "cfr.kind": "chc",
+        "cfr.outcome": "ok",
+        "cfr.snapshot": ref,
+        "cfr.documents": 2,
+        "cfr.reused": 0,
+        "cfr.failed": 2,
+        "cfr.redaction_calls": 6,  # two articles: title, a section's title and its text
+    }
+    added, refused = runs["stores.snapshot.add"]  # the missing file is refused before a run starts
+    assert (added["cfr.outcome"], added["cfr.documents"], refused["cfr.outcome"]) == ("ok", 2, "refused")
+    assert all(s.parent is None for s in spans.get_finished_spans() if s.name.startswith("stores.snapshot"))

@@ -85,7 +85,7 @@ class FakeRag:
         return {"data": {"chunks": self.chunks}}
 
 
-def test_a_search_cites_article_section_and_url_at_most_so_many_per_article():
+def test_a_search_cites_article_section_and_url_at_most_so_many_per_article(spans):
     chunks = [
         {"content": PASSAGES[0].text, "file_path": LATE.key},
         {"content": "Waive once", "chunk_id": f"{article_id(LATE.key)}-chunk-000"},  # the same section, cut
@@ -102,5 +102,7 @@ def test_a_search_cites_article_section_and_url_at_most_so_many_per_article():
         ("Annual fees", "When", None, 5),
     ]
     assert found.hits[0].text == "Waive once a year." and found.hits[1].article_key == "Cards/annual.json"
+    (searched,) = [dict(s.attributes) for s in spans.get_finished_spans() if s.name == "stores.search"]
+    assert searched == {"cfr.kind": "procedures", "cfr.store": "none", "cfr.hits": 2, "cfr.outcome": "ok"}  # unopened
     with pytest.raises(Exception, match="redacted"):
         asyncio.run(search.search(ChcSearchRequest(query="late fee", redacted=False)))

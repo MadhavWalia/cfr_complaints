@@ -138,28 +138,36 @@ def print_snapshot(result) -> None:
 
 
 def run_snapshot(args: argparse.Namespace) -> int:
+    from cfr_v2.stores.traced import TimedMasker, finished, snapshot_run
+    from cfr_v2.telemetry import set_attributes
+
     from .snapshot import FolderArticles, GivenArticles, build_chc_snapshot, load_chc_snapshot
 
     store = _store()
-    try:
-        if args.command == "add":
-            missing = [str(p) for p in args.files if not p.is_file()]
-            if missing:
-                print(f"error: no file at {', '.join(missing)}", file=sys.stderr)
-                return 2
-            source = GivenArticles({p.name: p.read_bytes() for p in args.files})
-            base = load_chc_snapshot(store, args.snapshot)
-            result = build_chc_snapshot(
-                source, store=store, masker=_masker(), base=base, leave_out=args.leave_out or (), progress=_progress
-            )
-        else:
-            previous = load_chc_snapshot(store, args.previous) if args.previous else None
-            result = build_chc_snapshot(
-                FolderArticles(args.folder), store=store, masker=_masker(), previous=previous, progress=_progress
-            )
-    except ValueError as exc:  # a name to leave out that matches nothing: checked before anything is read
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+    if args.command == "add":
+        missing = [str(p) for p in args.files if not p.is_file()]
+        if missing:
+            print(f"error: no file at {', '.join(missing)}", file=sys.stderr)
+            return 2
+    masker = TimedMasker(_masker(), "chc")
+    with snapshot_run("chc", masker, adding=args.command == "add") as run_span:
+        try:
+            if args.command == "add":
+                source = GivenArticles({p.name: p.read_bytes() for p in args.files})
+                base = load_chc_snapshot(store, args.snapshot)
+                result = build_chc_snapshot(
+                    source, store=store, masker=masker, base=base, leave_out=args.leave_out or (), progress=_progress
+                )
+            else:
+                previous = load_chc_snapshot(store, args.previous) if args.previous else None
+                result = build_chc_snapshot(
+                    FolderArticles(args.folder), store=store, masker=masker, previous=previous, progress=_progress
+                )
+        except ValueError as exc:  # a name to leave out that matches nothing: checked before anything is read
+            set_attributes(run_span, outcome="refused")
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        finished(run_span, result.ref, result.snapshot, result.reused)
     _register(result.stored)
     if getattr(args, "delete_after", False):
         for path in args.files:
@@ -262,6 +270,20 @@ def main(argv: list[str] | None = None) -> int:
     cmd.add_argument("--limit", type=int, default=8)
     cmd.add_argument("--text", action="store_true", help="print the sections too (keep it local)")
     args = parser.parse_args(argv)
+    if args.command in ("snapshot", "add", "search"):  # traces, metrics and logs to Grafana (LDR-0051)
+        from cfr_v2.llm import close_model_loop
+        from cfr_v2.telemetry import init_telemetry, shutdown_telemetry
+
+        init_telemetry(service_name="cfr-v2-chc")
+        try:
+            return run_command(args)
+        finally:
+            close_model_loop()
+            shutdown_telemetry()
+    return run_command(args)
+
+
+def run_command(args: argparse.Namespace) -> int:
     if args.command == "search":
         return run_search(args)
     if args.command == "add":

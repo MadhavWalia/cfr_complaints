@@ -289,7 +289,7 @@ def test_a_failed_document_gives_a_failing_exit_code(tmp_path, monkeypatch, caps
     assert "could not prepare" in capsys.readouterr().out
 
 
-def test_a_snapshot_with_a_pdf_left_out_is_saved_and_succeeds(folder, monkeypatch, capsys):
+def test_a_snapshot_with_a_pdf_left_out_is_saved_and_succeeds(folder, monkeypatch, capsys, spans):
     """The console offers only snapshots from jobs that succeeded: a PDF left out is listed, not a failure."""
     store = InMemoryArtifactStore()
     monkeypatch.setattr(cli, "_store", lambda: store)
@@ -299,6 +299,10 @@ def test_a_snapshot_with_a_pdf_left_out_is_saved_and_succeeds(folder, monkeypatc
     assert cli.main(["snapshot", str(folder)]) == 0
     printed = capsys.readouterr().out
     assert "could not prepare (left out):\n  bad.pdf:" in printed and "\nsnapshot: sha256:" in printed
+    (run,) = [s for s in spans.get_finished_spans() if s.name == "stores.snapshot"]  # LDR-0051
+    assert run.attributes["cfr.kind"] == "procedures" and run.attributes["cfr.outcome"] == "ok"
+    assert (run.attributes["cfr.documents"], run.attributes["cfr.failed"]) == (3, 1)
+    assert run.attributes["cfr.redaction_calls"] > 0 and run.attributes["cfr.snapshot"] in printed
 
 
 def test_confluence_from_the_command_line_explains_itself(monkeypatch, capsys):

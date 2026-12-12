@@ -189,6 +189,27 @@ def span(
             raise
 
 
+@contextmanager
+def detached_span(name: str, **attributes: Any) -> Iterator[Any]:
+    """A span starting its own trace that does not become current: nothing that runs inside is
+    nested under it. For a long run of many small calls (a snapshot's thousands of redactions), whose
+    trace would otherwise be too big to open; the run's counts go on it at the end."""
+    current_span = get_tracer("cfr.pipeline").start_span(
+        name,
+        context=otel_context.Context(),
+        attributes=_allowed(attributes),
+        record_exception=False,
+        set_status_on_exception=False,
+    )
+    try:
+        yield current_span
+    except BaseException as exc:
+        mark_error(current_span, exc)
+        raise
+    finally:
+        current_span.end()
+
+
 # --- trace context across processes ---------------------------------------------
 
 
