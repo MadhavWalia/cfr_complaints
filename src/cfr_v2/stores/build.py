@@ -38,7 +38,7 @@ from typing import Any
 from cfr_v2.llm import EmbeddingClient, ModelClient
 from cfr_v2.procedures.sections import SECTION_SEPARATOR, cleaned
 from cfr_v2.state import Database
-from cfr_v2.telemetry import get_logger
+from cfr_v2.telemetry import get_logger, record_documents, record_stage, set_attributes, span
 
 from .records import StoreKind, StoreRecord, StoreRecords, StoreState, snapshot_store_name, store_fingerprint
 
@@ -246,8 +246,16 @@ async def _insert_pass(
     from cfr_v2.procedures.lightrag_engine import STUCK_BATCHES, _clear_failed, _progress
 
     ids = {d.doc_id for d in documents}
-    await _clear_failed(rag)
-    await rag.apipeline_process_enqueue_documents()  # what a halt left queued
+    labels = {"kind": llm.kind, "store": llm.store}
+    # A trace per batch (LDR-0051): a whole build would be thousands of spans, unseen until it ended
+    with span("stores.build.recover", new_trace=True, pass_no=number, **labels):
+        started = time.monotonic()
+        cleared = await _clear_failed(rag)  # LightRAG rebuilds what they touched in the graph: model calls
+        if cleared:
+            llm.stage("clear", time.monotonic() - started)
+        started = time.monotonic()
+        await rag.apipeline_process_enqueue_documents()  # what a halt left queued
+        llm.stage("drain", time.monotonic() - started)
     known = await rag.doc_status.get_docs_by_statuses(list(DocStatus))
     waiting = [d for d in documents if d.doc_id not in known]
     state = await _progress(rag, ids)
@@ -259,17 +267,29 @@ async def _insert_pass(
         len(state.failed),
     )
     stuck = 0
-    for start in range(0, len(waiting), size):
+    for batch_no, start in enumerate(range(0, len(waiting), size), start=1):
         batch = waiting[start : start + size]
         started, before = time.monotonic(), state
-        await rag.ainsert(
-            [d.text for d in batch],
-            split_by_character=SECTION_SEPARATOR,
-            split_by_character_only=True,
-            ids=[d.doc_id for d in batch],
-            file_paths=[d.name for d in batch],
-        )
-        state = await _progress(rag, ids)
+        with span(
+            "stores.build.batch", new_trace=True, pass_no=number, batch_no=batch_no, documents=len(batch), **labels
+        ) as batch_span:
+            await rag.ainsert(
+                [d.text for d in batch],
+                split_by_character=SECTION_SEPARATOR,
+                split_by_character_only=True,
+                ids=[d.doc_id for d in batch],
+                file_paths=[d.name for d in batch],
+            )
+            state = await _progress(rag, ids)
+            set_attributes(
+                batch_span,
+                processed=state.processed,
+                failed=len(state.failed),
+                queued=state.queued,
+                outcome="ok" if len(state.failed) <= len(before.failed) else "lost_documents",
+            )
+        llm.stage("batch", time.monotonic() - started)
+        record_documents(processed=state.processed, failed=len(state.failed), queued=state.queued, **labels)
         logger.info(
             "stores: [%d/%d] documents processed, %d failed; batch took %.0fs; %d model calls so far, %d blocked",
             state.processed,
@@ -292,6 +312,21 @@ async def _insert_pass(
 
 
 # --- build and append ---------------------------------------------------------------------------------
+
+
+async def _delete_documents(
+    rag: Any, doc_ids: Sequence[str], report: StoreReport, stop: threading.Event | None
+) -> bool:
+    """The documents gone or changed since the earlier snapshot; True when stopped as asked."""
+    for doc_id in doc_ids:
+        result = await rag.adelete_by_doc_id(doc_id)
+        if result.status in DELETED:
+            report.deleted += 1
+        else:
+            report.delete_failed[doc_id] = str(result.status)  # a fixed word: success, fail, …
+        if stop is not None and stop.is_set():
+            return True
+    return False
 
 
 @dataclass
@@ -402,7 +437,11 @@ async def append_store(
     if record is None or (record.state is StoreState.COPYING and record.lineage.get("copied_from") == source.name):
         if record is None:
             record = records.create(_new_record(name, to_ref, embedder, StoreState.COPYING, lineage, kind))
-        copied = copy_workspace(db, source.name, name)
+        with span("stores.append.copy", new_trace=True, kind=str(kind), store=name) as copy_span:
+            copy_started = time.monotonic()
+            copied = copy_workspace(db, source.name, name)
+            set_attributes(copy_span, documents=copied.get("lightrag_doc_status"), outcome="ok")
+        record_stage("copy", time.monotonic() - copy_started, kind=str(kind), store=name)
         record = records.set_state(name, StoreState.APPENDING)
     elif not (record.state is StoreState.APPENDING and record.lineage.get("copied_from") == source.name):
         raise BuildRefusedError(f"store {name} exists ({record.state}): it isn't this append to resume")
@@ -415,13 +454,18 @@ async def append_store(
     llm = GatewayLlm(client)
     report = StoreReport(name, StoreState.APPENDING, None, plan=plan, copied=copied)
     async with open_store_rag(record, url, embedder, llm, concurrency=concurrency) as rag:
-        for doc_id in plan.deletes:
-            result = await rag.adelete_by_doc_id(doc_id)
-            if result.status in DELETED:
-                report.deleted += 1
-            else:
-                report.delete_failed[doc_id] = str(result.status)  # a fixed word: success, fail, …
-            if stop is not None and stop.is_set():
+        if plan.deletes:
+            with span("stores.append.delete", new_trace=True, kind=str(kind), store=name) as delete_span:
+                deletes_started = time.monotonic()
+                asked = await _delete_documents(rag, plan.deletes, report, stop)
+                set_attributes(
+                    delete_span,
+                    deleted=report.deleted,
+                    failed=len(report.delete_failed),
+                    outcome="asked" if asked else "ok" if not report.delete_failed else "failed",
+                )
+            llm.stage("delete", time.monotonic() - deletes_started)
+            if asked:
                 logger.warning("stores: stopping as asked, after %d deletes; run again to resume", report.deleted)
                 report.seconds = round(time.monotonic() - started, 1)
                 return report

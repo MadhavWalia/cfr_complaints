@@ -40,10 +40,9 @@ from .sections import SectionMatcher
 
 logger = get_logger(__name__)
 
-PROGRAM_ID = "procedures.lightrag"
 PROGRAM_VERSION = "lightrag-1"
-BUILD_PURPOSE = "procedures.lightrag.index"
-QUERY_PURPOSE = "procedures.lightrag.query"
+# Model and embedding calls are tagged by the store's kind (LDR-0051): ``stores.<kind>`` for model
+# calls, ``stores.<kind>.index`` and ``stores.<kind>.query`` for embeddings.
 CHUNK_TOKENS = 2048  # above the largest passage, so a passage stays one chunk
 EMBEDDING_TOKEN_LIMIT = 8192
 LLM_TIMEOUT_SEC = 1200  # as the gateway client's deadline: it does the retrying
@@ -112,12 +111,24 @@ class GatewayLlm:
 
     def __init__(self, client: ModelClient) -> None:
         self.client = client
+        self.kind = "procedures"  # the store's, set when it is opened: its calls and metrics carry them
+        self.store = "none"
         self.calls = 0
         self.blocked = 0
         self.blocked_embeddings = 0
         self.query_embedding_calls = 0  # gateway calls for query vectors
         self.query_vector_misses = 0  # query texts a case's lookup didn't hold: should stay 0
         self.reset_timings()
+
+    def label(self, kind: str, store: str) -> None:
+        self.kind, self.store = kind, store
+
+    @property
+    def program(self) -> str:
+        return f"stores.{self.kind}"
+
+    def stage(self, stage: str, seconds: float, outcome: str = "ok") -> None:
+        record_stage(stage, seconds, outcome, kind=self.kind, store=self.store)
 
     def reset_timings(self) -> None:
         self.slowest_call = self.slowest_embedding = 0.0
@@ -132,7 +143,7 @@ class GatewayLlm:
             if m.get("role") in ("user", "assistant")
         ]
         request = ModelRequest(
-            program_id=PROGRAM_ID,
+            program_id=self.program,
             program_version=PROGRAM_VERSION,
             case_id="procedure-corpus",
             task_id="lightrag",
@@ -157,7 +168,7 @@ class GatewayLlm:
         finally:
             took = time.monotonic() - started
             self.slowest_call = max(self.slowest_call, took)
-            record_stage("model_call", took, outcome)
+            self.stage("model_call", took, outcome)
         return str(response.output["text"])
 
 
@@ -176,20 +187,20 @@ def _embedding_func(embedder: EmbeddingClient, llm: GatewayLlm):
             known = _QUERY_VECTORS.get()
             if known is None:
                 llm.query_embedding_calls += 1
-                return np.asarray(await embedder.embed(texts, purpose=QUERY_PURPOSE, redacted=True), dtype=np.float32)
+                return np.asarray(await embedder.embed(texts, purpose=f"{llm.program}.query", redacted=True), dtype=np.float32)
             missing = list(dict.fromkeys(t for t in texts if t not in known))
             if missing:  # costs a call, never a wrong vector
                 llm.query_vector_misses += len(missing)
                 llm.query_embedding_calls += 1
-                fresh = await embedder.embed(missing, purpose=QUERY_PURPOSE, redacted=True)
+                fresh = await embedder.embed(missing, purpose=f"{llm.program}.query", redacted=True)
                 known = {**known, **{t: np.asarray(v, dtype=np.float32) for t, v in zip(missing, fresh, strict=True)}}
             return np.stack([known[t] for t in texts])
         started = time.monotonic()
-        found = await embed_allowing_blocks(embedder, texts, purpose=BUILD_PURPOSE, redacted=True)
+        found = await embed_allowing_blocks(embedder, texts, purpose=f"{llm.program}.index", redacted=True)
         took = time.monotonic() - started
         llm.embedding_calls += 1
         llm.slowest_embedding = max(llm.slowest_embedding, took)
-        record_stage("embedding", took)
+        llm.stage("embedding", took)
         blocked = sum(v is None for v in found)
         if blocked:
             llm.blocked_embeddings += blocked
@@ -210,7 +221,7 @@ def _embedding_func(embedder: EmbeddingClient, llm: GatewayLlm):
     )
 
 
-def _trace_flushes(rag: Any) -> None:
+def _trace_flushes(rag: Any, llm: GatewayLlm) -> None:
     """A span around LightRAG's save after each passage: its embeddings, the storage lock they are
     made under, and the file writes. The method is private, so a version without it only loses
     this span, and it never changes what the flush does."""
@@ -221,13 +232,13 @@ def _trace_flushes(rag: Any) -> None:
 
     async def traced(*args: Any, **kwargs: Any) -> None:
         started, outcome = time.monotonic(), "failed"
-        with span("procedures.lightrag.flush") as flush_span:
+        with span("stores.build.flush", kind=llm.kind, store=llm.store) as flush_span:
             try:
                 await flush(*args, **kwargs)
                 outcome = "ok"
             finally:
                 set_attributes(flush_span, outcome=outcome)
-                record_stage("flush", time.monotonic() - started, outcome)
+                llm.stage("flush", time.monotonic() - started, outcome)
 
     rag._insert_done = traced
 
@@ -272,6 +283,7 @@ async def open_store_rag(
             f"not {embedder.model_id} ({embedder.dimensions})"
         )
     export_lightrag_environment(url)
+    llm.label(str(record.kind), record.name)
     storage = {"workspace": record.name, **STORAGES}
     async with _opened(
         root / record.name, embedder, llm, concurrency=concurrency, query_only=query_only, storage=storage
@@ -325,7 +337,7 @@ async def _opened(
     if not any(isinstance(f, NoTextInLightRagLogs) for f in lightrag_logs.filters):
         lightrag_logs.addFilter(NoTextInLightRagLogs())
     await rag.initialize_storages()
-    _trace_flushes(rag)
+    _trace_flushes(rag, llm)
     try:
         yield rag
     finally:
@@ -449,7 +461,7 @@ class LightRagSearch:
         from lightrag import QueryParam
 
         if not request.redacted:
-            raise UnredactedPayloadError(f"{PROGRAM_ID}: payload not marked redacted")
+            raise UnredactedPayloadError(f"{self.llm.program}: payload not marked redacted")
         param = QueryParam(
             mode="mix",
             chunk_top_k=CHUNKS,

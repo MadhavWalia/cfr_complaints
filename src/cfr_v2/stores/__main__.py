@@ -15,7 +15,8 @@
                                       # the later snapshot's store: a copy of the earlier one, changed
                                       # by the difference only (model calls for what changed)
 
-All use ``CFR_STORES_DATABASE_URL`` (default: the local Docker database ``cfr_stores``). ``build``
+Each sends its traces, metrics and logs as the service ``cfr-v2-stores`` (LDR-0051). All use
+``CFR_STORES_DATABASE_URL`` (default: the local Docker database ``cfr_stores``). ``build``
 and ``append`` read the snapshot's passages from the artifact store (S3 settings). ``copy-ailn`` makes
 no model call.
 """
@@ -57,6 +58,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--plan", action="store_true", help="say what would change, and write nothing")
     ap.add_argument("--concurrency", type=int, default=16, help="model calls at once (default 16)")
     args = parser.parse_args(argv)
+    from cfr_v2.llm import close_model_loop
+    from cfr_v2.telemetry import init_telemetry, shutdown_telemetry
+
+    init_telemetry(service_name="cfr-v2-stores")  # traces, metrics and logs to Grafana (LDR-0051)
+    try:
+        return run_command(args)
+    finally:
+        close_model_loop()
+        shutdown_telemetry()
+
+
+def run_command(args: argparse.Namespace) -> int:
     url = stores_url()
     if args.command in ("build", "append"):
         return run_build_command(args, url)

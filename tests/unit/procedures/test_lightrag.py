@@ -343,7 +343,7 @@ def test_tracing_flushes_is_safe_without_the_private_method():
 
     from cfr_v2.procedures.lightrag_engine import _trace_flushes
 
-    _trace_flushes(SimpleNamespace())
+    _trace_flushes(SimpleNamespace(), GatewayLlm(FakeModelClient()))
 
 
 def test_lightrag_outlasts_the_gateway_clients_own_retries():

@@ -346,31 +346,45 @@ def record_concurrency_limit(kind: str, limit: int) -> None:
         pass
 
 
-# --- procedure index builds ---------------------------------------------------------
-# Named here rather than taken from ee-logging's instruments, so a dashboard can rely on them.
+# --- store builds and searches (LDR-0051) ----------------------------------------------
+# Named here rather than taken from ee-logging's instruments, so a dashboard can rely on them. Every
+# point carries the store's ``kind`` (procedures, chc) and its name, ``store``: a handful of stores,
+# never a case. ``store`` is "none" for a LightRAG opened outside a store record (tests).
 
 
 STAGE_BUCKETS_SEC = (0.5, 1, 2, 5, 10, 20, 30, 60, 120, 240, 480, 960, 1800, 3600)
 
 
 @functools.cache
-def _build_instruments() -> tuple[Any, Any]:
-    meter = get_meter("cfr.procedures")
+def _store_instruments() -> tuple[Any, Any]:
+    meter = get_meter("cfr.stores")
     return (
         meter.create_histogram(
-            "cfr.procedures.stage.duration",
+            "cfr.stores.stage.duration",
             unit="s",
-            description="Time per build stage",
+            description="Time per stage of a store build, append or search",
             explicit_bucket_boundaries_advisory=STAGE_BUCKETS_SEC,
         ),
-        meter.create_gauge("cfr.procedures.passages", description="Passages by status in the current build"),
+        meter.create_gauge("cfr.stores.documents", description="Documents by status in the store being built"),
     )
 
 
-def record_stage(stage: str, seconds: float, outcome: str = "ok") -> None:
-    """Time spent in one stage of a build. Best-effort, like every metric here."""
+def record_stage(
+    stage: str, seconds: float, outcome: str = "ok", *, kind: str = "procedures", store: str = "none"
+) -> None:
+    """Time spent in one stage of a store's build, append or search. Best-effort, like every metric here."""
     try:
-        _build_instruments()[0].record(seconds, {"stage": stage, "outcome": outcome})
+        _store_instruments()[0].record(seconds, {"stage": stage, "outcome": outcome, "kind": kind, "store": store})
+    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+        pass
+
+
+def record_documents(*, processed: int, failed: int, queued: int, kind: str, store: str) -> None:
+    """The store's documents by status, after each batch of a build or append."""
+    try:
+        gauge = _store_instruments()[1]
+        for status, count in (("processed", processed), ("failed", failed), ("queued", queued)):
+            gauge.set(count, {"status": status, "kind": kind, "store": store})
     except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
         pass
 
@@ -387,15 +401,6 @@ def record_retry(stage: str, outcome: str, status: int | None = None) -> None:
     the HTTP status if there was one. Counted here so retries show without a log pipeline."""
     try:
         _retry_counter().add(1, {"stage": stage, "outcome": outcome, "status": str(status or "none")})
-    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
-        pass
-
-
-def record_passages(*, processed: int, failed: int, queued: int) -> None:
-    try:
-        gauge = _build_instruments()[1]
-        for status, count in (("processed", processed), ("failed", failed), ("queued", queued)):
-            gauge.set(count, {"status": status})
     except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
         pass
 

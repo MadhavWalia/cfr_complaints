@@ -63,7 +63,12 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
         "selection_status",
         "candidates",
         "model_called",
-        # procedure index builds (counts only)
+        # store builds, appends and searches (LDR-0051): the store's kind and name, counts only
+        "kind",
+        "store",
+        "documents",
+        "deleted",
+        "hits",
         "pass_no",
         "batch_no",
         "passages",
@@ -83,6 +88,9 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
 )
 
 # Every value is from a small fixed set the code chooses, never from a case: lane, stage, outcome,
-# status; program (a program id or an embedding purpose, about six), kind (chat or embedding) and
-# direction (input or output tokens) for the model-call metrics behind the pipeline dashboard.
-METRIC_LABELS: frozenset[str] = frozenset({"lane", "stage", "outcome", "status", "program", "kind", "direction"})
+# status; program (a program id or an embedding purpose, about ten), kind (chat or embedding for the
+# model-call metrics behind the pipeline dashboard; a store's kind for the store metrics), direction
+# (input or output tokens); store (a store's name: a handful, LDR-0051).
+METRIC_LABELS: frozenset[str] = frozenset(
+    {"lane", "stage", "outcome", "status", "program", "kind", "direction", "store"}
+)

@@ -54,7 +54,7 @@ def test_span_searches_list_spans_so_durations_are_the_spans_own(name):
     """As a trace table, a flush search showed each flush's whole batch: 30 minutes, not 30 seconds.
     A case run's trace starts at its admission, so it would show days of waiting in the queue."""
     for panel, target in _targets(name):
-        if target.get("queryType") == "traceql" and "procedures.lightrag.batch" not in target["query"]:
+        if target.get("queryType") == "traceql" and "stores.build.batch" not in target["query"]:
             assert target["tableType"] == "spans", panel["title"]
 
 

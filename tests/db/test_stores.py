@@ -697,7 +697,42 @@ ANNUAL = (
 TRAVEL = ("Travel", "https://help.example.com/travel", [("Notices", "Travel notices are no longer needed for cards")])
 
 
-def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snapshot(lightrag_on, tmp_path):
+def _store_spans(spans, name: str, store: str) -> list:
+    return [
+        s
+        for s in spans.get_finished_spans()
+        if s.name == name and s.attributes.get("cfr.kind") == "chc" and s.attributes.get("cfr.store") == store
+    ]
+
+
+def _one_span(spans, name: str, store: str):
+    (found,) = _store_spans(spans, name, store)
+    return found
+
+
+def _assert_store_telemetry(spans, metric_points, store: str, programs: set, purposes: set) -> None:
+    """LDR-0051: a trace per batch and per pass's recovery, labelled with the store's kind and name;
+    its stage times and documents gauge too; model and embedding calls tagged by the kind."""
+    batches = _store_spans(spans, "stores.build.batch", store)
+    assert batches and all(b.parent is None for b in batches)  # each its own trace
+    last = max(batches, key=lambda b: b.end_time).attributes
+    assert (last["cfr.processed"], last["cfr.failed"], last["cfr.queued"], last["cfr.outcome"]) == (2, 0, 0, "ok")
+    assert sum(b.attributes["cfr.documents"] for b in batches) == 2
+    assert _store_spans(spans, "stores.build.recover", store)
+    flushes = _store_spans(spans, "stores.build.flush", store)
+    assert flushes and {f.context.trace_id for f in flushes} <= {b.context.trace_id for b in batches}
+    points = metric_points()
+    gauge = {a["status"]: v for a, v in points["cfr.stores.documents"] if a["store"] == store}
+    assert gauge == {"processed": 2, "failed": 0, "queued": 0}
+    stages = {a["stage"] for a, _ in points["cfr.stores.stage.duration"] if a["store"] == store}
+    assert {"batch", "drain", "model_call", "embedding", "flush"} <= stages
+    assert all(a["kind"] == "chc" for a, _ in points["cfr.stores.stage.duration"] if a["store"] == store)
+    assert programs == {"stores.chc"} and purposes == {"stores.chc.index"}
+
+
+def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snapshot(
+    lightrag_on, tmp_path, spans, metric_points
+):
     """LDR-0050: cfr_chc_<hash12>, a document per article, a chunk per section; a hit names article,
     section and URL; a later snapshot appended to a copy; a release pinning chc_snapshot keeps it."""
     from contextlib import AsyncExitStack
@@ -713,7 +748,20 @@ def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snap
     from tests.unit.procedures.test_lightrag import _extraction
 
     artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
-    client = FakeModelClient(responder=_extraction)
+    programs, purposes = set(), set()
+
+    def extraction(request):
+        programs.add(request.program_id)
+        return _extraction(request)
+
+    embed = embedder.embed
+
+    async def embedding(texts, *, purpose, redacted):
+        purposes.add(purpose)
+        return await embed(texts, purpose=purpose, redacted=redacted)
+
+    embedder.embed = embedding
+    client = FakeModelClient(responder=extraction)
     folder = tmp_path / "articles"
     earlier = _chc_snapshot(artifacts, folder, {"Fees/late.json": LATE, "Fees/annual.json": ANNUAL})
     changed = (LATE[0], LATE[1], [("When", "Waive a late fee twice a year on request")])
@@ -729,6 +777,7 @@ def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snap
         with db.transaction() as tx:
             ids = set(tx.column("SELECT id FROM lightrag_doc_full WHERE workspace = %(w)s", {"w": built.store}))
         assert ids == {article_id(LATE[1]), article_id(ANNUAL[1])}
+        _assert_store_telemetry(spans, metric_points, built.store, programs, purposes)
 
         async def search(ref, query):
             async with AsyncExitStack() as stack:
@@ -745,6 +794,10 @@ def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snap
         appended = asyncio.run(append_store(earlier, later, chc_passages(artifacts, later), **common))
         assert appended.state is StoreState.COMPLETE and appended.store == chc_store_name(later)
         assert check_snapshot(db, StoreRecords(db).get(appended.store), chc_passages(artifacts, later)).ok
+        copy_span = _one_span(spans, "stores.append.copy", appended.store)
+        assert copy_span.attributes["cfr.outcome"] == "ok" and copy_span.attributes["cfr.documents"] == 2
+        deleted = _one_span(spans, "stores.append.delete", appended.store).attributes
+        assert (deleted["cfr.deleted"], deleted["cfr.failed"], deleted["cfr.outcome"]) == (2, 0, "ok")  # gone, changed
         assert "Notices" in {h.section_title for h in asyncio.run(search(later, "travel notices cards"))}
         with pytest.raises(ProcedureStoreError, match="no store cfr_chc_"):
             asyncio.run(search("sha256:" + "0" * 64, "anything"))

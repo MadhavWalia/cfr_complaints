@@ -54,7 +54,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(cfr_procedures_passages{status=\"processed\"})",
+          "expr": "max(cfr_stores_documents{status=\"processed\"})",
           "legendFormat": "__auto",
           "range": true
         }
@@ -89,7 +89,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(cfr_procedures_passages{status=\"failed\"})",
+          "expr": "max(cfr_stores_documents{status=\"failed\"})",
           "legendFormat": "__auto",
           "range": true
         }
@@ -124,7 +124,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(cfr_procedures_passages{status=\"queued\"})",
+          "expr": "max(cfr_stores_documents{status=\"queued\"})",
           "legendFormat": "__auto",
           "range": true
         }
@@ -159,7 +159,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate({__name__=~\"cfr_procedures_stage_duration(_seconds)?_bucket\", stage=\"batch\"}[30m])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_bucket\", stage=\"batch\"}[30m])))",
           "legendFormat": "__auto",
           "range": true
         }
@@ -239,7 +239,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (stage) (rate({__name__=~\"cfr_procedures_stage_duration(_seconds)?_sum\", stage!=\"batch\"}[5m])) * 60",
+          "expr": "sum by (stage) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_sum\", stage!=\"batch\"}[5m])) * 60",
           "legendFormat": "{{stage}}",
           "range": true
         }
@@ -273,7 +273,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate({__name__=~\"cfr_procedures_stage_duration(_seconds)?_bucket\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate({__name__=~\"cfr_stores_stage_duration(_seconds)?_bucket\"}[5m])))",
           "legendFormat": "{{stage}}",
           "range": true
         }
@@ -320,7 +320,7 @@
             "uid": "tempo"
           },
           "queryType": "traceql",
-          "query": "{ name = \"procedures.lightrag.batch\" }",
+          "query": "{ name = \"stores.build.batch\" }",
           "limit": 30,
           "tableType": "traces"
         }
@@ -348,7 +348,7 @@
             "uid": "tempo"
           },
           "queryType": "traceql",
-          "query": "{ name = \"procedures.lightrag.flush\" && duration > 30s }",
+          "query": "{ name = \"stores.build.flush\" && duration > 30s }",
           "limit": 30,
           "tableType": "spans"
         }
@@ -451,7 +451,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=~\"cfr.*\"} |= \"lightrag: \"",
+          "expr": "{service_name=~\"cfr.*\"} |~ \"(stores|lightrag): \"",
           "legendFormat": "",
           "queryType": "range"
         }
