@@ -54,7 +54,7 @@ def test_span_searches_list_spans_so_durations_are_the_spans_own(name):
     """As a trace table, a flush search showed each flush's whole batch: 30 minutes, not 30 seconds.
     A case run's trace starts at its admission, so it would show days of waiting in the queue."""
     for panel, target in _targets(name):
-        if target.get("queryType") == "traceql" and "procedures.lightrag.batch" not in target["query"]:
+        if target.get("queryType") == "traceql" and "stores.build.batch" not in target["query"]:
             assert target["tableType"] == "spans", panel["title"]
 
 
@@ -91,3 +91,16 @@ def test_the_queue_gauge_is_never_summed_across_processes():
 def test_the_two_dashboards_link_to_each_other():
     assert DASHBOARDS["cfr-overview"]["links"][0]["url"] == f"/d/{DASHBOARDS['cfr-pipeline']['uid']}"
     assert DASHBOARDS["cfr-pipeline"]["links"][0]["url"] == f"/d/{DASHBOARDS['cfr-overview']['uid']}"
+
+
+def test_store_panels_follow_the_kind_picker_and_the_store_picker_where_a_store_is_known():
+    """LDR-0051: one Stores dashboard for procedures and CHC, filtered by its Kind and Store variables."""
+    names = {v["name"] for v in DASHBOARDS["cfr-overview"]["templating"]["list"]}
+    assert names == {"kind", "store"}
+    for panel, target in _targets("cfr-overview"):
+        query = target.get("expr") or target.get("query") or ""
+        if "cfr_stores_" in query or ("stores." in query and target.get("queryType") == "traceql"):
+            follows = "$kind" in query or "$store" in query
+            assert follows, panel["title"]
+        if "cfr_stores_documents" in query or 'name = "stores.build.' in query:
+            assert "$kind" in query and "$store" in query, panel["title"]

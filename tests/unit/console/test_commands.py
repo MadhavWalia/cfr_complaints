@@ -52,7 +52,10 @@ def _store(name, holds, state="complete", kind="procedures", documents=2):
 @pytest.fixture(autouse=True)
 def stores(monkeypatch):
     """The stores in Postgres, as the forms see them (store_records reads the stores database)."""
-    found = [_store("cfr_procedures_built", "sha256:built"), _store("chc_1", "AILN chc", kind="chc")]
+    found = [
+        _store("cfr_procedures_built", "sha256:built"),
+        _store("chc_1", "help-center articles, copied", kind="chc"),
+    ]
     monkeypatch.setattr(commands, "store_records", lambda ctx: found)
     return found
 
@@ -86,7 +89,7 @@ def test_the_catalogue_is_well_formed():
     areas = {path[1:] for path, _ in AREAS}
     assert len(BY_ID) == len(CATALOGUE)
     # commands that moved keep their ids, so earlier jobs still open and run again (LDR-0049)
-    moved = {"stores": {"stores", "procedures"}, "releases": {"procedures"}}
+    moved = {"stores": {"stores", "procedures", "chc"}, "releases": {"procedures"}}
     for command in CATALOGUE:
         assert command.id.split(".")[0] in moved.get(command.area, {command.area}) and command.area in areas
         assert command.effect.endswith(".") and command.action
@@ -141,7 +144,7 @@ def test_procedures_commands_take_paths_and_the_store_commands_read_postgres(ctx
     ]  # fmt: skip
     with pytest.raises(FormError, match="cfr_procedures_new, is building: finish it first"):
         BY_ID["stores.search"].parse(search | {"snapshot": "sha256:new"}, ctx)
-    with pytest.raises(FormError, match="it has no store. Build it, append it, or import its folder first"):
+    with pytest.raises(FormError, match="it has no store. Build it, or append it to an earlier one, first"):
         BY_ID["stores.search"].parse(search | {"snapshot": "sha256:" + "e" * 64}, ctx)
     # an append plans first, from a complete earlier store to a later snapshot
     later = "sha256:" + "f" * 64
@@ -155,6 +158,57 @@ def test_procedures_commands_take_paths_and_the_store_commands_read_postgres(ctx
         BY_ID["stores.append"].parse(append | {"from_ref": "sha256:new"}, ctx)
     with pytest.raises(FormError, match="wasn't started from this earlier store"):
         BY_ID["stores.append"].parse(append | {"snapshot": "sha256:new"}, ctx)  # cfr_procedures_new is a build
+
+
+def test_the_chc_tab_has_the_procedures_steps_for_articles(ctx, tmp_path, stores):
+    """LDR-0050: inspect, extraction trial, snapshot, add, then build, append, search and delete, all on
+    the CHC tab, over CHC snapshots and their cfr_chc_ stores only."""
+    tab = [c.id for c in commands.for_area("stores") if c.group == "chc"]
+    assert tab == [
+        "chc.inspect", "chc.extract", "chc.snapshot", "chc.add",
+        "stores.build_chc", "stores.append_chc", "stores.search_chc", "stores.delete_chc",
+    ]  # fmt: skip
+    (tmp_path / "articles").mkdir()
+    articles = str(tmp_path / "articles")
+    assert _args("chc.inspect", {"folder": "articles"}, ctx, tmp_path) == [
+        "inspect", articles, "--out", str(tmp_path / "outputs" / "inspect.json"),
+    ]  # fmt: skip
+    assert _args("chc.extract", {"folder": "articles"}, ctx, tmp_path) == [
+        "extract", articles, "--out", str(tmp_path / "outputs" / "extract"),
+    ]  # fmt: skip
+    with pytest.raises(FormError, match="Article folder: no folder at nowhere"):
+        BY_ID["chc.snapshot"].parse({"folder": "nowhere"}, ctx)
+    assert _args("chc.snapshot", {"folder": articles, "previous": "sha256:chcold"}, ctx, tmp_path) == [
+        "snapshot", articles, "--previous", "sha256:chcold",
+    ]  # fmt: skip
+    values = BY_ID["chc.add"].parse(
+        {"files": [SimpleNamespace(filename="late.json")], "previous": "sha256:chcold", "leave_out": "u1\nu2"}, ctx
+    )
+    values["files"] = [tmp_path / "inputs" / "late.json"]  # saved by the console before the arguments are built
+    assert BY_ID["chc.add"].argv(values, tmp_path)[3:] == [
+        "add", "sha256:chcold", str(tmp_path / "inputs" / "late.json"),
+        "--leave-out", "u1", "--leave-out", "u2", "--delete-after",
+    ]  # fmt: skip
+
+    # the store commands see CHC stores only: a procedure snapshot's store is no CHC store
+    with pytest.raises(FormError, match="it has no store"):
+        BY_ID["stores.search_chc"].parse({"query": "late fee", "snapshot": "sha256:built"}, ctx)
+    stores.append(_store("cfr_chc_built", "sha256:chcbuilt", kind="chc"))
+    assert _args("stores.search_chc", {"query": "late fee", "snapshot": "sha256:chcbuilt"}, ctx, tmp_path) == [
+        "search", "sha256:chcbuilt", "late fee", "--limit", "8",
+    ]  # fmt: skip
+    assert BY_ID["stores.search_chc"].module == "cfr_v2.chc"
+    with pytest.raises(FormError, match="its store, cfr_chc_built, is complete. A build makes a new one only"):
+        BY_ID["stores.build_chc"].parse({"snapshot": "sha256:chcbuilt"}, ctx)
+    later = "sha256:" + "c" * 64
+    assert _args("stores.append_chc", {"from_ref": "sha256:chcbuilt", "snapshot": later}, ctx, tmp_path) == [
+        "append", later, "--from", "sha256:chcbuilt", "--concurrency", "16",
+    ]  # fmt: skip
+    with pytest.raises(FormError, match="Earlier snapshot: its store isn't complete"):
+        BY_ID["stores.append_chc"].parse({"from_ref": "sha256:built", "snapshot": later}, ctx)
+    choices = dict(BY_ID["stores.build_chc"].fields[0].choices(ctx))
+    assert list(choices) == ["sha256:chcbuilt"]  # chc_1 holds a label, not a snapshot; no procedure snapshots
+    assert not any(n.label.startswith("Make a release") for n in BY_ID["stores.build_chc"].next)  # pinned with C07
 
 
 def test_only_stores_no_release_pins_can_be_deleted(ctx, tmp_path):

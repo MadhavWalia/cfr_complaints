@@ -33,6 +33,8 @@ from .records import StoreKind, StoreRecord, StoreRecords, StoreState, check_nam
 logger = get_logger(__name__)
 
 DEFAULT_AILN_DSN = "postgresql://ailn:ailn@localhost:5433/ailn_graphrag"  # AILN's local Postgres (its LDR-0030)
+# What a copied store is shown to hold: the content, not the system it came from (LDR-0050 decision 9).
+COPIED_LABEL = {StoreKind.CHC: "help-center articles, copied"}
 _TABLES = (
     "SELECT c.table_name FROM information_schema.columns c"
     " JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name"
@@ -130,7 +132,7 @@ async def copy_from_ailn(
             StoreRecord(
                 name=target,
                 kind=kind,
-                holds=f"AILN GraphRAG store {workspace}",
+                holds=COPIED_LABEL.get(kind, f"{kind} store, copied"),
                 embedding_model=embedder.model_id,
                 embedding_dimensions=embedder.dimensions,
                 lightrag_version=importlib.metadata.version("lightrag-hku"),

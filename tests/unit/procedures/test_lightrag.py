@@ -33,6 +33,10 @@ def test_the_llm_adapter_sends_redacted_turns_and_survives_a_block():
     request = client.requests[0]
     assert request.redacted and request.instructions == "Extract"
     assert [t.content for t in request.messages] == ["first", "second", "third"]
+    assert (request.program_id, request.case_id) == ("stores.procedures", "stores-procedures")
+    llm.label("chc", "cfr_chc_000000000000")
+    asyncio.run(llm("fourth"))
+    assert (client.requests[1].program_id, client.requests[1].case_id) == ("stores.chc", "stores-chc")
 
     def blocked(_):
         raise ModelBlockedError("blocked")
@@ -320,6 +324,16 @@ def test_lightrags_logs_keep_their_place_but_lose_any_quoted_text():
     assert logged("JSON parsing error: %s; response: %r", "x", "the claim") == "message withheld (operate.py:4952)"
     assert logged("Merging stage failed in document 4/25: p-1") == "Merging stage failed in document 4/25: p-1"
     assert logged("[] Error embedding pending vector ops (upserts=27): x").startswith("[] Error embedding")
+    traceback = (
+        "Traceback (most recent call last):\n"
+        '  File "pipeline.py", line 5900, in _extract\n'
+        "    chunks = chunking_func(the customer's card)\n"
+        "lightrag.exceptions.ChunkTokenLimitExceededError: Chunk token length 3930 exceeds chunk_token_size"
+        " 2048. Preview: 'the customer's card'\n"
+    )
+    shown = "message withheld (operate.py:4952; lightrag.exceptions.ChunkTokenLimitExceededError)"
+    assert logged(traceback) == shown  # the class, never the message or the code line quoting text
+    assert logged("Traceback (most recent call last):\nthe customer's card") == "message withheld (operate.py:4952)"
 
 
 @pytest.mark.parametrize(
@@ -343,7 +357,7 @@ def test_tracing_flushes_is_safe_without_the_private_method():
 
     from cfr_v2.procedures.lightrag_engine import _trace_flushes
 
-    _trace_flushes(SimpleNamespace())
+    _trace_flushes(SimpleNamespace(), GatewayLlm(FakeModelClient()))
 
 
 def test_lightrag_outlasts_the_gateway_clients_own_retries():

@@ -656,3 +656,248 @@ def test_stores_are_listed_with_counts_and_deleted_only_when_no_release_pins_the
                 assert not tx.scalar(f"SELECT count(*) FROM {table} WHERE workspace = %(w)s", {"w": built.store})
     finally:
         db.close()
+
+
+def test_a_copied_store_is_relabelled_but_a_procedure_store_isnt(stores_db):
+    db = Database(stores_db, max_connections=1)
+    try:
+        records = StoreRecords(db)
+        records.create(_record("chc_1", kind=StoreKind.CHC, holds="another system's store chc"))
+        records.create(_record())
+        assert records.set_holds("chc_1", "help-center articles, copied").holds == "help-center articles, copied"
+        with pytest.raises(ValueError, match="holds a snapshot, which isn't relabelled"):
+            records.set_holds("cfr_procedures_9fa877e80000", "anything")
+    finally:
+        db.close()
+
+
+def test_relabel_delete_and_copy_from_the_command_line_each_send_a_span(
+    stores_db, monkeypatch, tmp_path, spans, capsys, caplog
+):
+    """LDR-0051: a trace per relabel, delete and copy, with the store, its kind and the outcome; their logs too."""
+    from cfr_v2.stores.__main__ import main
+
+    db = Database(stores_db, max_connections=1)
+    try:
+        records = StoreRecords(db)
+        records.create(_record("chc_1", kind=StoreKind.CHC, holds="another system's store chc"))
+        records.create(_record())
+    finally:
+        db.close()
+    monkeypatch.setenv("CFR_STORES_DATABASE_URL", stores_db)
+    monkeypatch.chdir(tmp_path)  # no releases: nothing pinned
+    caplog.set_level("INFO", logger="cfr_v2.stores")
+    assert main(["relabel", "chc_1", "help-center articles, copied"]) == 0
+    assert main(["relabel", "cfr_procedures_9fa877e80000", "anything"]) == 2
+    assert main(["delete", "nowhere"]) == 2
+    assert main(["delete", "chc_1"]) == 0
+    assert main(["delete", "chc_1", "--yes"]) == 0
+    assert main(["copy-ailn", "--workspace", "chc", "--as", "Not A Name"]) == 2  # refused before connecting
+    capsys.readouterr()
+
+    def outcomes(name):
+        return [
+            (s.attributes["cfr.store"], s.attributes.get("cfr.kind"), s.attributes["cfr.outcome"])
+            for s in sorted(spans.get_finished_spans(), key=lambda s: s.start_time)
+            if s.name == name and s.parent is None
+        ]
+
+    assert outcomes("stores.relabel") == [("chc_1", "chc", "ok"), ("cfr_procedures_9fa877e80000", None, "refused")]
+    assert outcomes("stores.delete") == [
+        ("nowhere", None, "not_found"),
+        ("chc_1", "chc", "asked"),
+        ("chc_1", "chc", "ok"),
+    ]
+    assert outcomes("stores.copy") == [("Not A Name", "chc", "refused")]
+    assert "stores: chc_1 relabelled" in caplog.text and "stores: deleted chc_1" in caplog.text
+    assert "anything" not in caplog.text  # a label isn't logged
+
+
+def _chc_snapshot(artifacts, folder, articles):
+    """A CHC snapshot (LDR-0050) of invented articles: {path: (title, url, [(section, text)])}."""
+    import json
+
+    from cfr_v2.chc.snapshot import FolderArticles, build_chc_snapshot
+    from cfr_v2.intake.fakes import RegexMasker
+
+    for path, (title, url, sections) in articles.items():
+        target = folder / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        blocks = [{"section_title": t, "blocks": [{"type": "text", "text": x}]} for t, x in sections]
+        target.write_text(json.dumps({"title": title, "url": url, "sections": blocks}))
+    for stale in {p.relative_to(folder).as_posix() for p in folder.rglob("*.json")} - set(articles):
+        (folder / stale).unlink()
+    return build_chc_snapshot(FolderArticles(folder), store=artifacts, masker=RegexMasker()).ref
+
+
+LATE = ("Late fees", "https://help.example.com/late", [("When", "Waive a late fee once a year on request")])
+ANNUAL = (
+    "Annual fees",
+    "https://help.example.com/annual",
+    [("Retention", "Offer annual fee credits on retention calls")],
+)
+TRAVEL = ("Travel", "https://help.example.com/travel", [("Notices", "Travel notices are no longer needed for cards")])
+
+
+def _store_spans(spans, name: str, store: str) -> list:
+    return [
+        s
+        for s in spans.get_finished_spans()
+        if s.name == name and s.attributes.get("cfr.kind") == "chc" and s.attributes.get("cfr.store") == store
+    ]
+
+
+def _one_span(spans, name: str, store: str):
+    (found,) = _store_spans(spans, name, store)
+    return found
+
+
+def _assert_store_telemetry(spans, metric_points, store: str, programs: set, purposes: set) -> None:
+    """LDR-0051: a trace per batch and per pass's recovery, labelled with the store's kind and name;
+    its stage times and documents gauge too; model and embedding calls tagged by the kind."""
+    batches = _store_spans(spans, "stores.build.batch", store)
+    assert batches and all(b.parent is None for b in batches)  # each its own trace
+    last = max(batches, key=lambda b: b.end_time).attributes
+    assert (last["cfr.processed"], last["cfr.failed"], last["cfr.queued"], last["cfr.outcome"]) == (2, 0, 0, "ok")
+    assert sum(b.attributes["cfr.documents"] for b in batches) == 2
+    assert _store_spans(spans, "stores.build.recover", store)
+    flushes = _store_spans(spans, "stores.build.flush", store)
+    assert flushes and {f.context.trace_id for f in flushes} <= {b.context.trace_id for b in batches}
+    points = metric_points()
+    gauge = {a["status"]: v for a, v in points["cfr.stores.documents"] if a["store"] == store}
+    assert gauge == {"processed": 2, "failed": 0, "queued": 0}
+    stages = {a["stage"] for a, _ in points["cfr.stores.stage.duration"] if a["store"] == store}
+    assert {"batch", "drain", "model_call", "embedding", "flush"} <= stages
+    assert all(a["kind"] == "chc" for a, _ in points["cfr.stores.stage.duration"] if a["store"] == store)
+    assert programs == {"stores.chc"} and purposes == {"stores.chc.index"}
+
+
+def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snapshot(
+    lightrag_on, tmp_path, spans, metric_points
+):
+    """LDR-0050: cfr_chc_<hash12>, a document per article, a chunk per section; a hit names article,
+    section and URL; a later snapshot appended to a copy; a release pinning chc_snapshot keeps it."""
+    from contextlib import AsyncExitStack
+
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.chc.search import article_id, chc_passages
+    from cfr_v2.contracts import ChcSearchRequest, ReleaseManifest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.stores import chc_store_name
+    from cfr_v2.stores.build import append_store, build_store, plan_store_append
+    from cfr_v2.stores.manage import StorePinnedError, delete_store, pinned_by
+    from cfr_v2.stores.procedures import ProcedureStoreError, check_snapshot, open_chc_search
+    from tests.unit.procedures.test_lightrag import _extraction
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    programs, purposes = set(), set()
+
+    def extraction(request):
+        programs.add(request.program_id)
+        return _extraction(request)
+
+    embed = embedder.embed
+
+    async def embedding(texts, *, purpose, redacted):
+        purposes.add(purpose)
+        return await embed(texts, purpose=purpose, redacted=redacted)
+
+    embedder.embed = embedding
+    client = FakeModelClient(responder=extraction)
+    folder = tmp_path / "articles"
+    earlier = _chc_snapshot(artifacts, folder, {"Fees/late.json": LATE, "Fees/annual.json": ANNUAL})
+    changed = (LATE[0], LATE[1], [("When", "Waive a late fee twice a year on request")])
+    later = _chc_snapshot(artifacts, folder, {"Fees/late.json": changed, "Cards/travel.json": TRAVEL})
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        common = {"db": db, "url": lightrag_on, "embedder": embedder, "client": client, "kind": StoreKind.CHC}
+        built = asyncio.run(build_store(earlier, chc_passages(artifacts, earlier), **common))
+        assert built.state is StoreState.COMPLETE and built.store == chc_store_name(earlier)
+        record = StoreRecords(db).get(built.store)
+        assert record.kind is StoreKind.CHC and record.holds == earlier
+        assert record.chunking["shape"] == "a document per article, a chunk per section"
+        with db.transaction() as tx:
+            ids = set(tx.column("SELECT id FROM lightrag_doc_full WHERE workspace = %(w)s", {"w": built.store}))
+        assert ids == {article_id(LATE[1]), article_id(ANNUAL[1])}
+        _assert_store_telemetry(spans, metric_points, built.store, programs, purposes)
+
+        async def search(ref, query):
+            async with AsyncExitStack() as stack:
+                found = await open_chc_search(
+                    ref, stack, artifacts=artifacts, db=db, url=lightrag_on, embedder=embedder, client=client
+                )
+                return (await found.search(ChcSearchRequest(query=query, redacted=True))).hits
+
+        hits = asyncio.run(search(earlier, "annual fee credits retention"))
+        assert ("Annual fees", "Retention", ANNUAL[1]) in {(h.article_title, h.section_title, h.url) for h in hits}
+        searched = _one_span(spans, "stores.search", built.store).attributes
+        assert searched["cfr.outcome"] == "ok" and searched["cfr.hits"] == len(hits)
+        assert purposes >= {"stores.chc.query"}
+
+        plan, _ = plan_store_append(db, earlier, chc_passages(artifacts, later), StoreKind.CHC)
+        assert plan.counts() == {"new": 1, "gone": 1, "changed": 1, "unchanged": 0}
+        appended = asyncio.run(append_store(earlier, later, chc_passages(artifacts, later), **common))
+        assert appended.state is StoreState.COMPLETE and appended.store == chc_store_name(later)
+        assert check_snapshot(db, StoreRecords(db).get(appended.store), chc_passages(artifacts, later)).ok
+        copy_span = _one_span(spans, "stores.append.copy", appended.store)
+        assert copy_span.attributes["cfr.outcome"] == "ok" and copy_span.attributes["cfr.documents"] == 2
+        deleted = _one_span(spans, "stores.append.delete", appended.store).attributes
+        assert (deleted["cfr.deleted"], deleted["cfr.failed"], deleted["cfr.outcome"]) == (2, 0, "ok")  # gone, changed
+        assert "Notices" in {h.section_title for h in asyncio.run(search(later, "travel notices cards"))}
+        with pytest.raises(ProcedureStoreError, match="no store cfr_chc_"):
+            asyncio.run(search("sha256:" + "0" * 64, "anything"))
+
+        release = ReleaseManifest.build(release_id="r-chc", chc_snapshot=later)
+        assert pinned_by(StoreRecords(db).get(appended.store), [release]) == ["r-chc"]
+        assert pinned_by(record, [release]) == []
+        with pytest.raises(StorePinnedError):
+            delete_store(db, appended.store, [release])
+    finally:
+        db.close()
+
+
+def test_a_chc_section_over_the_chunk_limit_is_cut_into_overlapping_windows_and_found(lightrag_on, tmp_path):
+    """A section LightRAG counts over CHUNK_TOKENS (a dense code table, one line the snapshot can't
+    cut) is cut into overlapping windows: its article is processed, not failed, and a hit in its last
+    window goes back to the section."""
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.chc.search import article_id, chc_passages
+    from cfr_v2.contracts import ChcSearchRequest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures.sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS
+    from cfr_v2.stores.build import build_store
+    from cfr_v2.stores.procedures import open_chc_search
+    from tests.unit.procedures.test_lightrag import _extraction
+
+    codes = " ".join(f"{chr(65 + i % 26)}{chr(65 + (i // 26) % 26)}{i % 10}" for i in range(1800))
+    table = f"Merchant codes: {codes} route disputes to the chargeback desk."
+    url = "https://help.example.com/codes"
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    ref = _chc_snapshot(artifacts, tmp_path / "articles", {"Codes/merchant.json": ("Codes", url, [("Table", table)])})
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        common = {"db": db, "url": lightrag_on, "embedder": embedder, "client": client, "kind": StoreKind.CHC}
+        built = asyncio.run(build_store(ref, chc_passages(artifacts, ref), **common))
+        assert built.state is StoreState.COMPLETE
+        assert StoreRecords(db).get(built.store).chunking["chunk_overlap_token_size"] == CHUNK_OVERLAP_TOKENS
+        with db.transaction() as tx:
+            windows = tx.all(
+                "SELECT tokens FROM lightrag_doc_chunks WHERE workspace = %(w)s AND full_doc_id = %(d)s",
+                {"w": built.store, "d": article_id(url)},
+            )
+        assert len(windows) >= 2 and max(t for (t,) in windows) == CHUNK_TOKENS
+
+        async def search(query):
+            from contextlib import AsyncExitStack
+
+            async with AsyncExitStack() as stack:
+                found = await open_chc_search(
+                    ref, stack, artifacts=artifacts, db=db, url=lightrag_on, embedder=embedder, client=client
+                )
+                return (await found.search(ChcSearchRequest(query=query, redacted=True))).hits
+
+        hits = asyncio.run(search("route disputes to the chargeback desk"))
+        assert [(h.article_title, h.section_title) for h in hits] == [("Codes", "Table")]  # windows are one hit
+    finally:
+        db.close()

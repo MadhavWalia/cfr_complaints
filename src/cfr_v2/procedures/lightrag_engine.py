@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
@@ -35,16 +36,14 @@ from cfr_v2.llm.embeddings import EmbeddingSettings, embed_allowing_blocks
 from cfr_v2.stores import STORAGES, StoreRecord, export_lightrag_environment
 from cfr_v2.telemetry import get_logger, record_stage, set_attributes, span
 
-from .search import Passage, passage_id
-from .sections import SectionMatcher
+from .search import Passage
+from .sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS, SectionMatcher
 
 logger = get_logger(__name__)
 
-PROGRAM_ID = "procedures.lightrag"
 PROGRAM_VERSION = "lightrag-1"
-BUILD_PURPOSE = "procedures.lightrag.index"
-QUERY_PURPOSE = "procedures.lightrag.query"
-CHUNK_TOKENS = 2048  # above the largest passage, so a passage stays one chunk
+# Model and embedding calls are tagged by the store's kind (LDR-0051): ``stores.<kind>`` for model
+# calls, ``stores.<kind>.index`` and ``stores.<kind>.query`` for embeddings.
 EMBEDDING_TOKEN_LIMIT = 8192
 LLM_TIMEOUT_SEC = 1200  # as the gateway client's deadline: it does the retrying
 BUILD_EMBEDDING_CONCURRENCY = 3  # the gateway answered 429 hundreds of times at 5; embeddings were never the slow part
@@ -73,11 +72,30 @@ class StoreMismatchError(RuntimeError):
     """A LightRAG store used with, or built from, a snapshot other than its own."""
 
 
+# The last exception named in a traceback LightRAG logs as text: a class name, never its message.
+_EXCEPTION_LINE = re.compile(r"((?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception|Interrupt|Exit))(?::.*)?")
+
+
 class NoTextInLightRagLogs(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        if not record.getMessage().lstrip("[] ").startswith(SAFE_LIGHTRAG_ERRORS):
-            record.msg, record.args = "message withheld (%s:%d)", (record.filename, record.lineno)
+        message = record.getMessage()
+        if not message.lstrip("[] ").startswith(SAFE_LIGHTRAG_ERRORS):
+            if error := _exception_class(message):
+                record.msg, record.args = "message withheld (%s:%d; %s)", (record.filename, record.lineno, error)
+            else:
+                record.msg, record.args = "message withheld (%s:%d)", (record.filename, record.lineno)
         return True
+
+
+def _exception_class(message: str) -> str | None:
+    """The class of the last exception in a traceback logged as text, as ``traceback.format_exc()``
+    ends with it: ``pkg.Class: message``."""
+    if not message.startswith("Traceback (most recent call last)"):
+        return None
+    for line in reversed(message.splitlines()):
+        if found := _EXCEPTION_LINE.fullmatch(line):
+            return found.group(1)
+    return None
 
 
 def build_embedding_settings(settings: EmbeddingSettings) -> EmbeddingSettings:
@@ -112,12 +130,24 @@ class GatewayLlm:
 
     def __init__(self, client: ModelClient) -> None:
         self.client = client
+        self.kind = "procedures"  # the store's, set when it is opened: its calls and metrics carry them
+        self.store = "none"
         self.calls = 0
         self.blocked = 0
         self.blocked_embeddings = 0
         self.query_embedding_calls = 0  # gateway calls for query vectors
         self.query_vector_misses = 0  # query texts a case's lookup didn't hold: should stay 0
         self.reset_timings()
+
+    def label(self, kind: str, store: str) -> None:
+        self.kind, self.store = kind, store
+
+    @property
+    def program(self) -> str:
+        return f"stores.{self.kind}"
+
+    def stage(self, stage: str, seconds: float, outcome: str = "ok") -> None:
+        record_stage(stage, seconds, outcome, kind=self.kind, store=self.store)
 
     def reset_timings(self) -> None:
         self.slowest_call = self.slowest_embedding = 0.0
@@ -132,9 +162,9 @@ class GatewayLlm:
             if m.get("role") in ("user", "assistant")
         ]
         request = ModelRequest(
-            program_id=PROGRAM_ID,
+            program_id=self.program,
             program_version=PROGRAM_VERSION,
-            case_id="procedure-corpus",
+            case_id=f"stores-{self.kind}",
             task_id="lightrag",
             instructions=system_prompt or DEFAULT_INSTRUCTIONS,
             inputs={},
@@ -157,7 +187,7 @@ class GatewayLlm:
         finally:
             took = time.monotonic() - started
             self.slowest_call = max(self.slowest_call, took)
-            record_stage("model_call", took, outcome)
+            self.stage("model_call", took, outcome)
         return str(response.output["text"])
 
 
@@ -176,20 +206,20 @@ def _embedding_func(embedder: EmbeddingClient, llm: GatewayLlm):
             known = _QUERY_VECTORS.get()
             if known is None:
                 llm.query_embedding_calls += 1
-                return np.asarray(await embedder.embed(texts, purpose=QUERY_PURPOSE, redacted=True), dtype=np.float32)
+                return np.asarray(await embedder.embed(texts, purpose=f"{llm.program}.query", redacted=True), dtype=np.float32)
             missing = list(dict.fromkeys(t for t in texts if t not in known))
             if missing:  # costs a call, never a wrong vector
                 llm.query_vector_misses += len(missing)
                 llm.query_embedding_calls += 1
-                fresh = await embedder.embed(missing, purpose=QUERY_PURPOSE, redacted=True)
+                fresh = await embedder.embed(missing, purpose=f"{llm.program}.query", redacted=True)
                 known = {**known, **{t: np.asarray(v, dtype=np.float32) for t, v in zip(missing, fresh, strict=True)}}
             return np.stack([known[t] for t in texts])
         started = time.monotonic()
-        found = await embed_allowing_blocks(embedder, texts, purpose=BUILD_PURPOSE, redacted=True)
+        found = await embed_allowing_blocks(embedder, texts, purpose=f"{llm.program}.index", redacted=True)
         took = time.monotonic() - started
         llm.embedding_calls += 1
         llm.slowest_embedding = max(llm.slowest_embedding, took)
-        record_stage("embedding", took)
+        llm.stage("embedding", took)
         blocked = sum(v is None for v in found)
         if blocked:
             llm.blocked_embeddings += blocked
@@ -210,7 +240,7 @@ def _embedding_func(embedder: EmbeddingClient, llm: GatewayLlm):
     )
 
 
-def _trace_flushes(rag: Any) -> None:
+def _trace_flushes(rag: Any, llm: GatewayLlm) -> None:
     """A span around LightRAG's save after each passage: its embeddings, the storage lock they are
     made under, and the file writes. The method is private, so a version without it only loses
     this span, and it never changes what the flush does."""
@@ -221,13 +251,13 @@ def _trace_flushes(rag: Any) -> None:
 
     async def traced(*args: Any, **kwargs: Any) -> None:
         started, outcome = time.monotonic(), "failed"
-        with span("procedures.lightrag.flush") as flush_span:
+        with span("stores.build.flush", kind=llm.kind, store=llm.store) as flush_span:
             try:
                 await flush(*args, **kwargs)
                 outcome = "ok"
             finally:
                 set_attributes(flush_span, outcome=outcome)
-                record_stage("flush", time.monotonic() - started, outcome)
+                llm.stage("flush", time.monotonic() - started, outcome)
 
     rag._insert_done = traced
 
@@ -272,6 +302,7 @@ async def open_store_rag(
             f"not {embedder.model_id} ({embedder.dimensions})"
         )
     export_lightrag_environment(url)
+    llm.label(str(record.kind), record.name)
     storage = {"workspace": record.name, **STORAGES}
     async with _opened(
         root / record.name, embedder, llm, concurrency=concurrency, query_only=query_only, storage=storage
@@ -310,7 +341,7 @@ async def _opened(
         embedding_func=_embedding_func(embedder, llm),
         embedding_batch_num=EMBEDDING_BATCH,
         chunk_token_size=CHUNK_TOKENS,
-        chunk_overlap_token_size=0,
+        chunk_overlap_token_size=CHUNK_OVERLAP_TOKENS,
         llm_model_max_async=concurrency,
         max_parallel_insert=concurrency,  # procedures at once; their sections extract up to llm_model_max_async
         default_llm_timeout=LLM_TIMEOUT_SEC,
@@ -325,7 +356,7 @@ async def _opened(
     if not any(isinstance(f, NoTextInLightRagLogs) for f in lightrag_logs.filters):
         lightrag_logs.addFilter(NoTextInLightRagLogs())
     await rag.initialize_storages()
-    _trace_flushes(rag)
+    _trace_flushes(rag, llm)
     try:
         yield rag
     finally:
@@ -429,18 +460,37 @@ def query_texts(request: ProcedureSearchRequest) -> list[str]:
     return texts
 
 
-class LightRagProcedureSearch:
-    def __init__(self, rag: Any, procedures_ref: str, passages: Sequence[Passage], llm: GatewayLlm) -> None:
+class LightRagSearch:
+    """A ``mix`` search over a store, its chunks matched back to the snapshot's passages. Procedures
+    and CHC (LDR-0050) differ only in their hits and result: ``_hit`` and ``_result``. A request needs
+    ``query``, ``limit``, ``max_per_document``, ``redacted`` and the two keyword lists."""
+
+    def __init__(self, rag: Any, passages: Sequence[Any], llm: GatewayLlm) -> None:
         self.rag = rag
         self.llm = llm
-        self.procedures_ref = procedures_ref
         self.matcher = SectionMatcher(passages)  # a hit back to its section (LDR-0049 decision 7)
 
-    async def search(self, request: ProcedureSearchRequest) -> ProcedureSearchResult:
+    def _hit(self, passage: Any, rank: int) -> Any:
+        raise NotImplementedError
+
+    def _result(self, *, blocked: bool, hits: tuple[Any, ...]) -> Any:
+        raise NotImplementedError
+
+    async def search(self, request: Any) -> Any:
+        """A span per search (LDR-0051), under the caller's: the store, its hits, whether a call was blocked."""
+        started = time.monotonic()
+        with span("stores.search", kind=self.llm.kind, store=self.llm.store) as search_span:
+            result = await self._search(request)
+            outcome = "blocked" if result.blocked else "ok"
+            set_attributes(search_span, hits=len(result.hits), outcome=outcome)
+        self.llm.stage("search", time.monotonic() - started, outcome)
+        return result
+
+    async def _search(self, request: Any) -> Any:
         from lightrag import QueryParam
 
         if not request.redacted:
-            raise UnredactedPayloadError(f"{PROGRAM_ID}: payload not marked redacted")
+            raise UnredactedPayloadError(f"{self.llm.program}: payload not marked redacted")
         param = QueryParam(
             mode="mix",
             chunk_top_k=CHUNKS,
@@ -454,54 +504,33 @@ class LightRagProcedureSearch:
             data = (await self.rag.aquery_data(request.query, param)).get("data") or {}
         except ModelBlockedError:  # one blocked claim isn't a failed run; anything else is raised
             logger.warning("lightrag: the gateway blocked a search, so it found nothing")
-            return ProcedureSearchResult(procedures_ref=self.procedures_ref, blocked=True, hits=())
+            return self._result(blocked=True, hits=())
         finally:
             _SEARCH_BLOCKS.reset(token)
         seen: set[str] = set()
         per_document: Counter[str] = Counter()
-        hits: list[ProcedureHit] = []
+        hits: list[Any] = []
         unmatched = 0
         for rank, chunk in enumerate(data.get("chunks", ()), start=1):
             passage = self.matcher.match(chunk)
             if passage is None:
                 unmatched += 1
                 continue
-            key = passage_id(passage)  # two chunks of one cut section are one hit
-            if key in seen:
+            if passage.key in seen:  # two chunks of one cut section are one hit
                 continue
-            seen.add(key)
-            document, section = passage.document, passage.section
-            if per_document[document.source_sha256] >= request.max_per_document:
+            seen.add(passage.key)
+            if per_document[passage.document_id] >= request.max_per_document:
                 continue
-            per_document[document.source_sha256] += 1
-            hits.append(
-                ProcedureHit(
-                    procedure_name=document.name,
-                    file_name=document.file_name,
-                    source_sha256=document.source_sha256,
-                    annual_review_date=document.annual_review_date,
-                    monthly_revision_date=document.monthly_revision_date,
-                    section_index=section.index,
-                    section_title=section.title,
-                    part=section.part,
-                    page_start=section.page_start,
-                    page_end=section.page_end,
-                    text=section.text,
-                    rank=rank,
-                )
-            )
+            per_document[passage.document_id] += 1
+            hits.append(self._hit(passage, rank))
             if len(hits) == request.limit:
                 break
         if unmatched:  # a store that doesn't hold the pinned snapshot's passages, or text that changed
             logger.warning("lightrag: %d chunks of a search matched no passage of the snapshot", unmatched)
-        return ProcedureSearchResult(
-            # A blocked keyword call raises nothing: LightRAG just finds less, or nothing
-            procedures_ref=self.procedures_ref,
-            blocked=blocks[0] > 0,
-            hits=tuple(hits),
-        )
+        # A blocked keyword call raises nothing: LightRAG just finds less, or nothing
+        return self._result(blocked=blocks[0] > 0, hits=tuple(hits))
 
-    async def search_many(self, requests: Sequence[ProcedureSearchRequest]) -> list[ProcedureSearchResult]:
+    async def search_many(self, requests: Sequence[Any]) -> list[Any]:
         """A case's searches together (LDR-0044): every query text embedded in one call, then the
         searches at once, each looking its vectors up instead of calling. Give each request its
         keywords, or LightRAG writes them with a call per search. Results are in request order.
@@ -521,3 +550,32 @@ class LightRagProcedureSearch:
             return list(await asyncio.gather(*(self.search(r) for r in requests)))
         finally:
             _QUERY_VECTORS.reset(token)
+
+
+class LightRagProcedureSearch(LightRagSearch):
+    def __init__(self, rag: Any, procedures_ref: str, passages: Sequence[Passage], llm: GatewayLlm) -> None:
+        super().__init__(rag, passages, llm)
+        self.procedures_ref = procedures_ref
+
+    async def search(self, request: ProcedureSearchRequest) -> ProcedureSearchResult:
+        return await super().search(request)
+
+    def _hit(self, passage: Passage, rank: int) -> ProcedureHit:
+        document, section = passage.document, passage.section
+        return ProcedureHit(
+            procedure_name=document.name,
+            file_name=document.file_name,
+            source_sha256=document.source_sha256,
+            annual_review_date=document.annual_review_date,
+            monthly_revision_date=document.monthly_revision_date,
+            section_index=section.index,
+            section_title=section.title,
+            part=section.part,
+            page_start=section.page_start,
+            page_end=section.page_end,
+            text=section.text,
+            rank=rank,
+        )
+
+    def _result(self, *, blocked: bool, hits: tuple[ProcedureHit, ...]) -> ProcedureSearchResult:
+        return ProcedureSearchResult(procedures_ref=self.procedures_ref, blocked=blocked, hits=hits)

@@ -336,21 +336,61 @@ def _intake_counts(folder: Path, code: int) -> str | None:
 VERTICALS_DOCUMENT = "config/verticals/knowledge_document.txt"
 
 
-def _release_snapshot(ctx: Context) -> str | None:
-    """The procedure snapshot the current release (``CFR_RELEASE_ID``) pins: the one the worker searches."""
+@dataclass(frozen=True)
+class SnapshotKind:
+    """What the Stores tabs need of a kind of snapshot: procedures, or CHC articles (LDR-0050)."""
+
+    key: str  # the store kind and the tab
+    taken: str  # the command that takes a snapshot
+    added: str  # the command that adds to one
+    pin: str  # the release manifest's field
+    noun: str  # what a store holds a document per
+
+
+PROCEDURE_SNAPSHOTS = SnapshotKind(
+    "procedures", "procedures.snapshot", "procedures.add", "procedure_snapshot", "procedures"
+)
+CHC_SNAPSHOTS = SnapshotKind("chc", "chc.snapshot", "chc.add", "chc_snapshot", "articles")
+
+
+def _pinned_snapshot(ctx: Context, kind: SnapshotKind) -> str | None:
+    """The snapshot the current release (``CFR_RELEASE_ID``) pins for ``kind``."""
     try:
         manifest = ReleaseRegistry(ctx.root / "registry").load(ctx.env.get("CFR_RELEASE_ID", ""))
     except (OSError, ValueError, yaml.YAMLError):  # no such release, or a broken file: no default
         return None
-    return manifest.procedure_snapshot
+    return getattr(manifest, kind.pin)
 
 
-def _latest_snapshot(ctx: Context) -> str | None:
-    """For a build: the newest snapshot made here, else the release's."""
-    for job in ctx.done_jobs("procedures.snapshot"):
-        if job.summary and job.summary.startswith("sha256:"):
-            return job.summary
-    return _release_snapshot(ctx)
+def _release_snapshot(ctx: Context) -> str | None:
+    """The procedure snapshot the current release pins: the one the worker searches."""
+    return _pinned_snapshot(ctx, PROCEDURE_SNAPSHOTS)
+
+
+def _made(ctx: Context, *command_ids: str) -> str | None:
+    for command in command_ids:
+        for job in ctx.done_jobs(command):
+            if job.summary and job.summary.startswith("sha256:"):
+                return job.summary
+    return None
+
+
+def _latest(kind: SnapshotKind) -> Callable[[Context], str | None]:
+    """For a build: the newest snapshot taken here, else the release's."""
+    return lambda ctx: _made(ctx, kind.taken) or _pinned_snapshot(ctx, kind)
+
+
+def _newest(kind: SnapshotKind) -> Callable[[Context], str | None]:
+    """For an append: the newest snapshot added to or taken here, else the release's."""
+    return lambda ctx: _made(ctx, kind.added, kind.taken) or _pinned_snapshot(ctx, kind)
+
+
+def _released(kind: SnapshotKind) -> Callable[[Context], str | None]:
+    return lambda ctx: _pinned_snapshot(ctx, kind)
+
+
+_latest_snapshot = _latest(PROCEDURE_SNAPSHOTS)
+_newest_snapshot = _newest(PROCEDURE_SNAPSHOTS)
 
 
 def store_records(ctx: Context) -> list[Any]:
@@ -371,49 +411,45 @@ def store_records(ctx: Context) -> list[Any]:
         db.close()
 
 
-def _store_of(ref: str, ctx: Context) -> Any:
-    """The record of the snapshot's procedure store, or None."""
+def _store_of(ref: str, ctx: Context, kind: SnapshotKind = PROCEDURE_SNAPSHOTS) -> Any:
+    """The record of the snapshot's store, or None."""
     return next(
-        (s.record for s in store_records(ctx) if s.record.kind.value == "procedures" and s.record.holds == ref), None
+        (s.record for s in store_records(ctx) if s.record.kind.value == kind.key and s.record.holds == ref), None
     )
 
 
-def known_snapshots(ctx: Context) -> list[tuple[str, str]]:
-    """Snapshots the console knows: from snapshot jobs, release pins and the stores in Postgres, each
-    labelled with where it was seen and its store's state."""
-    seen: dict[str, list[str]] = {}
-    for command, verb in (("procedures.snapshot", "taken"), ("procedures.add", "added to")):
-        for job in ctx.done_jobs(command):
-            if job.summary and job.summary.startswith("sha256:"):
-                seen.setdefault(job.summary, []).append(f"{verb} {formats.when(job.created_at)}")
-    for path in sorted((ctx.root / "registry" / "releases").glob("*.yaml"), reverse=True):
-        try:
-            pinned = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("procedure_snapshot")
-        except (OSError, yaml.YAMLError, AttributeError):
-            continue
-        if isinstance(pinned, str) and pinned.startswith("sha256:"):
-            seen.setdefault(pinned, []).append(f"pinned by {path.stem}")
-    states = {s.record.holds: s.record.state for s in store_records(ctx) if s.record.kind.value == "procedures"}
-    for ref in states:
-        seen.setdefault(ref, [])
-    choices = []
-    for ref, where in seen.items():
-        try:
+def snapshots_of(kind: SnapshotKind) -> Callable[[Context], list[tuple[str, str]]]:
+    """Snapshots of ``kind`` the console knows: from snapshot jobs, release pins and the stores in
+    Postgres, each labelled with where it was seen and its store's state."""
+
+    def choices(ctx: Context) -> list[tuple[str, str]]:
+        seen: dict[str, list[str]] = {}
+        for command, verb in ((kind.taken, "taken"), (kind.added, "added to")):
+            for job in ctx.done_jobs(command):
+                if job.summary and job.summary.startswith("sha256:"):
+                    seen.setdefault(job.summary, []).append(f"{verb} {formats.when(job.created_at)}")
+        for path in sorted((ctx.root / "registry" / "releases").glob("*.yaml"), reverse=True):
+            try:
+                pinned = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(kind.pin)
+            except (OSError, yaml.YAMLError, AttributeError):
+                continue
+            if isinstance(pinned, str) and pinned.startswith("sha256:"):
+                seen.setdefault(pinned, []).append(f"pinned by {path.stem}")
+        states = {s.record.holds: s.record.state for s in store_records(ctx) if s.record.kind.value == kind.key}
+        for ref in states:
+            if ref.startswith("sha256:"):  # a copied store holds a label, not a snapshot
+                seen.setdefault(ref, [])
+        found = []
+        for ref, where in seen.items():
             word = f"store {states[ref]}" if ref in states else "no store"
-            label = " · ".join([f"{ref.removeprefix('sha256:')[:12]}…", *where, word])
-        except ValueError:
-            continue
-        choices.append((ref, label))
+            found.append((ref, " · ".join([f"{ref.removeprefix('sha256:')[:12]}…", *where, word])))
+        return found
+
     return choices
 
 
-def _newest_snapshot(ctx: Context) -> str | None:
-    """For an append: the newest snapshot taken or added to here, else the newest snapshot."""
-    for command in ("procedures.add", "procedures.snapshot"):
-        for job in ctx.done_jobs(command):
-            if job.summary and job.summary.startswith("sha256:"):
-                return job.summary
-    return _release_snapshot(ctx)
+known_snapshots = snapshots_of(PROCEDURE_SNAPSHOTS)
+known_chc_snapshots = snapshots_of(CHC_SNAPSHOTS)
 
 
 RERUN_STAGES = (  # the stages a run can be re-run from, in order (LDR-0045): intake isn't one
@@ -766,35 +802,43 @@ KEEP_LOCAL = "Keep them on this machine and delete this job once reviewed."
 # --- Stores (LDR-0049): a tab per kind; the stores are LightRAG workspaces in Postgres ------------------
 
 
-def _store_check(*, building: bool = False) -> Callable[[Values, Context], None]:
+def _store_check(
+    *, building: bool = False, kind: SnapshotKind = PROCEDURE_SNAPSHOTS
+) -> Callable[[Values, Context], None]:
     """The snapshot's store must be complete (a search); a build may start it or resume it."""
 
     def check(values: Values, ctx: Context) -> None:
-        record = _store_of(values["snapshot"], ctx)
+        record = _store_of(values["snapshot"], ctx, kind)
         if building:
             if record is not None and record.state.value != "building":
                 raise FormError(f"Snapshot: its store, {record.name}, is {record.state}. A build makes a new one only.")
             return
         if record is None:
-            raise FormError("Snapshot: it has no store. Build it, append it, or import its folder first.")
+            raise FormError("Snapshot: it has no store. Build it, or append it to an earlier one, first.")
         if record.state.value != "complete":
             raise FormError(f"Snapshot: its store, {record.name}, is {record.state}: finish it first.")
 
     return check
 
 
-def _append_check(values: Values, ctx: Context) -> None:
-    earlier, later = values["from_ref"], values["snapshot"]
-    if earlier == later:
-        raise FormError("Later snapshot: that's the earlier one. Choose a later snapshot.")
-    source = _store_of(earlier, ctx)
-    if source is None or source.state.value != "complete":
-        raise FormError("Earlier snapshot: its store isn't complete. Build or import it first.")
-    target = _store_of(later, ctx)
-    if target is not None and target.state.value == "complete":
-        raise FormError(f"Later snapshot: its store, {target.name}, is complete already.")
-    if target is not None and target.lineage.get("copied_from") != source.name:
-        raise FormError(f"Later snapshot: its store, {target.name}, wasn't started from this earlier store.")
+def _append_check_of(kind: SnapshotKind) -> Callable[[Values, Context], None]:
+    def check(values: Values, ctx: Context) -> None:
+        earlier, later = values["from_ref"], values["snapshot"]
+        if earlier == later:
+            raise FormError("Later snapshot: that's the earlier one. Choose a later snapshot.")
+        source = _store_of(earlier, ctx, kind)
+        if source is None or source.state.value != "complete":
+            raise FormError("Earlier snapshot: its store isn't complete. Build it first.")
+        target = _store_of(later, ctx, kind)
+        if target is not None and target.state.value == "complete":
+            raise FormError(f"Later snapshot: its store, {target.name}, is complete already.")
+        if target is not None and target.lineage.get("copied_from") != source.name:
+            raise FormError(f"Later snapshot: its store, {target.name}, wasn't started from this earlier store.")
+
+    return check
+
+
+_append_check = _append_check_of(PROCEDURE_SNAPSHOTS)
 
 
 def _deletable(kind: str) -> Callable[[Context], list[tuple[str, str]]]:
@@ -813,25 +857,35 @@ def _deletable(kind: str) -> Callable[[Context], list[tuple[str, str]]]:
     return choices
 
 
+STORE_WRITERS = ("system.worker", "stores.build", "stores.append", "stores.build_chc", "stores.append_chc")
+
+
 def _delete_check(values: Values, ctx: Context) -> None:
     if not values["confirm"]:
         raise FormError(f"Tick “Delete {values['store']} for good” to delete it.")
     for job in ctx.running():
-        if job.command in ("system.worker", "stores.build", "stores.append"):
+        if job.command in STORE_WRITERS:
             raise FormError(f"{job.title} is running: wait for it to end, then delete the store.")
 
 
-def _append_estimate(ctx: Context) -> Estimate | None:
-    """From the newest plan: about three calls per section of the procedures to insert."""
-    for job in ctx.done_jobs("stores.append"):
-        if job.summary and (match := re.match(r"([\d,]+) new · [\d,]+ gone · ([\d,]+) changed", job.summary)):
-            inserting = int(match.group(1).replace(",", "")) + int(match.group(2).replace(",", ""))
-            return Estimate(
-                "About 3 gpt-5 calls per section of the {n} procedures the last plan inserts; deletes make few.",
-                inserting,
-                0,
-            )
-    return None
+def _append_estimate_of(command_id: str, noun: str) -> Callable[[Context], Estimate | None]:
+    """From the newest plan: about three calls per section of the documents to insert."""
+
+    def estimate(ctx: Context) -> Estimate | None:
+        for job in ctx.done_jobs(command_id):
+            if job.summary and (match := re.match(r"([\d,]+) new · [\d,]+ gone · ([\d,]+) changed", job.summary)):
+                inserting = int(match.group(1).replace(",", "")) + int(match.group(2).replace(",", ""))
+                return Estimate(
+                    f"About 3 gpt-5 calls per section of the {{n}} {noun} the last plan inserts; deletes make few.",
+                    inserting,
+                    0,
+                )
+        return None
+
+    return estimate
+
+
+_append_estimate = _append_estimate_of("stores.append", "procedures")
 
 
 def _delete_command(kind: str, tab: str) -> Command:
@@ -861,42 +915,61 @@ def _delete_command(kind: str, tab: str) -> Command:
     )
 
 
-STORE_COMMANDS: tuple[Command, ...] = (
-    Command(
-        id="stores.build",
+def _store_commands(kind: SnapshotKind, *, suffix: str, search_module: str, hit: str) -> tuple[Command, ...]:
+    """Build, append and search for a kind's stores: ``stores.build`` and so on for procedures,
+    ``stores.build_chc`` for CHC (LDR-0050)."""
+    known = snapshots_of(kind)
+    noun, one = kind.noun, kind.noun.removesuffix("s")
+    build_id, append_id, search_id = f"stores.build{suffix}", f"stores.append{suffix}", f"stores.search{suffix}"
+    pinnable = kind is PROCEDURE_SNAPSHOTS  # a release pins chc_snapshot only with C07
+    release = (
+        Next(
+            "Make a release with this snapshot",
+            page=lambda job: f"/releases?{urlencode({'snapshot': (job.form or {}).get('snapshot', '')})}#new-release",
+            when=lambda job: job.status.value == "done" and "--plan" not in job.argv,
+        ),
+    )
+    build = Command(
+        id=build_id,
         area="stores",
-        group="procedures",
+        group=kind.key,
         title="Build a store",
-        effect="Builds a snapshot's store in Postgres, a document per procedure and a chunk per section: about three "
+        effect=f"Builds a snapshot's store in Postgres, a document per {one} and a chunk per section: about three "
         "gpt-5 calls per section, hours for a full set. It resumes when run again, and is complete only when every "
-        "procedure is in. Stop finishes the batch in progress first.",
+        f"{one} is in. Stop finishes the batch in progress first.",
         module="cfr_v2.stores",
         fields=(
-            Field("snapshot", "Snapshot", "ref", required=True, default=_latest_snapshot, choices=known_snapshots),
+            Field("snapshot", "Snapshot", "ref", required=True, default=_latest(kind), choices=known),
             Field("concurrency", "Model calls at once", "int", required=True, default=16, minimum=1, maximum=64),
         ),
-        check=_store_check(building=True),
+        check=_store_check(building=True, kind=kind),
         args=lambda v, folder: ["build", v["snapshot"], "--concurrency", str(v["concurrency"])],
         job_title=lambda v: f"Build · {v['snapshot'][:19]}…",
-        summarize=_printed(r"^(\d+ of \d+ procedures processed, \d+ failed)"),
+        summarize=_printed(rf"^(\d+ of \d+ {noun} processed, \d+ failed)"),
         action="Build",
         next=(
-            Next(
-                "Make a release with this snapshot",
-                page=lambda job: f"/releases?{urlencode({'snapshot': _ref_after(job, 'build')})}#new-release",
+            *(
+                (
+                    Next(
+                        "Make a release with this snapshot",
+                        page=lambda job: f"/releases?{urlencode({'snapshot': _ref_after(job, 'build')})}#new-release",
+                    ),
+                )
+                if pinnable
+                else ()
             ),
-            Next("Try a search", "stores.search", lambda job: {"snapshot": _ref_after(job, "build")}),
+            Next("Try a search", search_id, lambda job: {"snapshot": _ref_after(job, "build")}),
         ),
         tags=("calls gpt-5", "long-running"),
-        estimate=_build_estimate,
-    ),
-    Command(
-        id="stores.append",
+        estimate=_build_estimate if pinnable else None,
+    )
+    append = Command(
+        id=append_id,
         area="stores",
-        group="procedures",
+        group=kind.key,
         title="Append a later snapshot",
         effect="Makes the later snapshot's store from the earlier one's: a copy inside Postgres (no model calls), "
-        "then only the difference: procedures gone or changed are deleted, new and changed ones inserted (about "
+        f"then only the difference: {noun} gone or changed are deleted, new and changed ones inserted (about "
         "three gpt-5 calls per section). The earlier store isn't touched, so releases pinning it keep working. "
         "Plan first: the counts, with nothing written.",
         module="cfr_v2.stores",
@@ -906,17 +979,15 @@ STORE_COMMANDS: tuple[Command, ...] = (
                 "Earlier snapshot",
                 "ref",
                 required=True,
-                default=_release_snapshot,
-                choices=known_snapshots,
+                default=_released(kind),
+                choices=known,
                 help="Its store must be complete. It stays as it is.",
             ),
-            Field(
-                "snapshot", "Later snapshot", "ref", required=True, default=_newest_snapshot, choices=known_snapshots
-            ),
+            Field("snapshot", "Later snapshot", "ref", required=True, default=_newest(kind), choices=known),
             Field("plan", "Plan only", "check", default=True, help="The counts: new, gone, changed, unchanged."),
             Field("concurrency", "Model calls at once", "int", required=True, default=16, minimum=1, maximum=64),
         ),
-        check=_append_check,
+        check=_append_check_of(kind),
         args=lambda v, folder: [
             "append",
             v["snapshot"],
@@ -932,38 +1003,32 @@ STORE_COMMANDS: tuple[Command, ...] = (
         next=(
             Next(
                 "Append them",
-                "stores.append",
+                append_id,
                 lambda job: {k: v for k, v in (job.form or {}).items() if k != "plan"},
                 when=lambda job: job.status.value == "done" and "--plan" in job.argv,
             ),
             Next(
                 "Try a search",
-                "stores.search",
+                search_id,
                 lambda job: {"snapshot": (job.form or {}).get("snapshot", "")},
                 when=lambda job: job.status.value == "done" and "--plan" not in job.argv,
             ),
-            Next(
-                "Make a release with this snapshot",
-                page=lambda job: (
-                    f"/releases?{urlencode({'snapshot': (job.form or {}).get('snapshot', '')})}#new-release"
-                ),
-                when=lambda job: job.status.value == "done" and "--plan" not in job.argv,
-            ),
+            *(release if pinnable else ()),
         ),
         tags=("calls gpt-5", "long-running"),
-        estimate=_append_estimate,
-    ),
-    Command(
-        id="stores.search",
+        estimate=_append_estimate_of(append_id, noun),
+    )
+    search = Command(
+        id=search_id,
         area="stores",
-        group="procedures",
+        group=kind.key,
         title="Try a search",
-        effect="Searches a snapshot's store as the router does (one gpt-5 call for keywords), and prints each hit's "
-        f"procedure and section, and the passages if asked. {KEEP_LOCAL}",
-        module="cfr_v2.procedures",
+        effect=f"Searches a snapshot's store as {'the router' if pinnable else 'C07 will'} (one gpt-5 call for "
+        f"keywords), and prints each hit's {hit}, and the passages if asked. {KEEP_LOCAL}",
+        module=search_module,
         fields=(
             Field("query", "Query", required=True),
-            Field("snapshot", "Snapshot", "ref", required=True, default=_release_snapshot, choices=known_snapshots),
+            Field("snapshot", "Snapshot", "ref", required=True, default=_released(kind), choices=known),
             Field("limit", "Results", "int", required=True, default=8, minimum=1, maximum=50),
             Field("text", "Show the passages", "check"),
         ),
@@ -976,12 +1041,20 @@ STORE_COMMANDS: tuple[Command, ...] = (
             *_flag(v["text"], "--text"),
         ],
         job_title=lambda v: "Search",
-        check=_store_check(),
+        check=_store_check(kind=kind),
         action="Search",
         tags=("calls gpt-5", "keep output local"),
-    ),
+    )
+    return build, append, search
+
+
+STORE_COMMANDS: tuple[Command, ...] = (
+    *_store_commands(PROCEDURE_SNAPSHOTS, suffix="", search_module="cfr_v2.procedures", hit="procedure and section"),
     _delete_command("procedures", "procedures"),
-    _delete_command("chc", "chc"),
+)
+CHC_STORE_COMMANDS: tuple[Command, ...] = (
+    *_store_commands(CHC_SNAPSHOTS, suffix="_chc", search_module="cfr_v2.chc", hit="article, section and URL"),
+    _delete_command("chc", "CHC"),
 )
 
 
@@ -1215,6 +1288,123 @@ CATALOGUE: tuple[Command, ...] = (
         tags=("writes the database",),
     ),
     *STORE_COMMANDS,
+    # --- CHC articles (LDR-0050) ------------------------------------------------------------------
+    Command(
+        id="chc.inspect",
+        area="stores",
+        group="chc",
+        title="Inspect articles",
+        effect="Reports articles, sections, categories, and files that aren't articles or repeat another's URL, "
+        "for a folder of help-center article JSON. Numbers and file names only, so the report can be shared. "
+        "Stores nothing.",
+        module="cfr_v2.chc",
+        fields=(Field("folder", "Article folder", "path", required=True, must="dir"),),
+        args=lambda v, folder: ["inspect", str(v["folder"]), "--out", _out(folder, "inspect.json")],
+        job_title=lambda v: f"Inspect · {v['folder'].name}",
+        summarize=_printed(r"^([\d,]+ articles; [\d,]+ sections)"),
+        action="Inspect",
+        tags=("changes nothing",),
+    ),
+    Command(
+        id="chc.extract",
+        area="stores",
+        group="chc",
+        title="Extraction trial",
+        effect="Flattens and redacts every article without storing anything, and writes each one's text to read. "
+        f"That text is article content. {KEEP_LOCAL}",
+        module="cfr_v2.chc",
+        fields=(Field("folder", "Article folder", "path", required=True, must="dir"),),
+        args=lambda v, folder: ["extract", str(v["folder"]), "--out", _out(folder, "extract")],
+        job_title=lambda v: f"Extraction trial · {v['folder'].name}",
+        summarize=_printed(r"^([\d,]+ articles written)"),
+        action="Extract",
+        tags=("changes nothing", "keep output local"),
+    ),
+    Command(
+        id="chc.snapshot",
+        area="stores",
+        group="chc",
+        title="Snapshot",
+        effect="Flattens, redacts and stores the folder's articles as a new CHC snapshot, and prints its ref. An "
+        "article is known by its URL. With a previous snapshot, unchanged files aren't redacted again.",
+        module="cfr_v2.chc",
+        fields=(
+            Field("folder", "Article folder", "path", required=True, must="dir"),
+            Field(
+                "previous",
+                "Previous snapshot",
+                "ref",
+                choices=known_chc_snapshots,
+                help="Unchanged files aren't redacted again.",
+            ),
+        ),
+        args=lambda v, folder: ["snapshot", str(v["folder"]), *_opt("--previous", v["previous"])],
+        job_title=lambda v: f"Snapshot · {v['folder'].name}",
+        summarize=_printed(r"^snapshot: (\S+)"),
+        action="Take the snapshot",
+        next=(
+            Next("Build its store", "stores.build_chc", lambda job: {"snapshot": job.summary or ""}),
+            Next(
+                "Plan appending it to a store",
+                "stores.append_chc",
+                lambda job: {"snapshot": job.summary or "", "plan": "on"},
+            ),
+        ),
+        tags=("writes the database",),
+    ),
+    Command(
+        id="chc.add",
+        area="stores",
+        group="chc",
+        title="Add articles",
+        effect="Makes a snapshot of the previous one's articles plus the files chosen, and prints its ref. A file "
+        "with the URL of an article already there replaces it. Only the chosen files are read; they are stored, "
+        "then deleted from this job's folder.",
+        module="cfr_v2.chc",
+        fields=(
+            Field("files", "Article files", "files", required=True, accept=".json"),
+            Field(
+                "previous",
+                "Add to",
+                "ref",
+                required=True,
+                default=_released(CHC_SNAPSHOTS),
+                choices=known_chc_snapshots,
+                help="The snapshot they join: its articles are kept, none read again.",
+            ),
+            Field(
+                "leave_out",
+                "Leave out",
+                "lines",
+                per_line=True,
+                help="Earlier articles to drop, for a withdrawn one: a URL or path per line.",
+            ),
+        ),
+        args=lambda v, folder: [
+            "add",
+            v["previous"],
+            *[str(p) for p in v["files"]],
+            *[a for name in v["leave_out"] for a in ("--leave-out", name)],
+            "--delete-after",
+        ],
+        job_title=lambda v: f"Add articles · {len(v['files'])} file{'' if len(v['files']) == 1 else 's'}",
+        summarize=_printed(r"^snapshot: (\S+)"),
+        action="Add them",
+        next=(
+            Next(
+                "Plan the append",
+                "stores.append_chc",
+                lambda job: {
+                    "snapshot": job.summary or "",
+                    "from_ref": (job.form or {}).get("previous", ""),
+                    "plan": "on",
+                },
+            ),
+            Next("Build a new store instead", "stores.build_chc", lambda job: {"snapshot": job.summary or ""}),
+        ),
+        tags=("writes the database",),
+    ),
+    *CHC_STORE_COMMANDS,
     Command(
         id="procedures.sources_export",
         area="releases",

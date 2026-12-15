@@ -204,12 +204,13 @@ _OPTIONAL_PINS = (
     "routing_verticals",
     "procedure_snapshot",
     "evidence_services",
+    "chc_snapshot",
     "chc_store",
     "amex_policies_store",
 )
-# Fields that stood where chc_store and amex_policies_store are (C05 contracts) and were never set:
-# manifests pinned since then carry them as null, and still load.
-_RETIRED_PINS = ("chc_snapshot", "amex_policies_snapshot")
+# A field that stood where amex_policies_store is (C05 contracts) and was never set: manifests pinned
+# since then carry it as null, and still load. (chc_snapshot, retired with it, is back: LDR-0050.)
+_RETIRED_PINS = ("amex_policies_snapshot",)
 
 
 class ReleaseManifest(Contract):
@@ -229,8 +230,10 @@ class ReleaseManifest(Contract):
     # C05 (LDR-0047): the evidence services registry version (registry/evidence_services/<version>.yaml);
     # None: the release can't plan.
     evidence_services: str | None = None
-    # The chc and amex-policies stores in Postgres (LDR-0049), pinned by name and fingerprint once a
-    # stage reads them (C07). The procedure store needs no pin: procedure_snapshot names it.
+    # The chc and amex-policies stores in Postgres (LDR-0049), pinned once a stage reads them (C07).
+    # A CHC snapshot (LDR-0050) names its store, cfr_chc_<hash12>, as procedure_snapshot does;
+    # chc_store pins a store copied as it was (chc_1) by name and fingerprint. At most one of the two.
+    chc_snapshot: ArtifactRef | None = None
     chc_store: StorePin | None = None
     amex_policies_store: StorePin | None = None
     checksum: str = Field(pattern=SHA256_PATTERN)
@@ -247,9 +250,15 @@ class ReleaseManifest(Contract):
     def _retired_pins(cls, data: Any) -> Any:
         if isinstance(data, dict) and any(k in data for k in _RETIRED_PINS):
             if any(data.get(k) is not None for k in _RETIRED_PINS):
-                raise ValueError("chc_snapshot and amex_policies_snapshot are retired: pin chc_store instead")
+                raise ValueError("amex_policies_snapshot is retired: pin amex_policies_store instead")
             data = {k: v for k, v in data.items() if k not in _RETIRED_PINS}
         return data
+
+    @model_validator(mode="after")
+    def _one_chc_pin(self) -> ReleaseManifest:
+        if self.chc_snapshot is not None and self.chc_store is not None:
+            raise ValueError("pin chc_snapshot or chc_store, not both")
+        return self
 
     @classmethod
     def build(cls, **body: Any) -> "ReleaseManifest":
