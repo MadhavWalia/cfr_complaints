@@ -145,6 +145,36 @@ def test_a_verified_claim_without_points_keeps_its_branch(verification):
     )[1].valid
 
 
+def _shared(verification) -> VerificationSet:
+    """c1's v1 shared with c3, as a merge across claims leaves it (LDR-0052 §5.4 C5)."""
+    claims = tuple(
+        c.model_copy(update={"point_ids": (*c.point_ids, "v1")}) if c.claim_id == "c3" else c
+        for c in verification.claims
+    )
+    points = tuple(
+        p.model_copy(update={"shared_with": ("c3",)}) if p.point_id == "v1" else p for p in verification.points
+    )
+    return VerificationSet.model_validate({**verification.model_dump(), "claims": claims, "points": points})
+
+
+def test_a_shared_point_is_retrieved_once_and_feeds_each_claims_coverage(verification):
+    shared = _shared(verification)
+    plan = _plan(shared)
+    serving = [n.node_id for n in plan.nodes if "v1" in n.point_ids]
+    assert serving == ["retrieve.c1.structured_data", "retrieve.c1.documents.cfr_procedures"]  # not again for c3
+    into_c3 = {e.upstream for e in plan.edges if e.downstream == "coverage.c3"}
+    assert {"retrieve.c1.structured_data", "retrieve.c1.documents.cfr_procedures"} <= into_c3
+    assert len(plan.edges) == len(set(plan.edges))
+    assert _check(plan, shared)[1].valid
+
+
+def test_a_verification_made_with_other_services_is_refused(verification):
+    other = verification.model_copy(update={"evidence_services_version": "evidence-services-0"})
+    report = _check(_plan(verification), other)[1]
+    assert not report.valid
+    assert [i.code for i in report.issues] == [PlanIssue.SERVICES_VERSION_MISMATCH]
+
+
 def test_a_case_with_nothing_to_investigate_still_gets_its_closing_stages(verification):
     none = VerificationSet.model_validate(
         {**verification.model_dump(), "claims": [], "points": [], "case_level_items": [], "findings": []}

@@ -135,6 +135,13 @@ class ServiceKind(StrEnum):
     CORRESPONDENCE = "CORRESPONDENCE"  # Griffin
 
 
+class AnswerKind(StrEnum):
+    """What kind of answer a service gives, and a verification point needs (LDR-0052)."""
+
+    FACT = "FACT"  # what happened: a record, a letter, an earlier call
+    RULE = "RULE"  # what should happen: a procedure, guidance or a policy
+
+
 class ServiceStatus(StrEnum):
     AVAILABLE = "AVAILABLE"  # connected: tasks for it run
     NOT_AVAILABLE = "NOT_AVAILABLE"  # not connected yet: tasks are planned, marked, never run
@@ -149,6 +156,14 @@ class EvidenceService(Contract):
     status: ServiceStatus
     description: str = Field(min_length=1)  # model-facing: what this service can answer
     examples: tuple[str, ...] = ()  # model-facing: example questions
+    # The catalogue (LDR-0052 §4.6, from evidence-services-3), model-facing too. Empty in earlier
+    # versions: then any answer kind is allowed and nothing is said about what the service holds.
+    answers: tuple[AnswerKind, ...] = ()
+    holds: tuple[str, ...] = ()
+    does_not_hold: tuple[str, ...] = ()
+
+    def can_answer(self, kind: AnswerKind) -> bool:
+        return not self.answers or kind in self.answers
 
 
 class EvidenceServiceRegistry(Contract):

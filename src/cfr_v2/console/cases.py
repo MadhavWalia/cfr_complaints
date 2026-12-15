@@ -664,7 +664,12 @@ def plan_view(results: Mapping[str, Any]) -> PlanView | None:
             PlanBranch(
                 claim_id,
                 next((n.get("vertical_id") for n in nodes if n.get("vertical_id")), None),
-                tuple(p for p in points if isinstance(p, Mapping) and p.get("claim_id") == claim_id),
+                tuple(
+                    p
+                    for p in points
+                    if isinstance(p, Mapping)
+                    and (p.get("claim_id") == claim_id or claim_id in (p.get("shared_with") or ()))
+                ),
                 retrievals,
                 tuple(n["node_id"] for n in nodes if n.get("injected_by_controller")),
             )

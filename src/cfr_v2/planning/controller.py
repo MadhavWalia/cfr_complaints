@@ -128,6 +128,13 @@ def validate(
             issues.append(_issue(PlanIssue.STALE_ROUTING, f"the {name} is for another routing result"))
     if plan.evidence_services_version != registry.version:
         issues.append(_issue(PlanIssue.UNKNOWN_CAPABILITY, "the plan names another services registry version"))
+    if verification.evidence_services_version != registry.version:  # LDR-0052 §6: refused, not warned
+        issues.append(
+            _issue(
+                PlanIssue.SERVICES_VERSION_MISMATCH,
+                f"the verification used {verification.evidence_services_version}, the plan {registry.version}",
+            )
+        )
 
     # 9: mandatory stages, before the checks that read the nodes.
     plan, injected = inject_mandatory(plan)

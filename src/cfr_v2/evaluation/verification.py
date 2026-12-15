@@ -257,18 +257,19 @@ def verification_rows(run: Run, pass2: Mapping[str, Any], verification: Mapping[
             for s in p.get("sections") or ():
                 index = int(s[1:]) - 1
                 cited.append(_section(shown[index]) if 0 <= index < len(shown) else s)
+            also = [names.get(c, c).split(":", 1)[0] for c in p.get("shared_with") or ()]
             yield Row(
                 POINTS,
                 (
                     run.case_no,
-                    label,
+                    f"{label}\nAlso for: {', '.join(also)}" if also else label,
                     vertical,
                     p.get("point_id", ""),
                     p.get("question", ""),
                     p.get("proposition") or "",
                     lines(item(o) for o in p.get("origins") or ()),
                     lines(_service(s, registry) for s in p.get("services") or ()),
-                    p.get("search_query") or "",
+                    p.get("search_query") or (p.get("search") or {}).get("query") or "",
                     lines(cited),
                     ref(run, p.get("point_id", "")),
                 ),
@@ -329,7 +330,7 @@ def claim_row(
     findings: Sequence[Mapping[str, Any]],
     stamped: str,
 ) -> Row:
-    own = [p for p in points if p.get("claim_id") == claim_id]
+    own = [p for p in points if p.get("claim_id") == claim_id or claim_id in (p.get("shared_with") or ())]
     mine = [f for f in findings if f.get("claim_id") == claim_id]
     return Row(
         CLAIMS,

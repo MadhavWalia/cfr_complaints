@@ -72,6 +72,7 @@ from .procedures import (
     VersionFlag,
 )
 from .registry import (
+    AnswerKind,
     BackendStatus,
     CapabilityDescriptor,
     CostClass,
@@ -130,10 +131,16 @@ from .understanding import (
     grounding_status_for,
 )
 from .verification import (
+    ANSWER_KINDS,
     CaseLevelItem,
     CaseLevelReason,
+    CheckKind,
     ClaimVerification,
     ClaimVerificationOutcome,
+    ContextPackRef,
+    PointPriority,
+    ReviewReason,
+    SearchSpec,
     VerificationFinding,
     VerificationIssue,
     VerificationPoint,
@@ -143,6 +150,7 @@ from .verification import (
 )
 
 __all__ = [
+    "ANSWER_KINDS",
     "MANDATORY_TASK_KINDS",
     "RESERVED_CAPABILITIES",
     "RESERVED_VERSION",
@@ -155,6 +163,7 @@ __all__ = [
     "AgentStatementKind",
     "Allegation",
     "AllegationDetail",
+    "AnswerKind",
     "ArtifactMetadata",
     "ArtifactRef",
     "AuthorizationContext",
@@ -177,6 +186,7 @@ __all__ = [
     "ChcSection",
     "ChcSnapshot",
     "ChcSnapshotEntry",
+    "CheckKind",
     "ClaimRouting",
     "ClaimRoutingOutcome",
     "ClaimScope",
@@ -184,6 +194,7 @@ __all__ = [
     "ClaimVerification",
     "ClaimVerificationOutcome",
     "Classification",
+    "ContextPackRef",
     "Contract",
     "CostClass",
     "CustomerRequest",
@@ -223,6 +234,7 @@ __all__ = [
     "PlanValidationReport",
     "PlannerSource",
     "PlanningResult",
+    "PointPriority",
     "PrimarySelection",
     "ProcedureCitation",
     "ProcedureDocument",
@@ -240,8 +252,10 @@ __all__ = [
     "ReleaseManifest",
     "RequestPoint",
     "RequestType",
+    "ReviewReason",
     "RouteSource",
     "RoutingResult",
+    "SearchSpec",
     "SelectionStatus",
     "ServiceKind",
     "ServiceStatus",

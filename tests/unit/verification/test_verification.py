@@ -264,9 +264,9 @@ def test_checks_remove_what_is_unknown_and_record_it():
         section_ids=("p1", "p2"),
         must_cover=("r1", "s1"),
     )
-    assert [(p["origins"], p["services"], p["sections"], p["search_query"]) for p in checked.points] == [
+    assert [(p["origins"], p["services"], p["sections"], p["search"]) for p in checked.points] == [
         (("r1",), ("structured_data",), ("p1",), None),
-        (("a1",), ("documents.cfr_procedures",), (), "hold period"),
+        (("a1",), ("documents.cfr_procedures",), (), {"query": "hold period"}),
         (("r1",), ("structured_data",), (), None),
     ]
     assert [(f.issue, f.ref) for f in checked.findings] == [
@@ -417,3 +417,37 @@ async def test_trial_writes_sets_and_a_workbook_that_scores(tmp_path):
     assert sizes["All claims"][1:] == (2, 1.5, 1.5, 2, 2) and sizes["Case-level check"][5] == 2
     assert "MISSING-TEXT" not in json.dumps(report.json())  # reviewers' text stays in the xlsx copy
     assert [t.title for t in report.texts] == ["Points marked not useful", "What's missing"]
+
+
+def test_a_shared_point_is_one_row_marked_for_its_other_claims_and_counts_for_each():
+    """LDR-0052 §5.4 C5: a point merged across claims has one points row, under its own claim, that
+    names the others; each claim's row counts it."""
+    from datetime import datetime
+
+    from cfr_v2.evaluation.source import Run
+    from cfr_v2.evaluation.verification import verification_rows
+
+    run = Run(case_run_id="run-1", case_no="K-1", admitted=datetime(2026, 12, 1))
+    pass2 = {
+        "allegations": [{"allegation_id": "a1", "text": "x"}, {"allegation_id": "a2", "text": "y"}],
+        "claims": [
+            {"claim_id": "c1", "statement": "one", "allegation_ids": ["a1"]},
+            {"claim_id": "c2", "statement": "two", "allegation_ids": ["a2"]},
+        ],
+    }
+    verification = {
+        "claims": [
+            {"claim_id": "c1", "outcome": "VERIFIED", "vertical_id": "V", "point_ids": ["v1"]},
+            {"claim_id": "c2", "outcome": "VERIFIED", "vertical_id": "W", "point_ids": ["v1", "v2"]},
+        ],
+        "points": [
+            {"point_id": "v1", "claim_id": "c1", "shared_with": ["c2"], "question": "q1", "services": []},
+            {"point_id": "v2", "claim_id": "c2", "question": "q2", "services": [], "search": {"query": "s"}},
+        ],
+    }
+    rows = list(verification_rows(run, pass2, verification))
+    points = [r.values for r in rows if r.sheet == "points"]
+    assert [(v[1], v[3]) for v in points] == [("C1: one\nAlso for: C2", "v1"), ("C2: two", "v2")]
+    assert points[1][8] == "s"  # a verify-2 search shows its query
+    claims = [r.values for r in rows if r.sheet == "claims"]
+    assert [(v[1], v[4]) for v in claims] == [("C1: one", 1), ("C2: two", 2)]

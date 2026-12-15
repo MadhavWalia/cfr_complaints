@@ -309,6 +309,19 @@ def test_the_case_page_shows_c05s_points_and_plan(client, monkeypatch):
     assert [b.claim_id for b in plan.branches] == ["c1", None]  # the case-level check last
     assert [p["point_id"] for p in plan.branches[1].points] == ["v2"]
     assert cases.plan_view({"c05.planning": {"placeholder": True}}) is None
+    shared = {
+        "c05.planning": {
+            "plan": {
+                "nodes": [
+                    {"node_id": "retrieve.c1.documents.chc", "kind": "RETRIEVAL", "claim_id": "c1"},
+                    {"node_id": "coverage.c2", "kind": "COVERAGE", "claim_id": "c2"},
+                ]
+            }
+        },
+        "c05.verification": {"points": [{"point_id": "v1", "claim_id": "c1", "shared_with": ["c2"]}]},
+    }
+    by_claim = {b.claim_id: [p["point_id"] for p in b.points] for b in cases.plan_view(shared).branches}
+    assert by_claim == {"c1": ["v1"], "c2": ["v1"]}  # a shared point shows under each claim it serves
 
 
 def test_the_long_parts_of_a_result_are_accordions_closed_by_default(client, monkeypatch):

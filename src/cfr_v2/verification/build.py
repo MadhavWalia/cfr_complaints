@@ -103,7 +103,7 @@ def check_points(
                 "proposition": _text(_get(raw, "proposition")),
                 "origins": tuple(origins),
                 "services": tuple(services),
-                "search_query": query,
+                "search": {"query": query} if query else None,
                 "sections": tuple(sections),
             }
         )

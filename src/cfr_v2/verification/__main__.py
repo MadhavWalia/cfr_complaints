@@ -39,7 +39,7 @@ from cfr_v2.routing.verticals import VerticalCatalog
 
 from .program import VERIFY_VERSION
 
-DEFAULT_SERVICES = "evidence-services-1"
+DEFAULT_SERVICES = "evidence-services-3"  # for a release that pins none; planning refuses a mismatch (LDR-0052)
 _READER = AuthorizationContext(principal="c05.verification trial", purpose="verticals, procedures")
 
 
