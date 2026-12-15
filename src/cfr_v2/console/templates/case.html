@@ -162,7 +162,7 @@
       <ul class="items">{% for c in data.claims %}<li>
         <p>{{ claim_text(c.claim_id) }}</p>
         {% if c.outcome == "VERIFIED" %}
-          {% set own = points | selectattr("claim_id", "equalto", c.claim_id) | list %}
+          {% set own = points | selectattr("point_id", "in", c.point_ids or []) | list %}{# shared points too #}
           <p class="route"><span class="vertical">{{ c.vertical_id }}</span> <span class="muted">{{ own | length }} point{{ "" if own | length == 1 else "s" }}</span></p>
           {% if own %}<details class="fold">{{ show("verification points", own | length) }}
           <ul class="points">{% for p in own %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}

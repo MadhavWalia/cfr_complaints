@@ -86,9 +86,7 @@ def test_the_template_plans_each_verified_claim_and_the_case(verification):
         "critique.c3",
         "retrieve.case.historical_calls",
         "retrieve.case.structured_data",
-        "coverage.case",
-        "assess.case",
-        "critique.case",
+        "conduct.case",  # the case-level branch: one conduct check (LDR-0052 §6)
         "reconcile",
         "aggregate",
         "publication_check",
@@ -106,8 +104,13 @@ def test_the_template_plans_each_verified_claim_and_the_case(verification):
         "evidence-services-1",
     )
     order = plan.topological_order()
-    assert order.index("critique.case") < order.index("reconcile") < order.index("publication_check")
-    assert nodes["coverage.case"].scope is VerificationScope.CASE and nodes["coverage.case"].claim_id is None
+    assert order.index("conduct.case") < order.index("reconcile") < order.index("publication_check")
+    assert nodes["conduct.case"].scope is VerificationScope.CASE and nodes["conduct.case"].claim_id is None
+    assert nodes["conduct.case"].capability_id == "c09.case_conduct"
+    assert {e.upstream for e in plan.edges if e.downstream == "conduct.case"} == {
+        "retrieve.case.historical_calls",
+        "retrieve.case.structured_data",
+    }
     assert (
         nodes["coverage.c1"].capability_id == "c08.coverage" and nodes["coverage.c1"].capability_version == "reserved"
     )
@@ -281,10 +284,45 @@ def test_node_level_issues_name_the_node(verification):
 
 def test_budget_is_a_warning_and_off_without_limits(verification):
     plan = _plan(verification)
-    assert _check(plan, verification)[1].warnings == ()
+
+    def budget_warnings(report):
+        return [w for w in report.warnings if w.code == PlanIssue.OVER_BUDGET]
+
+    assert budget_warnings(_check(plan, verification)[1]) == []
     _, report = _check(plan, verification, budget=Budget(runnable_retrievals=0, model_calls=1), model_calls=3)
-    assert report.valid and [w.code for w in report.warnings] == ["OVER_BUDGET", "OVER_BUDGET"]
-    assert report.warnings[0].message == "1 runnable retrievals, limit 0"
+    assert report.valid and len(budget_warnings(report)) == 2
+    assert budget_warnings(report)[0].message == "1 runnable retrievals, limit 0"
+
+
+def test_points_no_running_service_can_answer_are_warned_of_per_branch(verification):
+    """LDR-0052 §6: counts and ids only; CORE ones again on their own. The plan stays valid."""
+    report = _check(_plan(verification), verification)[1]
+    assert report.valid
+    found = [(w.code, w.message, w.node_id) for w in report.warnings]
+    assert found == [
+        (PlanIssue.UNANSWERABLE_POINTS, "c1: 1 of 2 points", "coverage.c1"),
+        (PlanIssue.CORE_UNANSWERABLE, "c1: v2", "coverage.c1"),
+        (PlanIssue.UNANSWERABLE_POINTS, "c3: 1 of 1 points", "coverage.c3"),
+        (PlanIssue.CORE_UNANSWERABLE, "c3: v3", "coverage.c3"),
+        (PlanIssue.UNANSWERABLE_POINTS, "case: 2 of 2 points", "conduct.case"),
+        (PlanIssue.CORE_UNANSWERABLE, "case: v4, v5", "conduct.case"),
+    ]
+    assert "STATEMENT" not in " ".join(w.message for w in report.warnings)
+
+
+def test_a_missing_case_conduct_check_is_injected(verification):
+    plan = _plan(verification)
+    cut = plan.model_copy(
+        update={
+            "nodes": tuple(n for n in plan.nodes if n.node_id != "conduct.case"),
+            "edges": tuple(e for e in plan.edges if "conduct.case" not in (e.upstream, e.downstream)),
+        }
+    )
+    checked, report = _check(ExecutionPlan.model_validate(cut.model_dump()), verification)
+    assert report.valid and report.injected_node_ids == ("conduct.case",)
+    edges = {(e.upstream, e.downstream) for e in checked.edges}
+    assert ("conduct.case", "reconcile") in edges and ("retrieve.case.structured_data", "conduct.case") in edges
+    assert not any(n.node_id.startswith(("coverage.case", "critique.case")) for n in checked.nodes)
 
 
 def test_lookback_is_a_setting():
@@ -370,7 +408,7 @@ def test_a_release_without_c05_pins_cannot_verify_or_plan():
 def test_c05_runs_last_as_two_stages_under_planning():
     ids = [s.logical_task_id for s in STAGES]
     assert ids[-2:] == ["c05.verification", "c05.planning"] and {s.state for s in STAGES[-2:]} == {"PLANNING"}
-    assert (VERIFY.program_version, PLAN.program_version) == ("verify-2", "plan-1")
+    assert (VERIFY.program_version, PLAN.program_version) == ("verify-2", "plan-2")
 
 
 def test_the_verification_stage_reads_the_baseline_pass_2_used(loop):

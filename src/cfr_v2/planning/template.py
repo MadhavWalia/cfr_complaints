@@ -32,7 +32,7 @@ from cfr_v2.contracts import (
 )
 
 PLAN_PROGRAM_ID = "c05.planning"
-PLAN_VERSION = "plan-1"  # bump on any change to the template's branches, requests, nodes or edges
+PLAN_VERSION = "plan-2"  # bump on any change to the template's branches, requests, nodes or edges
 CASE = "case"  # the case-level branch's key in node ids
 DEFAULT_LOOKBACK_MONTHS = 6  # Historical Calls (LDR-0047 decision 2); a setting
 
@@ -154,6 +154,12 @@ def template_plan(
             )
             nodes.append(node)
             retrievals.append(node.node_id)
+        if claim_id is None:  # the case-level branch: one conduct check (LDR-0052 §6)
+            conduct = f"conduct.{key}"
+            nodes.append(stage_node(TaskKind.CASE_CONDUCT, conduct))
+            edges += [TaskEdge(upstream=r, downstream=conduct) for r in retrievals]
+            critiques.append(conduct)
+            continue
         coverage, assess, critique = f"coverage.{key}", f"assess.{key}", f"critique.{key}"
         nodes += [
             stage_node(TaskKind.COVERAGE, coverage, claim_id=claim_id, vertical_id=vertical_id),

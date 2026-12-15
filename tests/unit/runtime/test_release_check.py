@@ -36,7 +36,7 @@ def test_an_older_release_names_what_differs():
     assert found == {
         "c04.routing": ("route-2", "placeholder-0"),
         "c05.verification": ("verify-2", None),
-        "c05.planning": ("plan-1", "placeholder-0"),
+        "c05.planning": ("plan-2", "placeholder-0"),
     }
     with pytest.raises(IncompatibleReleaseError, match="c04.routing: code runs route-2, release pins placeholder-0"):
         require_compatible(manifest)

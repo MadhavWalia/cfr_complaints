@@ -19,6 +19,7 @@ from cfr_v2.contracts import (
     ExecutionPlan,
     PlanIssue,
     PlanValidationReport,
+    PointPriority,
     TaskEdge,
     TaskKind,
     TaskNode,
@@ -42,8 +43,9 @@ def _issue(code: PlanIssue, message: str, node_id: str | None = None) -> Validat
 
 
 def inject_mandatory(plan: ExecutionPlan) -> tuple[ExecutionPlan, tuple[str, ...]]:
-    """Adds a branch's missing coverage or critique, and the case's missing reconciliation or
-    publication check, wired where the template would put them."""
+    """Adds a claim branch's missing coverage or critique, the case-level branch's missing conduct
+    check (LDR-0052 §6), and the case's missing reconciliation or publication check, wired where the
+    template would put them."""
     nodes = list(plan.nodes)
     edges = list(plan.edges)
     injected: list[str] = []
@@ -62,13 +64,20 @@ def inject_mandatory(plan: ExecutionPlan) -> tuple[ExecutionPlan, tuple[str, ...
 
     branches: dict[str, tuple[str | None, str | None]] = {}
     for n in plan.nodes:
-        if n.kind in (TaskKind.RETRIEVAL, TaskKind.COVERAGE, TaskKind.ASSESSMENT, TaskKind.CRITIQUE):
+        if n.kind in BRANCH_KINDS:
             branches.setdefault(branch_key(n.claim_id), (n.claim_id, n.vertical_id))
 
     def of(kind: TaskKind, key: str) -> list[str]:
         return [n.node_id for n in nodes if n.kind is kind and branch_key(n.claim_id) == key]
 
     for key, (claim_id, vertical_id) in branches.items():
+        if claim_id is None:
+            if not of(TaskKind.CASE_CONDUCT, key):
+                node_id = free(f"conduct.{key}")
+                add(stage_node(TaskKind.CASE_CONDUCT, node_id, injected=True))
+                edges += [TaskEdge(upstream=r, downstream=node_id) for r in of(TaskKind.RETRIEVAL, key)]
+                edges += [TaskEdge(upstream=node_id, downstream=r) for r in of_kind(nodes, TaskKind.RECONCILIATION)]
+            continue
         if not of(TaskKind.COVERAGE, key):
             node_id = free(f"coverage.{key}")
             add(stage_node(TaskKind.COVERAGE, node_id, claim_id=claim_id, vertical_id=vertical_id, injected=True))
@@ -83,7 +92,8 @@ def inject_mandatory(plan: ExecutionPlan) -> tuple[ExecutionPlan, tuple[str, ...
     if not of_kind(nodes, TaskKind.RECONCILIATION):
         node_id = free("reconcile")
         add(stage_node(TaskKind.RECONCILIATION, node_id, injected=True))
-        edges += [TaskEdge(upstream=c, downstream=node_id) for c in of_kind(nodes, TaskKind.CRITIQUE)]
+        ends = of_kind(nodes, TaskKind.CRITIQUE) + of_kind(nodes, TaskKind.CASE_CONDUCT)
+        edges += [TaskEdge(upstream=c, downstream=node_id) for c in ends]
         edges += [TaskEdge(upstream=node_id, downstream=a) for a in of_kind(nodes, TaskKind.AGGREGATION)]
     if not of_kind(nodes, TaskKind.PUBLICATION_CHECK):
         node_id = free("publication_check")
@@ -97,6 +107,17 @@ def inject_mandatory(plan: ExecutionPlan) -> tuple[ExecutionPlan, tuple[str, ...
     body["nodes"] = [n.model_dump(mode="json") for n in nodes]
     body["edges"] = [{"upstream": u, "downstream": d} for u, d in unique]
     return ExecutionPlan.model_validate(body), tuple(injected)
+
+
+# The nodes that make up a branch: a claim's retrieve, coverage, assess and critique; the case's
+# retrieve and conduct check.
+BRANCH_KINDS = (
+    TaskKind.RETRIEVAL,
+    TaskKind.COVERAGE,
+    TaskKind.ASSESSMENT,
+    TaskKind.CRITIQUE,
+    TaskKind.CASE_CONDUCT,
+)
 
 
 def of_kind(nodes: list[TaskNode], kind: TaskKind) -> list[str]:
@@ -196,6 +217,19 @@ def validate(
     for n in plan.nodes:
         if n.kind is TaskKind.RETRIEVAL and n.runnable != registry.available(n.capability_id):
             issues.append(_issue(PlanIssue.RUNNABLE_MISMATCH, "runnable doesn't match the registry", n.node_id))
+
+    # LDR-0052 §6: points no runnable service can answer, per branch; a warning, not an issue.
+    for claim_id in [c.claim_id for c in verification.claims if c.vertical_id] + [None]:
+        points = verification.points_for(claim_id)
+        dead = [p for p in points if not any(registry.available(s) for s in p.services)]
+        if not dead:
+            continue
+        key = branch_key(claim_id)
+        node = f"coverage.{key}" if claim_id else f"conduct.{key}"
+        warnings.append(_issue(PlanIssue.UNANSWERABLE_POINTS, f"{key}: {len(dead)} of {len(points)} points", node))
+        core = [p.point_id for p in dead if p.priority is PointPriority.CORE]
+        if core:
+            warnings.append(_issue(PlanIssue.CORE_UNANSWERABLE, f"{key}: {', '.join(core)}", node))
 
     # 10: budget, a warning only (OQ-08).
     if budget is not None:

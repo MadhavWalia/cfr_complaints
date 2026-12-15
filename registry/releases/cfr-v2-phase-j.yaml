@@ -1,7 +1,9 @@
 # Release manifest pinned on every case run admitted under it (P4, ADR-14).
 # Phase J: as phase I, with C05's verify-2 (LDR-0052): each verification call drafts its points from a
 # context pack, then a review checks them against the same rules; and the evidence services of version 3,
-# whose catalogue (answers, holds, does_not_hold) the verifier reads. Statuses are version 2's.
+# whose catalogue (answers, holds, does_not_hold) the verifier reads. Statuses are version 2's. Planning
+# is plan-2: the case-level branch gets one conduct check, and the report warns of points no running
+# service can answer.
 # The checksum is computed from the content; add `checksum:` only to assert it.
 release_id: cfr-v2-phase-j
 programs:
@@ -21,7 +23,7 @@ programs:
     version: verify-2
     module: cfr_v2.verification:Verifier
   - program_id: c05.planning
-    version: plan-1
+    version: plan-2
     module: cfr_v2.planning:template_plan
 skills: []
 capabilities: []

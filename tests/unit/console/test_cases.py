@@ -769,3 +769,21 @@ def test_button_labels_are_title_case_and_assets_carry_a_version(tmp_path):
     first = asset_version(tmp_path)
     (tmp_path / "console.css").write_text("a{color:red}")
     assert asset_version(tmp_path) != first and len(first) == 10
+
+
+def test_a_shared_point_is_listed_under_every_claim_it_serves(client, monkeypatch):
+    """LDR-0052 C5: a point merged across claims shows under each claim, as its point_ids say."""
+    client.app.state.store = InMemoryArtifactStore()
+    shared = {
+        **C05_VERIFICATION,
+        "claims": [
+            {"claim_id": "c1", "outcome": "VERIFIED", "vertical_id": "HOLD", "point_ids": ["v1"]},
+            {"claim_id": "c2", "outcome": "VERIFIED", "vertical_id": "RLA", "point_ids": ["v1"]},
+        ],
+        "points": [{**C05_VERIFICATION["points"][0], "shared_with": ["c2"]}, C05_VERIFICATION["points"][1]],
+    }
+    monkeypatch.setitem(RESULTS, "c05.verification", shared)
+    serve_fake_case(monkeypatch, fake_case(), withheld="none")
+    page = client.get("/cases/run-1").text
+    assert page.count('<span class="mono">v1</span>') == 2
+    assert page.count('<span class="muted">1 point</span>') == 3  # c1, c2 (sharing v1), and the case level's v2

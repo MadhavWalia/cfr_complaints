@@ -211,15 +211,16 @@ def test_phase_i_release_is_phase_h_with_chc_available():
     differ = {k for k in type(h).model_fields if k not in ("release_id", "checksum") and getattr(h, k) != getattr(i, k)}
     assert differ == {"evidence_services"} and i.evidence_services == "evidence-services-2"
     assert i.chc_store is None
-    assert [m.stage for m in stage_mismatches(i)] == ["c05.verification"]  # phase J runs verify-2
+    assert [m.stage for m in stage_mismatches(i)] == ["c05.verification", "c05.planning"]  # phase J: verify-2, plan-2
     one, two = (load_services(v, REPO_ROOT / DEFAULT_REGISTRY_DIR) for v in (h.evidence_services, i.evidence_services))
     changed = {s.service_id for s in two.services if s != one.get(s.service_id)}
     assert changed == {"documents.chc"} and two.available("documents.chc") and not one.available("documents.chc")
     assert IntakeSettings().release_id != "cfr-v2-phase-i"  # phase J followed
 
 
-def test_phase_j_release_is_phase_i_with_verify_2_and_services_3():
-    """LDR-0052: the verifier drafts, then reviews, reading the services' catalogue; nothing else changes."""
+def test_phase_j_release_is_phase_i_with_verify_2_plan_2_and_services_3():
+    """LDR-0052: the verifier drafts, then reviews, reading the services' catalogue; planning gives the
+    case-level branch one conduct check and warns of unanswerable points; nothing else changes."""
     from cfr_v2.intake.settings import IntakeSettings
     from cfr_v2.runtime.release_check import stage_mismatches
 
@@ -228,6 +229,6 @@ def test_phase_j_release_is_phase_i_with_verify_2_and_services_3():
     differ = {k for k in type(i).model_fields if k not in ("release_id", "checksum") and getattr(i, k) != getattr(j, k)}
     assert differ == {"programs", "evidence_services"} and j.evidence_services == "evidence-services-3"
     before, after = ({p.program_id: p for p in m.programs} for m in (i, j))
-    assert {k for k in after if after[k] != before[k]} == {"c05.verification"}
-    assert after["c05.verification"].version == "verify-2"
+    assert {k for k in after if after[k] != before[k]} == {"c05.verification", "c05.planning"}
+    assert (after["c05.verification"].version, after["c05.planning"].version) == ("verify-2", "plan-2")
     assert IntakeSettings().release_id == "cfr-v2-phase-j" and not stage_mismatches(j)

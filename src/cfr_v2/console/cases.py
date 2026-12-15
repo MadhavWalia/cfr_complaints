@@ -655,7 +655,7 @@ def plan_view(results: Mapping[str, Any]) -> PlanView | None:
     points = verification.get("points", []) if isinstance(verification, Mapping) else []
     order: dict[str | None, list[Mapping[str, Any]]] = {}
     for node in plan.get("nodes", []):
-        if node.get("kind") in ("RETRIEVAL", "COVERAGE", "ASSESSMENT", "CRITIQUE"):
+        if node.get("kind") in ("RETRIEVAL", "COVERAGE", "ASSESSMENT", "CRITIQUE", "CASE_CONDUCT"):
             order.setdefault(node.get("claim_id"), []).append(node)
     branches = []
     for claim_id, nodes in order.items():

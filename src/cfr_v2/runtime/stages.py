@@ -27,7 +27,7 @@ STAGES: tuple[Stage, ...] = (
     # C05 (LDR-0046; lld/components/c05-planner/flow.md): cfr_v2.verification VERIFY_VERSION, then
     # cfr_v2.planning PLAN_VERSION. Both under PLANNING, as C02's two passes are under UNDERSTANDING.
     Stage("PLANNING", "c05.verification", "verify-2"),  # LDR-0052: draft, then review
-    Stage("PLANNING", "c05.planning", "plan-1"),
+    Stage("PLANNING", "c05.planning", "plan-2"),  # LDR-0052: the case conduct branch, warnings
 )
 FINAL_STATE = "PLAN_READY"
 
