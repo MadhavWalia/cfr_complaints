@@ -116,13 +116,13 @@ def _checked(*points) -> Checked:
 _ORIGINS = ("a1", "a2", "a3", "a4", "r1", "r2", "r3", "s1", "s2")
 
 
-def _set(c1: Checked, c3: Checked, case: Checked | None = None):
+def _set(c1: Checked, c3: Checked, case: Checked | None = None, claim_set=CLAIM_SET):
     claims = [
         ClaimOutcome("c1", "HOLD", ROUTING.claims[0].sections_seen, c1),
         ClaimOutcome("c3", "RLA", (), c3),
     ]
     return build_set(
-        CLAIM_SET,
+        claim_set,
         ROUTING,
         REF,
         claims=claims,
@@ -253,3 +253,17 @@ def test_a_core_duplicate_makes_the_point_it_joins_core():
     kept = [p for p in found.points_for("c1") if p.question == weak["question"]]
     assert len(kept) == 1 and kept[0].priority.value == "CORE"
     assert {f.issue for f in found.findings} == {VerificationIssue.MERGED, VerificationIssue.CAPPED}
+
+
+def test_claims_about_other_accounts_or_times_keep_their_own_point():
+    """A shared point is retrieved once, in its owner's context: claims scoped otherwise don't share."""
+    other_account = CLAIM_SET.model_copy(
+        update={
+            "claims": tuple(
+                c.model_copy(update={"account_refs": ("A2",)}) if c.claim_id == "c3" else c for c in CLAIM_SET.claims
+            )
+        }
+    )
+    found = _set(_checked(_point(origins=["r1"])), _checked(_point(origins=["r1"])), claim_set=other_account)
+    assert [(p.claim_id, p.shared_with) for p in found.points] == [("c1", ()), ("c3", ())]
+    assert found.findings == ()

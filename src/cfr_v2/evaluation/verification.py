@@ -10,6 +10,10 @@ Points complete? and Missed checks (required), What's missing and Duplicates? (o
 vertical reviews get no row: routing's review judges them, and their items are in the case-level row.
 
 **Recall** is estimated as in Pass 2: useful points ÷ (useful points + missed checks).
+
+**verify-2** (LDR-0052) adds result columns (Check, Priority, Expected evidence, Keywords: empty for a
+verify-1 set, and optional, so a workbook exported before them still reads), makes Neutral? and Query
+good? part of every review, and scores by check, answer kind and priority.
 """
 
 from __future__ import annotations
@@ -37,7 +41,34 @@ CORRECTIONS = {
     "MISSING_QUERY": "A document search without a query was removed",
     "NOT_COVERED": "A linked request or statement no point covers",
     "CLAIM_FAILED": "A claim's call failed",
+    # verify-2 (LDR-0052): the review's changes, then the clean-up's
+    "REVIEW_EDITED": "The review rewrote a draft point",
+    "REVIEW_SPLIT": "The review split a draft point in two",
+    "REVIEW_MERGED": "The review merged a draft point into an earlier one",
+    "REVIEW_DROPPED": "The review dropped a draft point",
+    "REVIEW_ADDED": "The review added a missing check",
+    "REVIEW_OP_INVALID": "A review change that couldn't apply was ignored",
+    "SERVICE_CANT_ANSWER": "A service that can't give the point's kind of answer was removed",
+    "SECTION_DROPPED": "A section no procedure search would use was removed",
+    "MERGED": "A duplicate point was merged into an earlier one",
+    "CAPPED": "An allegation point over the claim's limit was dropped",
+    "QUERY_TRIMMED": "A search query or keyword list was cut to its limit",
+    "PROBE_EMPTY": "The guidance probe found nothing",
+    "INCOMPLETE_POINT": "A point without what settles it was dropped",
+    "ANSWER_KIND_FIXED": "A point's answer kind was corrected to fit its check",
+    "REQUIRED_CHECK_MISSING": "A linked item lacks its own check",
 }
+REVIEW_REASONS = {
+    "DUPLICATE": "duplicate",
+    "PRESUPPOSES": "assumed the answer",
+    "MIXED_KINDS": "mixed facts and rules",
+    "NOT_ANSWERABLE": "nothing could answer it",
+    "WRONG_SERVICE": "wrong service",
+    "VAGUE_QUERY": "vague query",
+    "OUT_OF_SCOPE": "outside the claim",
+    "MISSING_CHECK": "missing check",
+}
+CHECK_NAMES = {"FACT": "fact", "RULE": "rule"}
 _FROM = re.compile(r"^([ars])\d+ \(")
 
 
@@ -122,6 +153,27 @@ class Verification:
                         note="The procedure sections the point relies on, one per line (from those routing saw)",
                     ),
                     Column(
+                        "Check",
+                        14,
+                        optional=True,
+                        note="What the point checks and what answers it, e.g. DONE (fact) or RIGHT (rule); empty before verify-2",
+                    ),
+                    Column("Priority", 11, optional=True, note="CORE: the claim can't be decided without it"),
+                    Column(
+                        "Expected evidence",
+                        45,
+                        wrap=True,
+                        optional=True,
+                        note="What would settle the point, in a sentence",
+                    ),
+                    Column(
+                        "Keywords",
+                        35,
+                        wrap=True,
+                        optional=True,
+                        note="The search's specific terms, then its topics, one list per line",
+                    ),
+                    Column(
                         "Useful? (Y/Partly/N)",
                         14,
                         review=True,
@@ -150,7 +202,7 @@ class Verification:
                         review=True,
                         choices=YN,
                         optional=True,
-                        note="For the reviewer, optional: does the question avoid assuming the answer?",
+                        note="For the reviewer: does the question avoid assuming the answer?",
                     ),
                     Column(
                         "Query good? (Y/Partly/N)",
@@ -158,7 +210,7 @@ class Verification:
                         review=True,
                         choices=YPN,
                         optional=True,
-                        note="For the reviewer, optional: only when there is a search query",
+                        note="For the reviewer: only when there is a search query; is it specific to the case?",
                     ),
                     NOTES,
                     REF,
@@ -263,6 +315,7 @@ def verification_rows(run: Run, pass2: Mapping[str, Any], verification: Mapping[
                 index = int(s[1:]) - 1
                 cited.append(_section(shown[index]) if 0 <= index < len(shown) else s)
             also = [names.get(c, c).split(":", 1)[0] for c in p.get("shared_with") or ()]
+            search = p.get("search") or {}
             yield Row(
                 POINTS,
                 (
@@ -276,6 +329,12 @@ def verification_rows(run: Run, pass2: Mapping[str, Any], verification: Mapping[
                     lines(_service(s, registry) for s in p.get("services") or ()),
                     p.get("search_query") or (p.get("search") or {}).get("query") or "",
                     lines(cited),
+                    _check(p),
+                    p.get("priority") or "",
+                    p.get("expected_evidence") or "",
+                    lines(
+                        ", ".join(k) for k in (search.get("low_level_keywords"), search.get("high_level_keywords")) if k
+                    ),
                     ref(run, p.get("point_id", "")),
                 ),
                 stamped,
@@ -347,15 +406,23 @@ def claim_row(
             len(own),
             lines(f"{p.get('point_id', '')}: {p.get('question', '')}" for p in own),
             lines(f.get("ref") for f in mine if f.get("issue") == "NOT_COVERED"),
-            lines(
-                CORRECTIONS.get(f.get("issue", ""), f.get("issue", "")) + (f" ({f['ref']})" if f.get("ref") else "")
-                for f in mine
-                if f.get("issue") != "NOT_COVERED"
-            ),
+            lines(_correction(f) for f in mine if f.get("issue") != "NOT_COVERED"),
             ref(run, claim_id or "case"),
         ),
         stamped,
     )
+
+
+def _check(point: Mapping[str, Any]) -> str:
+    kind, answer = point.get("check_kind"), point.get("answer_kind")
+    return f"{kind} ({CHECK_NAMES.get(answer, answer)})" if kind else ""
+
+
+def _correction(finding: Mapping[str, Any]) -> str:
+    """A finding in words: what changed, then its ref and the review's reason when it has them."""
+    issue = finding.get("issue", "")
+    said = [x for x in (finding.get("ref"), REVIEW_REASONS.get(finding.get("reason") or "")) if x]
+    return CORRECTIONS.get(issue, issue) + (f" ({', '.join(said)})" if said else "")
 
 
 # --- scoring ------------------------------------------------------------------------------------
@@ -439,6 +506,28 @@ def score(stage: Verification, points: list[Read], claims: list[Read]) -> Report
         origins.add(kind, len(group), share(r["Useful? (Y/Partly/N)"] for r in group))
     origins.note = "A point from several kinds of item counts under each."
     report.tables.append(origins)
+
+    # verify-2 (LDR-0052): by what the point checks, and how much it matters. Empty for verify-1 sets.
+    checks = Table("By check", ("Check", "Points", "Useful", "Services right", "Neutral"), sortable=True)
+    for check in sorted({r["Check"] for r in reviewed if r["Check"]}):
+        group = [r for r in reviewed if r["Check"] == check]
+        checks.add(
+            check,
+            len(group),
+            share(r["Useful? (Y/Partly/N)"] for r in group),
+            share(r["Services right? (Y/Partly/N)"] for r in group),
+            strict(r["Neutral? (Y/N)"] for r in group),
+        )
+    if checks.rows:
+        checks.note = "Check: what the point checks (DONE, KEPT, RIGHT, …) and whether a fact or a rule answers it."
+        report.tables.append(checks)
+    priorities = Table("By priority", ("Priority", "Points", "Useful"))
+    for priority in ("CORE", "SUPPORTING"):
+        group = [r for r in reviewed if r["Priority"] == priority]
+        if group:
+            priorities.add(priority, len(group), share(r["Useful? (Y/Partly/N)"] for r in group))
+    if priorities.rows:
+        report.tables.append(priorities)
 
     services = Table("Services", ("Service", "Points naming it", "Services right", "Added as missing"), sortable=True)
     named = sorted(

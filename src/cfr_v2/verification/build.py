@@ -344,7 +344,7 @@ def _similar(one: str, other: str) -> bool:
     return bool(a | b) and len(a & b) / len(a | b) >= SIMILAR_QUESTIONS
 
 
-def _same(one: Kept, other_claim: str | None, point: Mapping[str, Any]) -> bool:
+def _same(one: Kept, other_claim: str | None, point: Mapping[str, Any], contexts: Mapping[str | None, Any]) -> bool:
     """C5: the same thing to check: the same origins, check and answer kind, and either the same
     question in other words, or (only from another claim's call) the same request or statement,
     whose one required check each claim's call wrote. verify-1 points are never merged."""
@@ -355,6 +355,8 @@ def _same(one: Kept, other_claim: str | None, point: Mapping[str, Any]) -> bool:
         return False
     if set(one.point.get("origins") or ()) != set(point.get("origins") or ()):
         return False
+    if one.claim_id != other_claim and contexts.get(one.claim_id) != contexts.get(other_claim):
+        return False  # a shared point is retrieved once, in its owner's context: it must be the other's too
     if _from_items_only(point) and one.claim_id != other_claim:
         return True
     return _similar(one.point["question"], point["question"])
@@ -362,6 +364,7 @@ def _same(one: Kept, other_claim: str | None, point: Mapping[str, Any]) -> bool:
 
 def consolidate(
     calls: Sequence[tuple[str | None, Checked]],
+    contexts: Mapping[str | None, Any] | None = None,
 ) -> tuple[list[Kept], list[tuple[Kept, str | None]], list[str]]:
     """The case's points after C5 and C6, in call order: the kept points, each merge (the point it
     joined, and the claim the duplicate came from), and the claims whose points were capped (one
@@ -369,7 +372,9 @@ def consolidate(
 
     C5: a duplicate joins the earlier point. From the same claim, its services and sections join too;
     from another claim, that claim joins ``shared_with`` (sections stay the earlier claim's, as they
-    number its own sections); a CORE duplicate makes the point CORE. C6: a claim's own points from
+    number its own sections); a CORE duplicate makes the point CORE. Across claims only when
+    ``contexts`` gives both claims the same retrieval context (accounts and event window): a shared
+    point is retrieved once, in its owner's context. C6: a claim's own points from
     allegations alone beyond ``ALLEGATION_CAP`` are dropped, CORE before SUPPORTING and then in order;
     a point with any request or statement among its origins, a verify-1 point or a shared point is
     never dropped, so the cap can't uncover a linked item.
@@ -378,7 +383,7 @@ def consolidate(
     merged: list[tuple[Kept, str | None]] = []
     for claim_id, checked in calls:
         for point in checked.points:
-            into = next((k for k in kept if _same(k, claim_id, point)), None)
+            into = next((k for k in kept if _same(k, claim_id, point, contexts or {})), None)
             if into is None:
                 kept.append(Kept(claim_id, dict(point)))
                 continue
@@ -442,7 +447,10 @@ def build_set(
     if case_checked is not None:
         calls.append((None, case_checked))
 
-    kept, merged, capped = consolidate(calls)
+    contexts = {
+        c.claim_id: (c.account_refs, c.event_window_start, c.event_window_end, c.time_quality) for c in claim_set.claims
+    }  # what a claim's retrievals are scoped by (EvidenceRequest)
+    kept, merged, capped = consolidate(calls, contexts)
     points: list[VerificationPoint] = []
     for k in kept:
         scope = VerificationScope.CLAIM if k.claim_id else VerificationScope.CASE

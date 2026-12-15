@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -401,6 +402,13 @@ async def test_trial_writes_sets_and_a_workbook_that_scores(tmp_path):
     ]
     assert rows[0]["Services"] == "structured_data (not connected)\ndocuments.cfr_procedures"
     assert rows[0]["Sections"] == "P: T2, p. 2" and rows[0]["From"] == "a1 (allegation): TEXT-a1"
+    # verify-2's columns: what settles the point (LDR-0052)
+    assert (rows[0]["Check"], rows[0]["Priority"], rows[0]["Expected evidence"]) == (
+        "DONE (fact)",
+        "CORE",
+        "the account's records",
+    )
+    assert rows[0]["Search query"] == "payment hold period" and rows[0]["Keywords"] is None
     chead = [c.value for c in claims[1]]
     crows = [dict(zip(chead, (c.value for c in r), strict=True)) for r in claims.iter_rows(min_row=2)]
     assert [(r["Claim"], r["Points"]) for r in crows] == [
@@ -409,6 +417,7 @@ async def test_trial_writes_sets_and_a_workbook_that_scores(tmp_path):
         ("Case-level check", 2),
     ]
     assert crows[0]["Linked items"] == "r1 (request): REQ-r1\ns1 (statement): SAID-s1"
+    assert crows[0]["Corrections"] == "A linked item lacks its own check (s1)"
     assert "r2 (request): REQ-r2 [from a claim no vertical reviews]" in crows[2]["Linked items"]
 
     # A reviewer's answers.
@@ -439,6 +448,8 @@ async def test_trial_writes_sets_and_a_workbook_that_scores(tmp_path):
     assert sizes["All claims"][1:] == (2, 1.5, 1.5, 2, 2) and sizes["Case-level check"][5] == 2
     assert "MISSING-TEXT" not in json.dumps(report.json())  # reviewers' text stays in the xlsx copy
     assert [t.title for t in report.texts] == ["Points marked not useful", "What's missing"]
+    assert {r[0]: r[1] for r in tables["By check"].rows} == {"DONE (fact)": 4}
+    assert {r[0]: r[1] for r in tables["By priority"].rows} == {"CORE": 4}
 
 
 def test_a_shared_point_is_one_row_marked_for_its_other_claims_and_counts_for_each():
@@ -499,3 +510,39 @@ def test_a_search_is_cut_to_its_limits_and_the_cut_recorded():
     )
     assert [f.issue for f in checked.findings] == [VerificationIssue.QUERY_TRIMMED]
     assert len(checked.points[0]["search"]["query"].split()) == 30
+
+
+def test_a_workbook_exported_before_verify_2s_columns_still_reads(tmp_path):
+    """The Check, Priority, Expected evidence and Keywords columns are optional: an older export,
+    fingerprinted without them, uploads with nothing reported as edited."""
+    from datetime import datetime
+
+    from openpyxl import load_workbook
+
+    from cfr_v2.evaluation import STAGES
+    from cfr_v2.evaluation.source import Run
+    from cfr_v2.evaluation.verification import verification_rows
+    from cfr_v2.evaluation.workbook import Row, read, write
+
+    client = FakeModelClient(responder=_reply)
+    found = asyncio.run(verify_case(CLAIM_SET, ROUTING, "sha256:" + "b" * 64, CONTEXT, gateway_lm(client, "m")))
+    stage = STAGES["verification"]
+    new = {"Check", "Priority", "Expected evidence", "Keywords"}
+    sheets = stage.sheets()
+    old = tuple(
+        type(sheet)(sheet.name, tuple(c for c in sheet.columns if c.header not in new), sheet.key, sheet.retired)
+        for sheet in sheets
+    )
+    dropped = {
+        sheet.name: {i for i, c in enumerate(sheet.results) if c.header in new} for sheet in sheets
+    }  # the cells the earlier version didn't write
+    run = Run("run-1", "GC-1", datetime(2026, 12, 1))
+    rows = [
+        Row(r.sheet, tuple(v for i, v in enumerate(r.values) if i not in dropped[r.sheet]), r.stamp)
+        for r in verification_rows(run, CLAIM_SET.model_dump(mode="json"), found.model_dump(mode="json"), "run-1 ")
+    ]
+    path = tmp_path / "old.xlsx"
+    write(path, old, rows, lambda: [("Stage", "Verification (C05)")])
+    assert not new & {c.value for c in load_workbook(path)["points"][1]}
+    review = read(path, sheets)
+    assert review.problems == []

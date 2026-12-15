@@ -350,7 +350,11 @@ def _read_sheet(ws: Any, sheet: Sheet, fingerprints: Mapping, problems: list[Pro
         )
     found: list[Read] = []
     seen: set[str] = set()
-    compared_headers = [c.header for c in sheet.results if c.header not in sheet.key]
+    # An optional result column a workbook lacks was added after it was exported: its fingerprint
+    # was taken without it, so the edit check leaves it out too.
+    compared_headers = [
+        c.header for c in sheet.results if c.header not in sheet.key and (c.header in index or not c.optional)
+    ]
     if any(h in index for h in sheet.retired):
         wanted = set(compared_headers) | set(sheet.retired)
         compared_headers = [h for h in header if h in wanted]
