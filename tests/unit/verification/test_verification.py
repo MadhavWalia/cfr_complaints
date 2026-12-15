@@ -261,7 +261,9 @@ def test_checks_remove_what_is_unknown_and_record_it():
         [
             _point(services=["nope", "structured_data"], origins=["r1", "x9"], sections=["p1", "p7"]),
             _point(services=["documents.cfr_procedures"], origins=["s1"]),  # no query: the service goes
-            _point(services=["documents.cfr_procedures"], search_query="  hold period  ", origins=["a1"]),
+            _point(
+                services=["documents.cfr_procedures"], search_query="  hold period  ", origins=["a1"], sections=["p2"]
+            ),
             _point(search_query="a query with no store"),
             _point(question="  "),
         ],
@@ -271,13 +273,14 @@ def test_checks_remove_what_is_unknown_and_record_it():
         must_cover=("r1", "s1"),
     )
     assert [(p["origins"], p["services"], p["sections"], p["search"]) for p in checked.points] == [
-        (("r1",), ("structured_data",), ("p1",), None),
-        (("a1",), ("documents.cfr_procedures",), (), {"query": "hold period"}),
+        (("r1",), ("structured_data",), (), None),  # p1 dropped: no procedure search would use it (C4)
+        (("a1",), ("documents.cfr_procedures",), ("p2",), {"query": "hold period"}),
         (("r1",), ("structured_data",), (), None),
     ]
     assert [(f.issue, f.ref) for f in checked.findings] == [
         (VerificationIssue.UNKNOWN_SERVICE, "nope"),
         (VerificationIssue.UNKNOWN_ORIGIN, "x9"),
+        (VerificationIssue.SECTION_DROPPED, "p1"),
         (VerificationIssue.UNKNOWN_SECTION, "p7"),
         (VerificationIssue.MISSING_QUERY, "documents.cfr_procedures"),
         (VerificationIssue.NOT_COVERED, "s1"),
@@ -318,7 +321,11 @@ async def test_one_case_end_to_end():
     ]
     assert [p.scope for p in found.points].count(VerificationScope.CASE) == 2
     assert found.points[0].services == ("structured_data", "documents.cfr_procedures")
-    assert found.findings == ()
+    # The fake answers DONE for every point: s1's COMMITMENT wants KEPT and s2's FACT wants TRUE (C7).
+    assert [(f.issue, f.ref, f.claim_id) for f in found.findings] == [
+        (VerificationIssue.REQUIRED_CHECK_MISSING, "s1", "c1"),
+        (VerificationIssue.REQUIRED_CHECK_MISSING, "s2", None),
+    ]
     assert found.claims[0].sections_shown == ROUTING.claims[0].sections_seen
     assert (found.verticals_sha256, found.program_version) == (CATALOG.sha256, "verify-2")
     assert sorted(r.task_id for r in client.requests) == [  # each call drafts, then reviews its draft

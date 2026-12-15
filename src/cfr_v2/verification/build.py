@@ -21,7 +21,8 @@ Point ids run v1, v2… through the case: claims in claim-set order, then the ca
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -72,6 +73,7 @@ def _get(point: Any, name: str) -> Any:
 
 
 _SETTLED = ("check_kind", "answer_kind", "expected_evidence", "priority")
+PROCEDURES = "documents.cfr_procedures"  # the only service the routed sections are from
 
 
 def _settled(raw: Any, note) -> dict[str, Any] | None:
@@ -224,7 +226,9 @@ def check_points(
     origin_ids: Sequence[str],
     section_ids: Sequence[str] = (),
     must_cover: Sequence[str] = (),
+    required: Mapping[str, CheckKind] | None = None,
 ) -> Checked:
+    """One call's points, checked. ``required``: the check each linked item must have (rule C7)."""
     checked = Checked()
 
     def note(issue: VerificationIssue, ref: str | None) -> None:
@@ -247,6 +251,8 @@ def check_points(
                 note(VerificationIssue.UNKNOWN_SERVICE, str(service_id))
             elif service.kind is ServiceKind.DOCUMENT_SEARCH and query is None:
                 note(VerificationIssue.MISSING_QUERY, service_id)
+            elif settled and not service.can_answer(settled["answer_kind"]):  # C3
+                note(VerificationIssue.SERVICE_CANT_ANSWER, service_id)
             else:
                 services.append(service_id)
         if not services:
@@ -262,11 +268,14 @@ def check_points(
             else:
                 note(VerificationIssue.UNKNOWN_ORIGIN, str(origin))
         sections = []
+        searches_procedures = PROCEDURES in services
         for section in dict.fromkeys(_get(raw, "sections") or ()):
-            if section in allowed_sections:
-                sections.append(section)
-            else:
+            if section not in allowed_sections:
                 note(VerificationIssue.UNKNOWN_SECTION, str(section))
+            elif not searches_procedures:  # C4: no procedure search would use it
+                note(VerificationIssue.SECTION_DROPPED, str(section))
+            else:
+                sections.append(section)
         checked.points.append(
             {
                 "question": question,
@@ -282,6 +291,11 @@ def check_points(
     for item in must_cover:
         if item not in covered:
             note(VerificationIssue.NOT_COVERED, item)
+            continue
+        wanted = (required or {}).get(item)
+        kinds = {p.get("check_kind") for p in checked.points if item in p["origins"]}
+        if wanted is not None and None not in kinds and wanted not in kinds:  # C7 (verify-2 points only)
+            note(VerificationIssue.REQUIRED_CHECK_MISSING, item)
     return checked
 
 
@@ -293,6 +307,113 @@ class ClaimOutcome:
     vertical_id: str
     sections_shown: tuple[ProcedureCitation, ...]
     checked: Checked
+
+
+# --- across the case: duplicates (C5) and the cap (C6) -------------------------------------------
+
+ALLEGATION_CAP = 6  # allegation points per claim (LDR-0052 §5.4 C6, decided 2026-12-15)
+SIMILAR_QUESTIONS = 0.8  # token Jaccard at which two allegation points ask the same thing
+_WORDS = re.compile(r"\w+")
+
+
+@dataclass
+class Kept:
+    """A point that survives consolidation: the claim it belongs to (None: the case) and the other
+    claims it serves after a merge across claims."""
+
+    claim_id: str | None
+    point: dict[str, Any]
+    shared_with: list[str] = field(default_factory=list)
+
+
+def _from_items_only(point: Mapping[str, Any]) -> bool:
+    """True when every origin is a request or an agent statement (r1, s1), none an allegation (a1)."""
+    origins = point.get("origins") or ()
+    return bool(origins) and not any(o.startswith("a") for o in origins)
+
+
+def _from_allegations_only(point: Mapping[str, Any]) -> bool:
+    """True when every origin is an allegation: only such points are capped, so no request or
+    statement loses its point to the cap."""
+    origins = point.get("origins") or ()
+    return bool(origins) and all(o.startswith("a") for o in origins)
+
+
+def _similar(one: str, other: str) -> bool:
+    a, b = set(_WORDS.findall(one.lower())), set(_WORDS.findall(other.lower()))
+    return bool(a | b) and len(a & b) / len(a | b) >= SIMILAR_QUESTIONS
+
+
+def _same(one: Kept, other_claim: str | None, point: Mapping[str, Any]) -> bool:
+    """C5: the same thing to check: the same origins, check and answer kind, and either the same
+    question in other words, or (only from another claim's call) the same request or statement,
+    whose one required check each claim's call wrote. verify-1 points are never merged."""
+    if (one.claim_id is None) != (other_claim is None) or point.get("check_kind") is None:
+        return False
+    kinds = ("check_kind", "answer_kind")
+    if any(one.point.get(k) != point.get(k) for k in kinds):
+        return False
+    if set(one.point.get("origins") or ()) != set(point.get("origins") or ()):
+        return False
+    if _from_items_only(point) and one.claim_id != other_claim:
+        return True
+    return _similar(one.point["question"], point["question"])
+
+
+def consolidate(
+    calls: Sequence[tuple[str | None, Checked]],
+) -> tuple[list[Kept], list[tuple[Kept, str | None]], list[str]]:
+    """The case's points after C5 and C6, in call order: the kept points, each merge (the point it
+    joined, and the claim the duplicate came from), and the claims whose points were capped (one
+    entry per point dropped).
+
+    C5: a duplicate joins the earlier point. From the same claim, its services and sections join too;
+    from another claim, that claim joins ``shared_with`` (sections stay the earlier claim's, as they
+    number its own sections); a CORE duplicate makes the point CORE. C6: a claim's own points from
+    allegations alone beyond ``ALLEGATION_CAP`` are dropped, CORE before SUPPORTING and then in order;
+    a point with any request or statement among its origins, a verify-1 point or a shared point is
+    never dropped, so the cap can't uncover a linked item.
+    """
+    kept: list[Kept] = []
+    merged: list[tuple[Kept, str | None]] = []
+    for claim_id, checked in calls:
+        for point in checked.points:
+            into = next((k for k in kept if _same(k, claim_id, point)), None)
+            if into is None:
+                kept.append(Kept(claim_id, dict(point)))
+                continue
+            merged.append((into, claim_id))
+            target = into.point
+            if point.get("priority") is PointPriority.CORE:  # the stronger priority wins
+                target["priority"] = PointPriority.CORE
+            target["services"] = tuple(dict.fromkeys([*target["services"], *point["services"]]))
+            if target.get("search") is None:
+                target["search"] = point.get("search")
+            if claim_id == into.claim_id:
+                target["sections"] = tuple(dict.fromkeys([*target.get("sections", ()), *point.get("sections", ())]))
+            elif claim_id not in into.shared_with:
+                into.shared_with.append(claim_id)
+    capped: list[str] = []
+    dropped: set[int] = set()
+    for claim_id, _ in calls:
+        if claim_id is None:
+            continue
+        own = [
+            (i, k)
+            for i, k in enumerate(kept)
+            if k.claim_id == claim_id
+            and not k.shared_with
+            and k.point.get("priority") is not None
+            and _from_allegations_only(k.point)
+        ]
+        ranked = sorted(own, key=lambda ik: (ik[1].point["priority"] is not PointPriority.CORE, ik[0]))
+        for i, _ in ranked[ALLEGATION_CAP:]:
+            dropped.add(i)
+            capped.append(claim_id)
+    gone = {id(kept[i]) for i in dropped}
+    # A duplicate merged into a point the cap dropped goes with it: CAPPED says so, not MERGED.
+    merged = [(into, claim_id) for into, claim_id in merged if id(into) not in gone]
+    return [k for i, k in enumerate(kept) if i not in dropped], merged, capped
 
 
 def build_set(
@@ -311,23 +432,40 @@ def build_set(
 ) -> VerificationSet:
     by_claim = {c.claim_id: c for c in claims}
     routed_as = {r.claim_id: r.outcome for r in routing.claims}
-    points: list[VerificationPoint] = []
-    findings: list[VerificationFinding] = []
-    entries: list[ClaimVerification] = []
-
-    def add(checked: Checked, scope: VerificationScope, claim_id: str | None) -> tuple[str, ...]:
-        ids = []
-        for p in checked.points:
-            point_id = f"v{len(points) + 1}"
-            points.append(VerificationPoint(point_id=point_id, scope=scope, claim_id=claim_id, **p))
-            ids.append(point_id)
-        findings.extend(f.model_copy(update={"claim_id": claim_id}) for f in checked.findings)
-        return tuple(ids)
-
+    calls: list[tuple[str | None, Checked]] = []
     for claim in claim_set.claims:
         outcome = routed_as.get(claim.claim_id)
         if outcome is None:
             raise ValueError(f"routing has no decision for {claim.claim_id}")
+        if outcome is ClaimRoutingOutcome.ROUTED:
+            calls.append((claim.claim_id, by_claim[claim.claim_id].checked))
+    if case_checked is not None:
+        calls.append((None, case_checked))
+
+    kept, merged, capped = consolidate(calls)
+    points: list[VerificationPoint] = []
+    for k in kept:
+        scope = VerificationScope.CLAIM if k.claim_id else VerificationScope.CASE
+        points.append(
+            VerificationPoint(
+                point_id=f"v{len(points) + 1}",
+                scope=scope,
+                claim_id=k.claim_id,
+                shared_with=tuple(k.shared_with),
+                **k.point,
+            )
+        )
+    ids = {id(k): p.point_id for k, p in zip(kept, points, strict=True)}
+    findings = [f.model_copy(update={"claim_id": claim_id}) for claim_id, checked in calls for f in checked.findings]
+    findings += [
+        VerificationFinding(issue=VerificationIssue.MERGED, ref=ids[id(into)], claim_id=claim_id)
+        for into, claim_id in merged
+    ]
+    findings += [VerificationFinding(issue=VerificationIssue.CAPPED, claim_id=claim_id) for claim_id in capped]
+
+    entries: list[ClaimVerification] = []
+    for claim in claim_set.claims:
+        outcome = routed_as[claim.claim_id]
         if outcome is ClaimRoutingOutcome.ROUTED:
             done = by_claim[claim.claim_id]
             entries.append(
@@ -336,7 +474,7 @@ def build_set(
                     outcome=ClaimVerificationOutcome.VERIFIED,
                     vertical_id=done.vertical_id,
                     routing_outcome=outcome,
-                    point_ids=add(done.checked, VerificationScope.CLAIM, claim.claim_id),
+                    point_ids=tuple(p.point_id for p in points if claim.claim_id in p.claim_ids),
                     sections_shown=done.sections_shown,
                 )
             )
@@ -346,8 +484,6 @@ def build_set(
                     claim_id=claim.claim_id, outcome=ClaimVerificationOutcome.NO_VERTICAL, routing_outcome=outcome
                 )
             )
-    if case_checked is not None:
-        add(case_checked, VerificationScope.CASE, None)
     return VerificationSet(
         case_id=claim_set.case_id,
         run_id=run_id or claim_set.run_id,  # a re-run's claim set is the source run's

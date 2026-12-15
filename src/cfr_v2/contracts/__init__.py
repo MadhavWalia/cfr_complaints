@@ -132,6 +132,7 @@ from .understanding import (
 )
 from .verification import (
     ANSWER_KINDS,
+    REQUIRED_CHECK,
     CaseLevelItem,
     CaseLevelReason,
     CheckKind,
@@ -152,6 +153,7 @@ from .verification import (
 __all__ = [
     "ANSWER_KINDS",
     "MANDATORY_TASK_KINDS",
+    "REQUIRED_CHECK",
     "RESERVED_CAPABILITIES",
     "RESERVED_VERSION",
     "SOURCE_ORIGIN_PATTERN",

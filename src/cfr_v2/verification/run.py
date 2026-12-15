@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import dspy
 
 from cfr_v2.contracts import (
+    REQUIRED_CHECK,
     BaselineProfile,
     ClaimRoutingOutcome,
     ClaimSetRevision,
@@ -64,6 +65,9 @@ async def verify_case(
     registry = context.registry
     services = services_input(registry)
     catalogue = services_catalogue(registry, SERVICE_KIND)
+    required = {r.request_id: REQUIRED_CHECK["request"] for r in claim_set.requests} | {
+        s.statement_id: REQUIRED_CHECK[s.kind.value] for s in claim_set.agent_statements
+    }  # each linked item's own check (LDR-0052 §5.4 C7)
     verifier = Verifier([s.service_id for s in registry.services])
     gate = asyncio.Semaphore(CONCURRENCY)
 
@@ -131,6 +135,7 @@ async def verify_case(
                     origin_ids=c.origin_ids,
                     section_ids=c.section_ids,
                     must_cover=c.linked,
+                    required=required,
                 )
                 checked.findings[:0] = reviewed
                 set_attributes(
@@ -149,7 +154,9 @@ async def verify_case(
                 points, reviewed, drafted = await draft_and_review(
                     CASE_TASK_ID, REVIEW_CASE_TASK_ID, case.origin_ids, None, case.pack.fields
                 )
-                checked = check_points(points, registry, origin_ids=case.origin_ids, must_cover=case.origin_ids)
+                checked = check_points(
+                    points, registry, origin_ids=case.origin_ids, must_cover=case.origin_ids, required=required
+                )
                 checked.findings[:0] = reviewed
                 set_attributes(
                     s,

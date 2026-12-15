@@ -225,6 +225,17 @@ class VerificationIssue(StrEnum):
     PROBE_EMPTY = "PROBE_EMPTY"  # the guidance probe found nothing, or couldn't run
     INCOMPLETE_POINT = "INCOMPLETE_POINT"  # a verify-2 point missing what settles it: dropped
     ANSWER_KIND_FIXED = "ANSWER_KIND_FIXED"  # an answer kind its check can't take, set to the one it can
+    REQUIRED_CHECK_MISSING = "REQUIRED_CHECK_MISSING"  # a linked item's points lack its required check
+
+
+# The check each linked item must have (LDR-0052 §4.3): a request's DONE; an agent statement's by its type.
+REQUIRED_CHECK: dict[str, CheckKind] = {
+    "request": CheckKind.DONE,
+    "FACT": CheckKind.TRUE,
+    "ACTION": CheckKind.DONE,
+    "COMMITMENT": CheckKind.KEPT,
+    "ADVICE": CheckKind.RIGHT,
+}
 
 
 class ReviewReason(StrEnum):
