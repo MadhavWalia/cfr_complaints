@@ -40,7 +40,7 @@ from cfr_v2.routing.verticals import VerticalCatalog
 from .program import VERIFY_VERSION
 
 DEFAULT_SERVICES = "evidence-services-3"  # for a release that pins none; planning refuses a mismatch (LDR-0052)
-_READER = AuthorizationContext(principal="c05.verification trial", purpose="verticals, procedures")
+_READER = AuthorizationContext(principal="c05.verification trial", purpose="baseline, verticals, procedures")
 
 
 @dataclass
@@ -144,6 +144,7 @@ def run(args: argparse.Namespace) -> int:
     from cfr_v2.runtime.settings import RuntimeSettings
     from cfr_v2.state import Database
 
+    from .handler import load_baseline
     from .inputs import section_texts
     from .run import VerificationContext, verify_case
 
@@ -200,8 +201,13 @@ def run(args: argparse.Namespace) -> int:
             if ref not in texts:
                 texts[ref] = section_texts(corpus_passages(store, ref)) if ref else {}
             context = VerificationContext(catalog, texts[ref], registry)
+            baseline = load_baseline(
+                lambda b: store.get(b, classification=Classification.INTERNAL, authorization=_READER), claim_set
+            )
             async with gate:
-                outcome.verification = await verify_case(claim_set, routing, found.refs["c04.routing"], context, lm)
+                outcome.verification = await verify_case(
+                    claim_set, routing, found.refs["c04.routing"], context, lm, baseline=baseline
+                )
         except Exception as exc:  # noqa: BLE001 - one case's failure is recorded, the trial goes on
             outcome.error = type(exc).__name__
         outcome.seconds = time.monotonic() - started

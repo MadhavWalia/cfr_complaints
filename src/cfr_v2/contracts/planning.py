@@ -178,6 +178,7 @@ class PlanIssue(StrEnum):
     SERVICES_VERSION_MISMATCH = "SERVICES_VERSION_MISMATCH"  # verification and plan pin other services: invalid
     UNANSWERABLE_POINTS = "UNANSWERABLE_POINTS"  # a warning: points no runnable service can answer
     CORE_UNANSWERABLE = "CORE_UNANSWERABLE"  # a warning: a CORE point among them
+    SHARED_POINT_UNWIRED = "SHARED_POINT_UNWIRED"  # a shared point's retrieval doesn't reach another claim's coverage
 
 
 class ValidationIssue(Contract):

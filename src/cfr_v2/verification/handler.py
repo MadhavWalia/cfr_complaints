@@ -20,6 +20,7 @@ import dspy
 from cfr_v2.artifacts import ArtifactStore
 from cfr_v2.contracts import (
     AuthorizationContext,
+    BaselineProfile,
     ClaimRoutingOutcome,
     ClaimSetRevision,
     Classification,
@@ -41,7 +42,7 @@ from .run import VerificationContext, verify_case
 logger = get_logger(__name__)
 
 STAGE_ID = "c05.verification"
-_READER = AuthorizationContext(principal=STAGE_ID, purpose="claim set, routing, verticals, procedures")
+_READER = AuthorizationContext(principal=STAGE_ID, purpose="claim set, routing, baseline, verticals, procedures")
 
 
 class VerificationSetupError(RuntimeError):
@@ -121,6 +122,12 @@ class PinnedVerification:
         return found
 
 
+def load_baseline(read: Callable[[str], bytes], claim_set: ClaimSetRevision) -> BaselineProfile | None:
+    """The baseline Pass 2 used (INTERNAL; its products go into the context pack), or None without one."""
+    ref = claim_set.baseline_profile_ref
+    return BaselineProfile.model_validate_json(read(ref)) if ref else None
+
+
 def make_verification_handler(
     store: ArtifactStore, lm: dspy.LM, resources: VerificationResources, *, loop: ModelLoop | None = None
 ) -> StageHandler:
@@ -133,6 +140,16 @@ def make_verification_handler(
         claim_set = ClaimSetRevision.model_validate_json(read(inp.upstream_refs[claim_at]))
         routing_ref = inp.upstream_refs[routing_at]
         routing = RoutingResult.model_validate_json(read(routing_ref))
+        try:
+            baseline = load_baseline(read, claim_set)
+        except Exception as exc:  # noqa: BLE001 - the pack goes without products; the cause is logged
+            logger.warning(
+                "verification: run %s: baseline %s unreadable (%s); verifying without it",
+                inp.case_run_id,
+                claim_set.baseline_profile_ref,
+                type(exc).__name__,
+            )
+            baseline = None
         with span(STAGE_ID, program=VERIFY_PROGRAM_ID, program_version=VERIFY_VERSION) as verification_span:
             try:
                 routed = any(c.outcome is ClaimRoutingOutcome.ROUTED for c in routing.claims)
@@ -141,7 +158,16 @@ def make_verification_handler(
                 logger.error("verification: run %s can't verify: %s", inp.case_run_id, exc)
                 raise
             found = (loop or model_loop()).run(
-                verify_case(claim_set, routing, routing_ref, context, lm, trace_id=inp.trace_id, run_id=inp.case_run_id)
+                verify_case(
+                    claim_set,
+                    routing,
+                    routing_ref,
+                    context,
+                    lm,
+                    trace_id=inp.trace_id,
+                    run_id=inp.case_run_id,
+                    baseline=baseline,
+                )
             )
             scopes = Counter(p.scope for p in found.points)
             set_attributes(

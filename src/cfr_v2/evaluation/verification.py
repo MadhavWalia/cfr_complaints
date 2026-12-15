@@ -94,7 +94,12 @@ class Verification:
                     CASE_NO,
                     Column("Claim", 50, wrap=True, note="C1, C2, … as Pass 2 numbers them, or Case-level check"),
                     Column("Vertical", 22, note="The vertical reviewing the claim; empty for the case-level check"),
-                    Column("Point", 7, note="v1, v2, … through the case"),
+                    Column(
+                        "Point",
+                        7,
+                        wrap=True,
+                        note="v1, v2, … through the case; 'also C2' when it serves other claims too",
+                    ),
                     Column("Question", 60, wrap=True),
                     Column("Proposition", 45, wrap=True, note="What someone said happened, to test; often empty"),
                     Column(
@@ -262,9 +267,9 @@ def verification_rows(run: Run, pass2: Mapping[str, Any], verification: Mapping[
                 POINTS,
                 (
                     run.case_no,
-                    f"{label}\nAlso for: {', '.join(also)}" if also else label,
+                    label,
                     vertical,
-                    p.get("point_id", ""),
+                    f"{p.get('point_id', '')}\nalso {', '.join(also)}" if also else p.get("point_id", ""),
                     p.get("question", ""),
                     p.get("proposition") or "",
                     lines(item(o) for o in p.get("origins") or ()),

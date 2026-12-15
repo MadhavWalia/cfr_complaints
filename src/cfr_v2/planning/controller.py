@@ -177,6 +177,20 @@ def validate(
     for point_id in points:
         if point_id not in served:
             issues.append(_issue(PlanIssue.POINT_WITHOUT_TASK, f"{point_id} has no retrieval"))
+    # A shared point (LDR-0052) is retrieved once: each other claim's coverage must be wired to it.
+    edges = {(e.upstream, e.downstream) for e in plan.edges}
+    for p in verification.points:
+        serving = [n.node_id for n in plan.nodes if n.kind is TaskKind.RETRIEVAL and p.point_id in n.point_ids]
+        for other in p.shared_with:
+            coverage = [n.node_id for n in plan.nodes if n.kind is TaskKind.COVERAGE and n.claim_id == other]
+            if not any((r, c) in edges for r in serving for c in coverage):
+                issues.append(
+                    _issue(
+                        PlanIssue.SHARED_POINT_UNWIRED,
+                        f"{p.point_id} reaches no coverage of {other}",
+                        coverage[0] if coverage else None,
+                    )
+                )
 
     # 8: runnable follows the pinned registry.
     for n in plan.nodes:

@@ -447,7 +447,33 @@ def test_a_shared_point_is_one_row_marked_for_its_other_claims_and_counts_for_ea
     }
     rows = list(verification_rows(run, pass2, verification))
     points = [r.values for r in rows if r.sheet == "points"]
-    assert [(v[1], v[3]) for v in points] == [("C1: one\nAlso for: C2", "v1"), ("C2: two", "v2")]
+    assert [(v[1], v[3]) for v in points] == [("C1: one", "v1\nalso C2"), ("C2: two", "v2")]  # Claim stays plain
     assert points[1][8] == "s"  # a verify-2 search shows its query
     claims = [r.values for r in rows if r.sheet == "claims"]
     assert [(v[1], v[4]) for v in claims] == [("C1: one", 1), ("C2: two", 2)]
+
+
+def test_a_search_is_cut_to_its_limits_and_the_cut_recorded():
+    from cfr_v2.verification.build import search_of
+
+    long = " ".join(f"w{i}" for i in range(40))
+    found, trimmed = search_of(
+        {
+            "search": {
+                "query": long,
+                "low_level_keywords": ["a", " a ", "", "b", "c", "d", "e", "f", "g"],
+                "high_level_keywords": ["x"],
+            }
+        }
+    )
+    assert trimmed and len(found["query"].split()) == 30
+    assert found["low_level_keywords"] == ("a", "b", "c", "d", "e", "f") and found["high_level_keywords"] == ("x",)
+    assert search_of({"search_query": " hold period "}) == ({"query": "hold period"}, False)  # verify-1
+    assert search_of({"search": {"query": "  "}}) == (None, False)
+    checked = check_points(
+        [_point(services=["documents.cfr_procedures"], search={"query": long}, origins=["a1"])],
+        REGISTRY,
+        origin_ids=("a1",),
+    )
+    assert [f.issue for f in checked.findings] == [VerificationIssue.QUERY_TRIMMED]
+    assert len(checked.points[0]["search"]["query"].split()) == 30

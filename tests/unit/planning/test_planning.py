@@ -168,6 +168,17 @@ def test_a_shared_point_is_retrieved_once_and_feeds_each_claims_coverage(verific
     assert _check(plan, shared)[1].valid
 
 
+def test_a_shared_point_left_unwired_is_invalid(verification):
+    shared = _shared(verification)
+    plan = _plan(shared)
+    cut = plan.model_copy(
+        update={"edges": tuple(e for e in plan.edges if not (e.downstream == "coverage.c3" and ".c1." in e.upstream))}
+    )
+    report = _check(ExecutionPlan.model_validate(cut.model_dump()), shared)[1]
+    assert not report.valid
+    assert [(i.code, i.node_id) for i in report.issues] == [(PlanIssue.SHARED_POINT_UNWIRED, "coverage.c3")]
+
+
 def test_a_verification_made_with_other_services_is_refused(verification):
     other = verification.model_copy(update={"evidence_services_version": "evidence-services-0"})
     report = _check(_plan(verification), other)[1]
@@ -360,3 +371,44 @@ def test_c05_runs_last_as_two_stages_under_planning():
     ids = [s.logical_task_id for s in STAGES]
     assert ids[-2:] == ["c05.verification", "c05.planning"] and {s.state for s in STAGES[-2:]} == {"PLANNING"}
     assert (VERIFY.program_version, PLAN.program_version) == ("verify-1", "plan-1")
+
+
+def test_the_verification_stage_reads_the_baseline_pass_2_used(loop):
+    """LDR-0052 §4.1: the claim's products come from the baseline Pass 2 used, so a case with one
+    is shown more (another pack hash) than the same case without."""
+    from tests.unit.verification.test_context import BASELINE
+
+    store = InMemoryArtifactStore()
+    verticals = _put(store, DOCUMENT.encode())
+    routing = _put(
+        store, ROUTING.model_copy(update={"procedures_ref": "sha256:" + "f" * 64}).model_dump_json().encode()
+    )
+    manifest = _manifest(routing_verticals=verticals, evidence_services="evidence-services-1")
+    resources = PinnedVerification(store, lambda ref: manifest, lambda v: REGISTRY, passages=lambda ref: PASSAGES)
+    verify = make_verification_handler(store, gateway_lm(FakeModelClient(responder=_reply), "m"), resources, loop=loop)
+
+    def packs(claim_set) -> list[str]:
+        claims = _put(store, claim_set.model_dump_json().encode())
+        out = verify(StageInput("run-9", VERIFY, "req", ("pass1", claims, "selection", routing), "t", "m@1"))
+        return [p.sha256 for p in VerificationSet.model_validate_json(out.content).context_packs]
+
+    baseline = _put(store, BASELINE.model_dump_json().encode())
+    without, with_baseline = packs(CLAIM_SET), packs(CLAIM_SET.model_copy(update={"baseline_profile_ref": baseline}))
+    assert len(without) == len(with_baseline) == 3 and without != with_baseline
+
+
+def test_an_unreadable_baseline_is_logged_and_verification_goes_on(loop, caplog):
+    store = InMemoryArtifactStore()
+    verticals = _put(store, DOCUMENT.encode())
+    routing = _put(
+        store, ROUTING.model_copy(update={"procedures_ref": "sha256:" + "f" * 64}).model_dump_json().encode()
+    )
+    gone = "sha256:" + "9" * 64
+    claims = _put(store, CLAIM_SET.model_copy(update={"baseline_profile_ref": gone}).model_dump_json().encode())
+    manifest = _manifest(routing_verticals=verticals, evidence_services="evidence-services-1")
+    resources = PinnedVerification(store, lambda ref: manifest, lambda v: REGISTRY, passages=lambda ref: PASSAGES)
+    verify = make_verification_handler(store, gateway_lm(FakeModelClient(responder=_reply), "m"), resources, loop=loop)
+    with caplog.at_level(logging.WARNING):
+        out = verify(StageInput("run-9", VERIFY, "req", ("pass1", claims, "selection", routing), "t", "m@1"))
+    assert len(VerificationSet.model_validate_json(out.content).context_packs) == 3
+    assert gone in caplog.text and "verifying without it" in caplog.text and "STATEMENT" not in caplog.text

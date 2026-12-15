@@ -24,6 +24,7 @@ from cfr_v2.contracts import (
     ClaimSetRevision,
     ClaimVerification,
     ClaimVerificationOutcome,
+    ContextPackRef,
     EvidenceServiceRegistry,
     ProcedureCitation,
     RoutingResult,
@@ -33,6 +34,11 @@ from cfr_v2.contracts import (
     VerificationPoint,
     VerificationScope,
     VerificationSet,
+)
+from cfr_v2.contracts.verification import (
+    HIGH_LEVEL_KEYWORDS_MAX,
+    LOW_LEVEL_KEYWORDS_MAX,
+    QUERY_MAX_WORDS,
 )
 
 
@@ -53,6 +59,30 @@ def _get(point: Any, name: str) -> Any:
     return point.get(name) if isinstance(point, dict) else getattr(point, name, None)
 
 
+def search_of(raw: Any) -> tuple[dict[str, Any] | None, bool]:
+    """A point's search, from verify-2's ``search`` or verify-1's ``search_query``, cut to its limits
+    (LDR-0052 §5.4 C8): the query to ``QUERY_MAX_WORDS`` words, each keyword list to its length,
+    blanks and repeats dropped. The second value says whether anything was cut."""
+    spec = _get(raw, "search")
+    query = _text(_get(spec, "query")) if spec is not None else _text(_get(raw, "search_query"))
+    if query is None:
+        return None, False
+    words = query.split()
+    trimmed = len(words) > QUERY_MAX_WORDS
+    found: dict[str, Any] = {"query": " ".join(words[:QUERY_MAX_WORDS]) if trimmed else query}
+    for name, most in (
+        ("low_level_keywords", LOW_LEVEL_KEYWORDS_MAX),
+        ("high_level_keywords", HIGH_LEVEL_KEYWORDS_MAX),
+    ):
+        given = _get(spec, name) if spec is not None else None
+        kept = list(dict.fromkeys(k.strip() for k in given or () if isinstance(k, str) and k.strip()))
+        if len(kept) > most:
+            trimmed, kept = True, kept[:most]
+        if kept:
+            found[name] = tuple(kept)
+    return found, trimmed
+
+
 def check_points(
     answer: Sequence[Any],
     registry: EvidenceServiceRegistry,
@@ -71,7 +101,8 @@ def check_points(
         question = _text(_get(raw, "question"))
         if question is None:
             continue
-        query = _text(_get(raw, "search_query"))
+        search, trimmed = search_of(raw)
+        query = search["query"] if search else None
         services = []
         for service_id in dict.fromkeys(_get(raw, "services") or ()):
             service = registry.get(service_id)
@@ -84,7 +115,9 @@ def check_points(
         if not services:
             continue
         if not any(registry.get(s).kind is ServiceKind.DOCUMENT_SEARCH for s in services):
-            query = None
+            search = None
+        elif trimmed:
+            note(VerificationIssue.QUERY_TRIMMED, None)
         origins = []
         for origin in dict.fromkeys(_get(raw, "origins") or ()):
             if origin in allowed_origins:
@@ -103,7 +136,7 @@ def check_points(
                 "proposition": _text(_get(raw, "proposition")),
                 "origins": tuple(origins),
                 "services": tuple(services),
-                "search": {"query": query} if query else None,
+                "search": search,
                 "sections": tuple(sections),
             }
         )
@@ -136,6 +169,7 @@ def build_set(
     verticals_sha256: str | None,
     program_version: str,
     run_id: str | None = None,
+    context_packs: Sequence[ContextPackRef] = (),
 ) -> VerificationSet:
     by_claim = {c.claim_id: c for c in claims}
     routed_as = {r.claim_id: r.outcome for r in routing.claims}
@@ -188,4 +222,5 @@ def build_set(
         case_level_items=tuple(case_items),
         points=tuple(points),
         findings=tuple(findings),
+        context_packs=tuple(context_packs),
     )
