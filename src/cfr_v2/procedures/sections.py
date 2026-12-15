@@ -40,6 +40,11 @@ from typing import Any, Protocol
 
 _CHUNK_OF = re.compile(r"([a-z]-[0-9a-f]{16})-chunk-\d+")
 SECTION_SEPARATOR = "\n\n<<cfr:section>>\n\n"
+CHUNK_TOKENS = 2048  # above almost every passage, so a passage stays one chunk
+# A passage over CHUNK_TOKENS (dense tables tokenize at under 3 characters a token) is cut by LightRAG
+# into windows of CHUNK_TOKENS that share this many tokens, so no sentence is lost at a cut. Passages
+# under the limit are not touched by it. Search matches each window back to its passage.
+CHUNK_OVERLAP_TOKENS = 200
 # As LightRAG 1.5's sanitize_text_for_encoding (utils.py): surrogates and non-characters, then control
 # characters other than \t, \n and \r.
 _SURROGATES = re.compile(r"[\uD800-\uDFFF\uFFFE\uFFFF]")

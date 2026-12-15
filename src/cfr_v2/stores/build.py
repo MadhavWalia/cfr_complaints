@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cfr_v2.llm import EmbeddingClient, ModelClient
-from cfr_v2.procedures.sections import SECTION_SEPARATOR, cleaned
+from cfr_v2.procedures.sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS, SECTION_SEPARATOR, cleaned
 from cfr_v2.state import Database
 from cfr_v2.telemetry import get_logger, record_documents, record_stage, set_attributes, span
 
@@ -49,9 +49,9 @@ ARTICLE_BATCH = 16  # articles per insert: a few sections each
 DELETED = ("success", "not_found")  # a delete's outcomes that leave the document gone
 CHUNKING = {
     "shape": "a document per procedure, a chunk per section",
-    "chunk_token_size": 2048,
-    "chunk_overlap_token_size": 0,
-    "split": "SECTION_SEPARATOR only",
+    "chunk_token_size": CHUNK_TOKENS,
+    "chunk_overlap_token_size": CHUNK_OVERLAP_TOKENS,
+    "split": "at SECTION_SEPARATOR; a section over chunk_token_size in overlapping token windows",
 }
 CHUNKINGS = {
     StoreKind.PROCEDURES: CHUNKING,
@@ -276,7 +276,7 @@ async def _insert_pass(
             await rag.ainsert(
                 [d.text for d in batch],
                 split_by_character=SECTION_SEPARATOR,
-                split_by_character_only=True,
+                split_by_character_only=False,  # a section over CHUNK_TOKENS is cut, not its document failed
                 ids=[d.doc_id for d in batch],
                 file_paths=[d.name for d in batch],
             )

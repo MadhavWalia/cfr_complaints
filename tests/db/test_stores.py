@@ -854,3 +854,50 @@ def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snap
             delete_store(db, appended.store, [release])
     finally:
         db.close()
+
+
+def test_a_chc_section_over_the_chunk_limit_is_cut_into_overlapping_windows_and_found(lightrag_on, tmp_path):
+    """A section LightRAG counts over CHUNK_TOKENS (a dense code table, one line the snapshot can't
+    cut) is cut into overlapping windows: its article is processed, not failed, and a hit in its last
+    window goes back to the section."""
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.chc.search import article_id, chc_passages
+    from cfr_v2.contracts import ChcSearchRequest
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.procedures.sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS
+    from cfr_v2.stores.build import build_store
+    from cfr_v2.stores.procedures import open_chc_search
+    from tests.unit.procedures.test_lightrag import _extraction
+
+    codes = " ".join(f"{chr(65 + i % 26)}{chr(65 + (i // 26) % 26)}{i % 10}" for i in range(1800))
+    table = f"Merchant codes: {codes} route disputes to the chargeback desk."
+    url = "https://help.example.com/codes"
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    ref = _chc_snapshot(artifacts, tmp_path / "articles", {"Codes/merchant.json": ("Codes", url, [("Table", table)])})
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        common = {"db": db, "url": lightrag_on, "embedder": embedder, "client": client, "kind": StoreKind.CHC}
+        built = asyncio.run(build_store(ref, chc_passages(artifacts, ref), **common))
+        assert built.state is StoreState.COMPLETE
+        assert StoreRecords(db).get(built.store).chunking["chunk_overlap_token_size"] == CHUNK_OVERLAP_TOKENS
+        with db.transaction() as tx:
+            windows = tx.all(
+                "SELECT tokens FROM lightrag_doc_chunks WHERE workspace = %(w)s AND full_doc_id = %(d)s",
+                {"w": built.store, "d": article_id(url)},
+            )
+        assert len(windows) >= 2 and max(t for (t,) in windows) == CHUNK_TOKENS
+
+        async def search(query):
+            from contextlib import AsyncExitStack
+
+            async with AsyncExitStack() as stack:
+                found = await open_chc_search(
+                    ref, stack, artifacts=artifacts, db=db, url=lightrag_on, embedder=embedder, client=client
+                )
+                return (await found.search(ChcSearchRequest(query=query, redacted=True))).hits
+
+        hits = asyncio.run(search("route disputes to the chargeback desk"))
+        assert [(h.article_title, h.section_title) for h in hits] == [("Codes", "Table")]  # windows are one hit
+    finally:
+        db.close()

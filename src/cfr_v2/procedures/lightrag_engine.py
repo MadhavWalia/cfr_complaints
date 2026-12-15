@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
@@ -36,14 +37,13 @@ from cfr_v2.stores import STORAGES, StoreRecord, export_lightrag_environment
 from cfr_v2.telemetry import get_logger, record_stage, set_attributes, span
 
 from .search import Passage
-from .sections import SectionMatcher
+from .sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS, SectionMatcher
 
 logger = get_logger(__name__)
 
 PROGRAM_VERSION = "lightrag-1"
 # Model and embedding calls are tagged by the store's kind (LDR-0051): ``stores.<kind>`` for model
 # calls, ``stores.<kind>.index`` and ``stores.<kind>.query`` for embeddings.
-CHUNK_TOKENS = 2048  # above the largest passage, so a passage stays one chunk
 EMBEDDING_TOKEN_LIMIT = 8192
 LLM_TIMEOUT_SEC = 1200  # as the gateway client's deadline: it does the retrying
 BUILD_EMBEDDING_CONCURRENCY = 3  # the gateway answered 429 hundreds of times at 5; embeddings were never the slow part
@@ -72,11 +72,30 @@ class StoreMismatchError(RuntimeError):
     """A LightRAG store used with, or built from, a snapshot other than its own."""
 
 
+# The last exception named in a traceback LightRAG logs as text: a class name, never its message.
+_EXCEPTION_LINE = re.compile(r"((?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception|Interrupt|Exit))(?::.*)?")
+
+
 class NoTextInLightRagLogs(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        if not record.getMessage().lstrip("[] ").startswith(SAFE_LIGHTRAG_ERRORS):
-            record.msg, record.args = "message withheld (%s:%d)", (record.filename, record.lineno)
+        message = record.getMessage()
+        if not message.lstrip("[] ").startswith(SAFE_LIGHTRAG_ERRORS):
+            if error := _exception_class(message):
+                record.msg, record.args = "message withheld (%s:%d; %s)", (record.filename, record.lineno, error)
+            else:
+                record.msg, record.args = "message withheld (%s:%d)", (record.filename, record.lineno)
         return True
+
+
+def _exception_class(message: str) -> str | None:
+    """The class of the last exception in a traceback logged as text, as ``traceback.format_exc()``
+    ends with it: ``pkg.Class: message``."""
+    if not message.startswith("Traceback (most recent call last)"):
+        return None
+    for line in reversed(message.splitlines()):
+        if found := _EXCEPTION_LINE.fullmatch(line):
+            return found.group(1)
+    return None
 
 
 def build_embedding_settings(settings: EmbeddingSettings) -> EmbeddingSettings:
@@ -145,7 +164,7 @@ class GatewayLlm:
         request = ModelRequest(
             program_id=self.program,
             program_version=PROGRAM_VERSION,
-            case_id="procedure-corpus",
+            case_id=f"stores-{self.kind}",
             task_id="lightrag",
             instructions=system_prompt or DEFAULT_INSTRUCTIONS,
             inputs={},
@@ -322,7 +341,7 @@ async def _opened(
         embedding_func=_embedding_func(embedder, llm),
         embedding_batch_num=EMBEDDING_BATCH,
         chunk_token_size=CHUNK_TOKENS,
-        chunk_overlap_token_size=0,
+        chunk_overlap_token_size=CHUNK_OVERLAP_TOKENS,
         llm_model_max_async=concurrency,
         max_parallel_insert=concurrency,  # procedures at once; their sections extract up to llm_model_max_async
         default_llm_timeout=LLM_TIMEOUT_SEC,
