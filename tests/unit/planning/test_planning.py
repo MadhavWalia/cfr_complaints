@@ -370,7 +370,7 @@ def test_a_release_without_c05_pins_cannot_verify_or_plan():
 def test_c05_runs_last_as_two_stages_under_planning():
     ids = [s.logical_task_id for s in STAGES]
     assert ids[-2:] == ["c05.verification", "c05.planning"] and {s.state for s in STAGES[-2:]} == {"PLANNING"}
-    assert (VERIFY.program_version, PLAN.program_version) == ("verify-1", "plan-1")
+    assert (VERIFY.program_version, PLAN.program_version) == ("verify-2", "plan-1")
 
 
 def test_the_verification_stage_reads_the_baseline_pass_2_used(loop):

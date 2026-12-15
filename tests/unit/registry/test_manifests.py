@@ -193,11 +193,8 @@ def test_phase_h_release_adds_c05_to_phase_g_with_the_new_snapshot():
     g, h = registry.load("cfr-v2-phase-g"), registry.load("cfr-v2-phase-h")
     before, after = ({p.program_id: p for p in m.programs} for m in (g, h))
     assert {k for k in after if after.get(k) != before.get(k)} == {"c05.verification", "c05.planning"}
-    code = {s.logical_task_id: s.program_version for s in STAGES}
-    assert (after["c05.verification"].version, after["c05.planning"].version) == (
-        code["c05.verification"],
-        code["c05.planning"],
-    )
+    assert (after["c05.verification"].version, after["c05.planning"].version) == ("verify-1", "plan-1")
+    assert {s.logical_task_id for s in STAGES} >= set(after)
     assert h.evidence_services == "evidence-services-1" and g.evidence_services is None
     assert h.procedure_snapshot != g.procedure_snapshot and h.routing_verticals == g.routing_verticals
 
@@ -213,8 +210,24 @@ def test_phase_i_release_is_phase_h_with_chc_available():
     h, i = registry.load("cfr-v2-phase-h"), registry.load("cfr-v2-phase-i")
     differ = {k for k in type(h).model_fields if k not in ("release_id", "checksum") and getattr(h, k) != getattr(i, k)}
     assert differ == {"evidence_services"} and i.evidence_services == "evidence-services-2"
-    assert i.chc_store is None and not stage_mismatches(i)
+    assert i.chc_store is None
+    assert [m.stage for m in stage_mismatches(i)] == ["c05.verification"]  # phase J runs verify-2
     one, two = (load_services(v, REPO_ROOT / DEFAULT_REGISTRY_DIR) for v in (h.evidence_services, i.evidence_services))
     changed = {s.service_id for s in two.services if s != one.get(s.service_id)}
     assert changed == {"documents.chc"} and two.available("documents.chc") and not one.available("documents.chc")
-    assert IntakeSettings().release_id == "cfr-v2-phase-i"
+    assert IntakeSettings().release_id != "cfr-v2-phase-i"  # phase J followed
+
+
+def test_phase_j_release_is_phase_i_with_verify_2_and_services_3():
+    """LDR-0052: the verifier drafts, then reviews, reading the services' catalogue; nothing else changes."""
+    from cfr_v2.intake.settings import IntakeSettings
+    from cfr_v2.runtime.release_check import stage_mismatches
+
+    registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
+    i, j = registry.load("cfr-v2-phase-i"), registry.load("cfr-v2-phase-j")
+    differ = {k for k in type(i).model_fields if k not in ("release_id", "checksum") and getattr(i, k) != getattr(j, k)}
+    assert differ == {"programs", "evidence_services"} and j.evidence_services == "evidence-services-3"
+    before, after = ({p.program_id: p for p in m.programs} for m in (i, j))
+    assert {k for k in after if after[k] != before[k]} == {"c05.verification"}
+    assert after["c05.verification"].version == "verify-2"
+    assert IntakeSettings().release_id == "cfr-v2-phase-j" and not stage_mismatches(j)

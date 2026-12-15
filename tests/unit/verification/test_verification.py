@@ -239,12 +239,18 @@ def test_a_claim_call_sees_its_claim_vertical_and_sections_and_no_accounts():
 
 
 def _point(**kw):
+    """A verify-2 point as the model answers it; ``search_query`` is shorthand for a search."""
+    query = kw.pop("search_query", None)
     return {
+        "check_kind": "DONE",
+        "answer_kind": "FACT",
         "question": "Was it done?",
         "proposition": None,
         "origins": ["r1"],
         "services": ["structured_data"],
-        "search_query": None,
+        "expected_evidence": "the account's records",
+        "search": {"query": query, "low_level_keywords": [], "high_level_keywords": []} if query else None,
+        "priority": "CORE",
         "sections": [],
         **kw,
     }
@@ -282,6 +288,8 @@ def test_checks_remove_what_is_unknown_and_record_it():
 
 
 def _reply(request):
+    if request.task_id in ("c05.review_claim", "c05.review_case"):
+        return {"operations": []}  # every draft point kept
     body = json.dumps(request.inputs) + "".join(m.content for m in request.messages)
     if request.task_id == "c05.verify_case":
         return {"points": [_point(origins=["r2", "r3"], services=["historical_calls"]), _point(origins=["s2"])]}
@@ -312,8 +320,15 @@ async def test_one_case_end_to_end():
     assert found.points[0].services == ("structured_data", "documents.cfr_procedures")
     assert found.findings == ()
     assert found.claims[0].sections_shown == ROUTING.claims[0].sections_seen
-    assert (found.verticals_sha256, found.program_version) == (CATALOG.sha256, "verify-1")
-    assert sorted(r.task_id for r in client.requests) == ["c05.verify_case", "c05.verify_claim", "c05.verify_claim"]
+    assert (found.verticals_sha256, found.program_version) == (CATALOG.sha256, "verify-2")
+    assert sorted(r.task_id for r in client.requests) == [  # each call drafts, then reviews its draft
+        "c05.review_case",
+        "c05.review_claim",
+        "c05.review_claim",
+        "c05.verify_case",
+        "c05.verify_claim",
+        "c05.verify_claim",
+    ]
     for r in client.requests:
         assert r.program_id == "c05.verification" and r.redacted
         sent = r.instructions + json.dumps(r.inputs) + "".join(m.content for m in r.messages)

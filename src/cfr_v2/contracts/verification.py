@@ -223,6 +223,8 @@ class VerificationIssue(StrEnum):
     CAPPED = "CAPPED"  # an allegation point over the per-claim cap: dropped
     QUERY_TRIMMED = "QUERY_TRIMMED"  # a query or keyword list over its limit: cut
     PROBE_EMPTY = "PROBE_EMPTY"  # the guidance probe found nothing, or couldn't run
+    INCOMPLETE_POINT = "INCOMPLETE_POINT"  # a verify-2 point missing what settles it: dropped
+    ANSWER_KIND_FIXED = "ANSWER_KIND_FIXED"  # an answer kind its check can't take, set to the one it can
 
 
 class ReviewReason(StrEnum):

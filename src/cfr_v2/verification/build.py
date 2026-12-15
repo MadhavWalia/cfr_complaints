@@ -7,7 +7,14 @@ Corrections never fail the stage; each is a ``VerificationFinding`` (ids, never 
   search is cleared;
 - unknown origins and sections are removed (UNKNOWN_ORIGIN, UNKNOWN_SECTION);
 - a point with no question is dropped;
-- a linked request or statement that no kept point comes from is recorded (NOT_COVERED).
+- a linked request or statement that no kept point comes from is recorded (NOT_COVERED);
+- verify-2 (LDR-0052): a point missing what settles it is dropped (INCOMPLETE_POINT); an answer kind
+  its check can't take is set to the one it can, when there is one (ANSWER_KIND_FIXED), else the
+  point is dropped; a search is cut to its limits (QUERY_TRIMMED).
+
+``apply_review`` first applies the review's operations to the draft (LDR-0052 §5.4 C1); one that
+can't apply is ignored (REVIEW_OP_INVALID), and every other change is a REVIEW_* finding with its
+reason.
 
 Point ids run v1, v2… through the case: claims in claim-set order, then the case-level check.
 """
@@ -19,14 +26,19 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cfr_v2.contracts import (
+    ANSWER_KINDS,
+    AnswerKind,
     CaseLevelItem,
+    CheckKind,
     ClaimRoutingOutcome,
     ClaimSetRevision,
     ClaimVerification,
     ClaimVerificationOutcome,
     ContextPackRef,
     EvidenceServiceRegistry,
+    PointPriority,
     ProcedureCitation,
+    ReviewReason,
     RoutingResult,
     ServiceKind,
     VerificationFinding,
@@ -57,6 +69,128 @@ def _text(value: Any) -> str | None:
 
 def _get(point: Any, name: str) -> Any:
     return point.get(name) if isinstance(point, dict) else getattr(point, name, None)
+
+
+_SETTLED = ("check_kind", "answer_kind", "expected_evidence", "priority")
+
+
+def _settled(raw: Any, note) -> dict[str, Any] | None:
+    """What settles a verify-2 point, checked; ``{}`` for a verify-1 point; None to drop it."""
+    given = {name: _get(raw, name) for name in _SETTLED}
+    if all(v is None for v in given.values()):
+        return {}
+    try:
+        check, answer = CheckKind(given["check_kind"]), AnswerKind(given["answer_kind"])
+        priority = PointPriority(given["priority"])
+    except ValueError:
+        note(VerificationIssue.INCOMPLETE_POINT, None)
+        return None
+    evidence = _text(given["expected_evidence"])
+    if evidence is None:
+        note(VerificationIssue.INCOMPLETE_POINT, None)
+        return None
+    allowed = ANSWER_KINDS[check]
+    if answer not in allowed:
+        if len(allowed) != 1:
+            note(VerificationIssue.INCOMPLETE_POINT, None)
+            return None
+        (answer,) = allowed
+        note(VerificationIssue.ANSWER_KIND_FIXED, None)
+    return {"check_kind": check, "answer_kind": answer, "expected_evidence": evidence, "priority": priority}
+
+
+# --- the review's operations (C1) -------------------------------------------------------------
+
+_REVIEW_FINDING = {
+    "EDIT": VerificationIssue.REVIEW_EDITED,
+    "SPLIT": VerificationIssue.REVIEW_SPLIT,
+    "MERGE": VerificationIssue.REVIEW_MERGED,
+    "DROP": VerificationIssue.REVIEW_DROPPED,
+    "ADD": VerificationIssue.REVIEW_ADDED,
+}
+
+
+def _reason(reason: Any) -> ReviewReason | None:
+    try:
+        return ReviewReason(reason) if reason is not None else None
+    except ValueError:
+        return None
+
+
+def draft_ids(draft: Sequence[Any]) -> tuple[str, ...]:
+    return tuple(f"d{i}" for i in range(1, len(draft) + 1))
+
+
+def _as_dict(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    dump = getattr(raw, "model_dump", None)
+    return dict(dump()) if callable(dump) else dict(vars(raw))
+
+
+def apply_review(
+    draft: Sequence[Any], operations: Sequence[Any]
+) -> tuple[list[dict[str, Any]], list[VerificationFinding]]:
+    """The draft after the review: replacements in the draft's order, additions at the end.
+
+    One operation per draft point; a draft point with none is kept. An operation that can't apply
+    (an unknown or repeated draft id, EDIT without one point, SPLIT without two or more, MERGE into
+    itself or into a later point, ADD with a draft id or no point) is ignored, and so is a MERGE
+    into a point the review drops: the merged point is kept. A merged point's origins join the point
+    its merges end at.
+    """
+    ids = draft_ids(draft)
+    findings: list[VerificationFinding | None] = []  # a merge's place is filled once drops are known
+    result: dict[str, list[dict[str, Any]]] = {i: [_as_dict(p)] for i, p in zip(ids, draft, strict=True)}
+    merges: list[tuple[str, str, Any, int]] = []  # merged, into, reason, its finding's place
+    added: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def note(issue: VerificationIssue, ref: str | None, reason: Any = None) -> None:
+        findings.append(VerificationFinding(issue=issue, ref=ref, reason=_reason(reason)))
+
+    for op in operations or ():
+        action, draft_id = _get(op, "action"), _get(op, "draft_id")
+        points = [_as_dict(p) for p in _get(op, "points") or ()]
+        reason = _get(op, "reason")
+        if action == "ADD":
+            if draft_id is not None or not points:
+                note(VerificationIssue.REVIEW_OP_INVALID, draft_id)
+                continue
+            added += points
+            note(VerificationIssue.REVIEW_ADDED, None, reason)
+            continue
+        if draft_id not in result or draft_id in seen:
+            note(VerificationIssue.REVIEW_OP_INVALID, draft_id if isinstance(draft_id, str) else None)
+            continue
+        seen.add(draft_id)
+        if action == "KEEP":
+            continue
+        if action == "EDIT" and len(points) == 1 or action == "SPLIT" and len(points) >= 2:
+            result[draft_id] = points
+        elif action == "DROP":
+            result[draft_id] = []
+        elif action == "MERGE" and _get(op, "into") in result and ids.index(_get(op, "into")) < ids.index(draft_id):
+            merges.append((draft_id, _get(op, "into"), reason, len(findings)))
+            findings.append(None)  # decided below, once every drop is known
+            continue
+        else:
+            note(VerificationIssue.REVIEW_OP_INVALID, draft_id)
+            continue
+        note(_REVIEW_FINDING[action], draft_id, reason)
+    # Earlier points first: a merge always joins an earlier point, so its target is settled by then.
+    joined: dict[str, str] = {}  # a merged point -> the point its merges end at
+    for merged, into, reason, place in sorted(merges, key=lambda m: ids.index(m[0])):
+        target = joined.get(into, into)
+        if not result[target]:  # dropped by the review: the merge can't apply, the point stays
+            findings[place] = VerificationFinding(issue=VerificationIssue.REVIEW_OP_INVALID, ref=merged)
+            continue
+        joined[merged] = target
+        origins = [o for p in result[merged] for o in p.get("origins") or ()]
+        result[target][0]["origins"] = list(dict.fromkeys([*(result[target][0].get("origins") or ()), *origins]))
+        result[merged] = []
+        findings[place] = VerificationFinding(issue=VerificationIssue.REVIEW_MERGED, ref=merged, reason=_reason(reason))
+    return [p for i in ids for p in result[i]] + added, [f for f in findings if f is not None]
 
 
 def search_of(raw: Any) -> tuple[dict[str, Any] | None, bool]:
@@ -101,6 +235,9 @@ def check_points(
         question = _text(_get(raw, "question"))
         if question is None:
             continue
+        settled = _settled(raw, note)
+        if settled is None:
+            continue
         search, trimmed = search_of(raw)
         query = search["query"] if search else None
         services = []
@@ -138,6 +275,7 @@ def check_points(
                 "services": tuple(services),
                 "search": search,
                 "sections": tuple(sections),
+                **settled,
             }
         )
     covered = {o for p in checked.points for o in p["origins"]}

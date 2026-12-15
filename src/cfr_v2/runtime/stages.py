@@ -26,7 +26,7 @@ STAGES: tuple[Stage, ...] = (
     Stage("ROUTING", "c04.routing", "route-2"),  # cfr_v2.routing ROUTE_VERSION (LDR-0021, LDR-0044)
     # C05 (LDR-0046; lld/components/c05-planner/flow.md): cfr_v2.verification VERIFY_VERSION, then
     # cfr_v2.planning PLAN_VERSION. Both under PLANNING, as C02's two passes are under UNDERSTANDING.
-    Stage("PLANNING", "c05.verification", "verify-1"),
+    Stage("PLANNING", "c05.verification", "verify-2"),  # LDR-0052: draft, then review
     Stage("PLANNING", "c05.planning", "plan-1"),
 )
 FINAL_STATE = "PLAN_READY"
