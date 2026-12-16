@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +19,8 @@ from cfr_v2.contracts import ChcArticle, ChcHit, ChcSearchRequest, ChcSearchResu
 from cfr_v2.procedures.lightrag_engine import LightRagSearch
 
 from .snapshot import load_article, load_chc_snapshot
+
+READERS = 8  # articles read at once; the storage client keeps 10 connections
 
 
 def article_id(key: str) -> str:
@@ -54,7 +57,9 @@ def article_passages(articles: Sequence[ChcArticle]) -> list[ChcPassage]:
 def chc_passages(store, ref: str) -> list[ChcPassage]:
     """The passages of every article in a CHC snapshot."""
     snapshot = load_chc_snapshot(store, ref)
-    return article_passages([load_article(store, e.article_ref) for e in snapshot.entries])
+    with ThreadPoolExecutor(READERS) as readers:  # thousands of small reads, each mostly waiting
+        articles = list(readers.map(lambda e: load_article(store, e.article_ref), snapshot.entries))
+    return article_passages(articles)
 
 
 class LightRagChcSearch(LightRagSearch):

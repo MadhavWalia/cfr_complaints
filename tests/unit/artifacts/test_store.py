@@ -175,3 +175,32 @@ def test_tls_verification_never_disabled(monkeypatch, ca_bundle, expected):
     make_client(_settings(ca_bundle=ca_bundle), S3Credentials("a", "b"))
     assert captured["verify"] == expected
     assert captured["verify"] is not False
+
+
+def test_threads_share_one_client_and_replace_a_broken_one_once():
+    """A store's articles are read by several threads: one's reconnect must not pull the client from
+    under another, nor throw away the one it just made."""
+    import threading
+
+    from botocore.exceptions import ConnectionClosedError
+
+    made, together = [], threading.Barrier(4)
+
+    class Client:
+        def __init__(self):
+            self.broken = not made
+            made.append(self)
+
+        def get(self):
+            if self.broken:
+                together.wait(5)  # all four fail on the first client
+                raise ConnectionClosedError(endpoint_url="x")
+            return "ok"
+
+    client, results = ReconnectingClient(Client, sleep=lambda _: None), []
+    threads = [threading.Thread(target=lambda: results.append(client.call("get"))) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert results == ["ok"] * 4 and len(made) == 2

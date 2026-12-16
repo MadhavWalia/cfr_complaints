@@ -68,6 +68,10 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
         "items",
         "case_points",
         "case_items",
+        # C07 retrieval: the service's id and counts only
+        "service",
+        "found",
+        "unanswered",
         # C03 selection (counts and statuses only)
         "selection_status",
         "candidates",
@@ -104,5 +108,5 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
 # model-call metrics behind the pipeline dashboard; a store's kind for the store metrics), direction
 # (input or output tokens); store (a store's name: a handful, LDR-0051).
 METRIC_LABELS: frozenset[str] = frozenset(
-    {"lane", "stage", "outcome", "status", "program", "kind", "direction", "store"}
+    {"lane", "stage", "outcome", "status", "program", "kind", "direction", "store", "service"}
 )

@@ -501,7 +501,13 @@ class LightRagSearch:
         blocks = [0]  # this search's own: others run at the same time on the same GatewayLlm
         token = _SEARCH_BLOCKS.set(blocks)
         try:
-            data = (await self.rag.aquery_data(request.query, param)).get("data") or {}
+            answer = await self.rag.aquery_data(request.query, param)
+            if not answer and not (param.hl_keywords or param.ll_keywords):
+                # Given no keywords, and writing none, LightRAG doesn't search at all: an empty answer, not
+                # its "no results". The query stands in as the keyword, as it does itself for a short one.
+                param.ll_keywords = [request.query]
+                answer = await self.rag.aquery_data(request.query, param)
+            data = answer.get("data") or {}
         except ModelBlockedError:  # one blocked claim isn't a failed run; anything else is raised
             logger.warning("lightrag: the gateway blocked a search, so it found nothing")
             return self._result(blocked=True, hits=())
