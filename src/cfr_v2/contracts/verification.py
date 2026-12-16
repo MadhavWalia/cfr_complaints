@@ -225,6 +225,7 @@ class VerificationIssue(StrEnum):
     PROBE_EMPTY = "PROBE_EMPTY"  # the guidance probe found nothing, or couldn't run
     INCOMPLETE_POINT = "INCOMPLETE_POINT"  # a verify-2 point missing what settles it: dropped
     ANSWER_KIND_FIXED = "ANSWER_KIND_FIXED"  # an answer kind its check can't take, set to the one it can
+    BASELINE_UNREADABLE = "BASELINE_UNREADABLE"  # verified without the accounts' products: the baseline is gone or invalid
     REQUIRED_CHECK_MISSING = "REQUIRED_CHECK_MISSING"  # a linked item's points lack its required check
 
 

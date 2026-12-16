@@ -38,6 +38,7 @@ RULES = """WHAT A POINT IS
 - Every linked request needs its DONE point, and every linked agent statement its TRUE, DONE, KEPT or RIGHT point.
 - Stay inside the claim: a point that wouldn't change whether the handling failed is not written.
 - priority: CORE when the claim can't be decided without the point; otherwise SUPPORTING.
+- origins: the ids of every item the point comes from. At least one: a point with none is dropped.
 - expected_evidence: one sentence on what would settle the point, naming the kind of record, letter or guidance (for example "authorization entries for the merchant on the day of the purchase", or "the servicing guidance on pending authorizations").
 
 SERVICES

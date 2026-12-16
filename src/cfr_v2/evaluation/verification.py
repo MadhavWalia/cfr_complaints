@@ -57,6 +57,7 @@ CORRECTIONS = {
     "INCOMPLETE_POINT": "A point without what settles it was dropped",
     "ANSWER_KIND_FIXED": "A point's answer kind was corrected to fit its check",
     "REQUIRED_CHECK_MISSING": "A linked item lacks its own check",
+    "BASELINE_UNREADABLE": "Verified without the accounts' products: the baseline couldn't be read",
 }
 REVIEW_REASONS = {
     "DUPLICATE": "duplicate",

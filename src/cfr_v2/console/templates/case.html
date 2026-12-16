@@ -190,9 +190,9 @@
         <ul class="points">{% for p in b.points %}{{ point(p) }}{% endfor %}</ul></details>{% endif %}
         {% if b.retrievals %}
         <p class="tags">Retrievals</p>
-        <ul class="needs">{% for r in b.retrievals %}<li><span class="mono">{{ r.capability_id }}</span> {% if r.runnable %}<span class="badge information">Can run</span>{% else %}<span class="badge">Not connected yet</span>{% endif %} <span class="muted">for {{ r.point_ids | join(", ") }}</span></li>{% endfor %}</ul>
+        <ul class="needs">{% for r in b.retrievals %}<li><span class="mono">{{ r.capability_id }}</span> {% if r.runnable %}<span class="badge information">Can run</span>{% else %}<span class="badge">Not connected yet</span>{% endif %} <span class="muted">for {{ r.point_ids | join(", ") }}{% if r.claim_id != b.claim_id %}, shared: retrieved once, for another claim{% endif %}</span></li>{% endfor %}</ul>
         {% else %}<p class="tags">No retrievals: nothing to check was written for it.</p>{% endif %}
-        <p class="tags">Then coverage, assessment and critique (not built yet).</p>
+        <p class="tags">{% if b.claim_id %}Then coverage, assessment and critique{% else %}Then one conduct check{% endif %} (not built yet).</p>
       </li>{% endfor %}</ul>
       <p class="muted">Then, for the case: reconciliation, aggregation and the publication check (not built yet).</p>
       {% if plan.injected %}<p class="muted">Added by the controller: {% for i in plan.injected %}<span class="mono">{{ i }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}

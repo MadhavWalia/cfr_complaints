@@ -15,6 +15,7 @@ from cfr_v2.contracts import (
     PlanRevisionTrigger,
     ReleaseManifest,
     RoutingResult,
+    VerificationIssue,
     VerificationScope,
     VerificationSet,
 )
@@ -300,12 +301,12 @@ def test_points_no_running_service_can_answer_are_warned_of_per_branch(verificat
     assert report.valid
     found = [(w.code, w.message, w.node_id) for w in report.warnings]
     assert found == [
-        (PlanIssue.UNANSWERABLE_POINTS, "c1: 1 of 2 points", "coverage.c1"),
-        (PlanIssue.CORE_UNANSWERABLE, "c1: v2", "coverage.c1"),
-        (PlanIssue.UNANSWERABLE_POINTS, "c3: 1 of 1 points", "coverage.c3"),
-        (PlanIssue.CORE_UNANSWERABLE, "c3: v3", "coverage.c3"),
-        (PlanIssue.UNANSWERABLE_POINTS, "case: 2 of 2 points", "conduct.case"),
-        (PlanIssue.CORE_UNANSWERABLE, "case: v4, v5", "conduct.case"),
+        (PlanIssue.UNANSWERABLE_POINTS, "c1: no connected service can answer 1 of 2 points", "coverage.c1"),
+        (PlanIssue.CORE_UNANSWERABLE, "c1: CORE points among them: v2", "coverage.c1"),
+        (PlanIssue.UNANSWERABLE_POINTS, "c3: no connected service can answer 1 of 1 points", "coverage.c3"),
+        (PlanIssue.CORE_UNANSWERABLE, "c3: CORE points among them: v3", "coverage.c3"),
+        (PlanIssue.UNANSWERABLE_POINTS, "case: no connected service can answer 2 of 2 points", "conduct.case"),
+        (PlanIssue.CORE_UNANSWERABLE, "case: CORE points among them: v4, v5", "conduct.case"),
     ]
     assert "STATEMENT" not in " ".join(w.message for w in report.warnings)
 
@@ -448,5 +449,28 @@ def test_an_unreadable_baseline_is_logged_and_verification_goes_on(loop, caplog)
     verify = make_verification_handler(store, gateway_lm(FakeModelClient(responder=_reply), "m"), resources, loop=loop)
     with caplog.at_level(logging.WARNING):
         out = verify(StageInput("run-9", VERIFY, "req", ("pass1", claims, "selection", routing), "t", "m@1"))
-    assert len(VerificationSet.model_validate_json(out.content).context_packs) == 3
+    found = VerificationSet.model_validate_json(out.content)
+    assert len(found.context_packs) == 3
+    assert (found.findings[0].issue, found.findings[0].ref) == (VerificationIssue.BASELINE_UNREADABLE, gone)
     assert gone in caplog.text and "verifying without it" in caplog.text and "STATEMENT" not in caplog.text
+
+
+def test_a_storage_error_on_the_baseline_is_raised_so_the_run_is_retried(loop):
+    """Only a baseline that is gone or invalid is skipped: a passing outage must not leave a case
+    verified for good with less than the others were."""
+
+    class Outage(InMemoryArtifactStore):
+        def get(self, ref, **kw):
+            if ref == down:
+                raise ConnectionError("storage is down")
+            return super().get(ref, **kw)
+
+    store, down = Outage(), "sha256:" + "9" * 64
+    verticals = _put(store, DOCUMENT.encode())
+    routing = _put(store, ROUTING.model_dump_json().encode())
+    claims = _put(store, CLAIM_SET.model_copy(update={"baseline_profile_ref": down}).model_dump_json().encode())
+    manifest = _manifest(routing_verticals=verticals, evidence_services="evidence-services-1")
+    resources = PinnedVerification(store, lambda ref: manifest, lambda v: REGISTRY, passages=lambda ref: PASSAGES)
+    verify = make_verification_handler(store, gateway_lm(FakeModelClient(responder=_reply), "m"), resources, loop=loop)
+    with pytest.raises(ConnectionError):
+        verify(StageInput("run-9", VERIFY, "req", ("pass1", claims, "selection", routing), "t", "m@1"))

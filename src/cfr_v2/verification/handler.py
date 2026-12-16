@@ -16,8 +16,10 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import dspy
+from pydantic import ValidationError
 
 from cfr_v2.artifacts import ArtifactStore
+from cfr_v2.artifacts.store import ArtifactError
 from cfr_v2.contracts import (
     AuthorizationContext,
     BaselineProfile,
@@ -27,6 +29,8 @@ from cfr_v2.contracts import (
     EvidenceServiceRegistry,
     ReleaseManifest,
     RoutingResult,
+    VerificationFinding,
+    VerificationIssue,
     VerificationScope,
     canonical_json,
 )
@@ -140,16 +144,19 @@ def make_verification_handler(
         claim_set = ClaimSetRevision.model_validate_json(read(inp.upstream_refs[claim_at]))
         routing_ref = inp.upstream_refs[routing_at]
         routing = RoutingResult.model_validate_json(read(routing_ref))
+        unreadable = False
         try:
             baseline = load_baseline(read, claim_set)
-        except Exception as exc:  # noqa: BLE001 - the pack goes without products; the cause is logged
+        except (ArtifactError, ValidationError) as exc:
+            # Gone or invalid: no retry can help, so the pack goes without products and the set says so.
+            # A storage or connection error is raised: the run is retried, not verified with less.
             logger.warning(
                 "verification: run %s: baseline %s unreadable (%s); verifying without it",
                 inp.case_run_id,
                 claim_set.baseline_profile_ref,
                 type(exc).__name__,
             )
-            baseline = None
+            baseline, unreadable = None, True
         with span(STAGE_ID, program=VERIFY_PROGRAM_ID, program_version=VERIFY_VERSION) as verification_span:
             try:
                 routed = any(c.outcome is ClaimRoutingOutcome.ROUTED for c in routing.claims)
@@ -169,6 +176,11 @@ def make_verification_handler(
                     baseline=baseline,
                 )
             )
+            if unreadable:
+                note = VerificationFinding(
+                    issue=VerificationIssue.BASELINE_UNREADABLE, ref=claim_set.baseline_profile_ref
+                )
+                found = found.model_copy(update={"findings": (note, *found.findings)})
             scopes = Counter(p.scope for p in found.points)
             set_attributes(
                 verification_span,

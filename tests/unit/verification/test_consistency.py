@@ -107,3 +107,23 @@ def test_a_failed_repeat_leaves_the_first_run_counted():
     assert lines[0] == "1 cases verified, 0 failed"
     assert "repeat runs failed: 1 ({'TimeoutError': 1}); left out of the agreement" in lines
     assert not any(line.startswith("repeat runs of") for line in lines)
+
+
+def test_the_order_points_were_written_in_is_not_a_difference():
+    def two(first_services):
+        def reply(request):
+            answer = _reply(request)
+            if request.task_id == "c05.verify_claim":
+                both = [
+                    _point(origins=["a1"], question="Was the hold placed?", services=["structured_data"]),
+                    _point(origins=["a1"], question="Did a letter go out?", services=["historical_calls"]),
+                ]
+                answer["points"] = both if first_services == "structured_data" else both[::-1]
+                for p in answer["points"]:
+                    p["origins"] = ["a1"] if "HOLD-RULES" in str(request.messages) else ["a4"]
+            return answer
+
+        return reply
+
+    found = compare([(_run(two("structured_data")), _run(two("historical_calls")))])
+    assert (found.points, found.services) == (1.0, 1.0)

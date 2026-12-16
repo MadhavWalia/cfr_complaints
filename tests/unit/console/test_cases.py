@@ -298,6 +298,7 @@ def test_the_case_page_shows_c05s_points_and_plan(client, monkeypatch):
         '<span class="mono">structured_data</span> <span class="badge">Not connected yet</span>',
         'Added by the controller: <span class="mono">coverage.case</span>.',
         "BUDGET-WARNING",
+        "Then one conduct check (not built yet).",
     ):
         assert text in page, text
     # each point is its own accordion: closed, its id and services with the question as a preview
@@ -320,7 +321,11 @@ def test_the_case_page_shows_c05s_points_and_plan(client, monkeypatch):
         },
         "c05.verification": {"points": [{"point_id": "v1", "claim_id": "c1", "shared_with": ["c2"]}]},
     }
-    by_claim = {b.claim_id: [p["point_id"] for p in b.points] for b in cases.plan_view(shared).branches}
+    shared["c05.planning"]["plan"]["nodes"][0]["point_ids"] = ["v1"]
+    branches = {b.claim_id: b for b in cases.plan_view(shared).branches}
+    # ... and so does its retrieval, which runs once under the claim that owns it
+    assert [n["node_id"] for n in branches["c2"].retrievals] == ["retrieve.c1.documents.chc"]
+    by_claim = {c: [p["point_id"] for p in b.points] for c, b in branches.items()}
     assert by_claim == {"c1": ["v1"], "c2": ["v1"]}  # a shared point shows under each claim it serves
 
 

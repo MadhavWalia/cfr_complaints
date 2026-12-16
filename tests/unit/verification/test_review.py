@@ -244,3 +244,24 @@ def loop():
     lp = ModelLoop()
     yield lp
     lp.close()
+
+
+def test_a_merge_keeps_what_the_merged_point_needed():
+    """Its CORE priority, services, search and sections join the point it merges into, as its origins do."""
+    weak = _point(origins=["a1"], priority="SUPPORTING", services=["documents.chc"])
+    strong = _point(origins=["r1"], services=["documents.cfr_procedures"], search_query="q", sections=["p1"])
+    (point,), _ = apply_review([weak, strong], [_op("MERGE", "d2", "DUPLICATE", into="d1")])
+    assert (point["priority"], point["services"], point["sections"], point["origins"]) == (
+        "CORE",
+        ["documents.chc", "documents.cfr_procedures"],
+        ["p1"],
+        ["a1", "r1"],
+    )
+    assert point["search"]["query"] == "q"
+
+
+def test_a_point_with_no_origin_is_dropped_and_the_rules_ask_for_one():
+    for origins in ([], ["x9"]):
+        checked = _checked(origins=origins)
+        assert checked.points == [] and checked.findings[-1].issue is VerificationIssue.INCOMPLETE_POINT
+    assert "At least one: a point with none is dropped." in RULES

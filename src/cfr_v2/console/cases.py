@@ -658,8 +658,15 @@ def plan_view(results: Mapping[str, Any]) -> PlanView | None:
         if node.get("kind") in ("RETRIEVAL", "COVERAGE", "ASSESSMENT", "CRITIQUE", "CASE_CONDUCT"):
             order.setdefault(node.get("claim_id"), []).append(node)
     branches = []
+    all_retrievals = [n for n in plan.get("nodes", []) if n.get("kind") == "RETRIEVAL"]
     for claim_id, nodes in order.items():
-        retrievals = tuple(n for n in nodes if n.get("kind") == "RETRIEVAL")
+        # A point shared with this claim is retrieved once, under the claim that owns it (LDR-0052 §6).
+        shared = {
+            p.get("point_id") for p in points if isinstance(p, Mapping) and claim_id in (p.get("shared_with") or ())
+        }
+        retrievals = tuple(
+            n for n in all_retrievals if n.get("claim_id") == claim_id or shared & set(n.get("point_ids") or ())
+        )
         branches.append(
             PlanBranch(
                 claim_id,
@@ -675,7 +682,6 @@ def plan_view(results: Mapping[str, Any]) -> PlanView | None:
             )
         )
     branches.sort(key=lambda b: b.claim_id is None)  # the case-level check last
-    all_retrievals = [n for n in plan.get("nodes", []) if n.get("kind") == "RETRIEVAL"]
     return PlanView(
         tuple(branches),
         len(plan.get("nodes", [])),

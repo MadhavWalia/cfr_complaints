@@ -73,6 +73,30 @@ def _by_key(points: Sequence[VerificationPoint]) -> dict[Key, list[VerificationP
     return found
 
 
+def _best_pairs(
+    mine: Sequence[VerificationPoint], theirs: Sequence[VerificationPoint]
+) -> list[tuple[VerificationPoint, VerificationPoint]]:
+    """The points of one key paired across the runs, closest first (the same services, then the most
+    shared keywords), so the order a run wrote them in doesn't count as a difference."""
+
+    def closeness(a: VerificationPoint, b: VerificationPoint) -> tuple[bool, float]:
+        words = [set(p.search.low_level_keywords) if p.search else set() for p in (a, b)]
+        return set(a.services) == set(b.services), _jaccard(*words) or 0.0
+
+    ranked = sorted(
+        ((i, j) for i in range(len(mine)) for j in range(len(theirs))),
+        key=lambda ij: closeness(mine[ij[0]], theirs[ij[1]]),
+        reverse=True,
+    )
+    pairs, used_mine, used_theirs = [], set(), set()
+    for i, j in ranked:
+        if i not in used_mine and j not in used_theirs:
+            used_mine.add(i)
+            used_theirs.add(j)
+            pairs.append((mine[i], theirs[j]))
+    return pairs
+
+
 def compare(pairs: Sequence[tuple[VerificationSet, VerificationSet]]) -> Agreement:
     """Pooled over the cases: each pair is one case's two runs."""
     both = either = same_services = matched = 0
@@ -85,7 +109,7 @@ def compare(pairs: Sequence[tuple[VerificationSet, VerificationSet]]) -> Agreeme
             mine, theirs = one.get(key, []), other.get(key, [])
             both += min(len(mine), len(theirs))
             either += max(len(mine), len(theirs))
-        for a, b in (pair for key in one.keys() & other.keys() for pair in zip(one[key], other[key], strict=False)):
+        for a, b in (pair for key in one.keys() & other.keys() for pair in _best_pairs(one[key], other[key])):
             matched += 1
             same_services += set(a.services) == set(b.services)
             if a.search and b.search:

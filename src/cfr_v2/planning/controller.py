@@ -226,10 +226,18 @@ def validate(
             continue
         key = branch_key(claim_id)
         node = f"coverage.{key}" if claim_id else f"conduct.{key}"
-        warnings.append(_issue(PlanIssue.UNANSWERABLE_POINTS, f"{key}: {len(dead)} of {len(points)} points", node))
+        warnings.append(
+            _issue(
+                PlanIssue.UNANSWERABLE_POINTS,
+                f"{key}: no connected service can answer {len(dead)} of {len(points)} points",
+                node,
+            )
+        )
         core = [p.point_id for p in dead if p.priority is PointPriority.CORE]
         if core:
-            warnings.append(_issue(PlanIssue.CORE_UNANSWERABLE, f"{key}: {', '.join(core)}", node))
+            warnings.append(
+                _issue(PlanIssue.CORE_UNANSWERABLE, f"{key}: CORE points among them: {', '.join(core)}", node)
+            )
 
     # 10: budget, a warning only (OQ-08).
     if budget is not None:

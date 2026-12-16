@@ -267,3 +267,18 @@ def test_claims_about_other_accounts_or_times_keep_their_own_point():
     found = _set(_checked(_point(origins=["r1"])), _checked(_point(origins=["r1"])), claim_set=other_account)
     assert [(p.claim_id, p.shared_with) for p in found.points] == [("c1", ()), ("c3", ())]
     assert found.findings == ()
+
+
+def test_a_second_question_on_a_shared_item_survives_the_merge_across_claims():
+    """Claims that each wrote one check on a request share it; when one wrote two, they differ."""
+    refund, letter = "Was the refund issued to the card?", "Was the confirmation letter sent?"
+    found = _set(
+        _checked(_point(origins=["r1"], question="Was the refund issued?")),
+        _checked(_point(origins=["r1"], question=refund), _point(origins=["r1"], question=letter)),
+    )
+    assert letter in {p.question for p in found.points_for("c3")}
+    same = _set(
+        _checked(_point(origins=["r1"], question=refund)),
+        _checked(_point(origins=["r1"], question=refund), _point(origins=["r1"], question=letter)),
+    )
+    assert [(p.question, p.shared_with) for p in same.points] == [(refund, ("c3",)), (letter, ())]

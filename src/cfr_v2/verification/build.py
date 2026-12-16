@@ -8,7 +8,7 @@ Corrections never fail the stage; each is a ``VerificationFinding`` (ids, never 
 - unknown origins and sections are removed (UNKNOWN_ORIGIN, UNKNOWN_SECTION);
 - a point with no question is dropped;
 - a linked request or statement that no kept point comes from is recorded (NOT_COVERED);
-- verify-2 (LDR-0052): a point missing what settles it is dropped (INCOMPLETE_POINT); an answer kind
+- verify-2 (LDR-0052): a point missing what settles it, or any origin, is dropped (INCOMPLETE_POINT); an answer kind
   its check can't take is set to the one it can, when there is one (ANSWER_KIND_FIXED), else the
   point is dropped; a search is cut to its limits (QUERY_TRIMMED).
 
@@ -22,6 +22,7 @@ Point ids run v1, v2… through the case: claims in claim-set order, then the ca
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -138,8 +139,8 @@ def apply_review(
     One operation per draft point; a draft point with none is kept. An operation that can't apply
     (an unknown or repeated draft id, EDIT without one point, SPLIT without two or more, MERGE into
     itself or into a later point, ADD with a draft id or no point) is ignored, and so is a MERGE
-    into a point the review drops: the merged point is kept. A merged point's origins join the point
-    its merges end at.
+    into a point the review drops: the merged point is kept. A merged point's origins, services,
+    sections and CORE priority join the point its merges end at, and its search when that has none.
     """
     ids = draft_ids(draft)
     findings: list[VerificationFinding | None] = []  # a merge's place is filled once drops are known
@@ -188,8 +189,14 @@ def apply_review(
             findings[place] = VerificationFinding(issue=VerificationIssue.REVIEW_OP_INVALID, ref=merged)
             continue
         joined[merged] = target
-        origins = [o for p in result[merged] for o in p.get("origins") or ()]
-        result[target][0]["origins"] = list(dict.fromkeys([*(result[target][0].get("origins") or ()), *origins]))
+        into_point = result[target][0]
+        for p in result[merged]:  # as consolidate joins duplicates: nothing the point needed is lost
+            for name in ("origins", "services", "sections"):
+                into_point[name] = list(dict.fromkeys([*(into_point.get(name) or ()), *(p.get(name) or ())]))
+            if into_point.get("search") is None:
+                into_point["search"] = p.get("search")
+            if p.get("priority") == PointPriority.CORE:
+                into_point["priority"] = PointPriority.CORE.value
         result[merged] = []
         findings[place] = VerificationFinding(issue=VerificationIssue.REVIEW_MERGED, ref=merged, reason=_reason(reason))
     return [p for i in ids for p in result[i]] + added, [f for f in findings if f is not None]
@@ -267,6 +274,9 @@ def check_points(
                 origins.append(origin)
             else:
                 note(VerificationIssue.UNKNOWN_ORIGIN, str(origin))
+        if settled and not origins:  # nothing says what it checks, so nothing could be covered by it
+            note(VerificationIssue.INCOMPLETE_POINT, None)
+            continue
         sections = []
         searches_procedures = PROCEDURES in services
         for section in dict.fromkeys(_get(raw, "sections") or ()):
@@ -344,10 +354,22 @@ def _similar(one: str, other: str) -> bool:
     return bool(a | b) and len(a & b) / len(a | b) >= SIMILAR_QUESTIONS
 
 
-def _same(one: Kept, other_claim: str | None, point: Mapping[str, Any], contexts: Mapping[str | None, Any]) -> bool:
+def _thing(claim_id: str | None, point: Mapping[str, Any]) -> tuple:
+    """What a claim's point checks: its origins, check and answer kind."""
+    return claim_id, frozenset(point.get("origins") or ()), point.get("check_kind"), point.get("answer_kind")
+
+
+def _same(
+    one: Kept,
+    other_claim: str | None,
+    point: Mapping[str, Any],
+    contexts: Mapping[str | None, Any],
+    written: Mapping[tuple, int],
+) -> bool:
     """C5: the same thing to check: the same origins, check and answer kind, and either the same
-    question in other words, or (only from another claim's call) the same request or statement,
-    whose one required check each claim's call wrote. verify-1 points are never merged."""
+    question in other words, or (only from another claim's call) the one check each claim wrote on the
+    same request or statement. A claim that wrote several on it asked different things, so then the
+    questions are compared. verify-1 points are never merged."""
     if (one.claim_id is None) != (other_claim is None) or point.get("check_kind") is None:
         return False
     kinds = ("check_kind", "answer_kind")
@@ -357,7 +379,8 @@ def _same(one: Kept, other_claim: str | None, point: Mapping[str, Any], contexts
         return False
     if one.claim_id != other_claim and contexts.get(one.claim_id) != contexts.get(other_claim):
         return False  # a shared point is retrieved once, in its owner's context: it must be the other's too
-    if _from_items_only(point) and one.claim_id != other_claim:
+    each_wrote_one = written[_thing(one.claim_id, point)] == 1 and written[_thing(other_claim, point)] == 1
+    if _from_items_only(point) and one.claim_id != other_claim and each_wrote_one:
         return True
     return _similar(one.point["question"], point["question"])
 
@@ -381,9 +404,10 @@ def consolidate(
     """
     kept: list[Kept] = []
     merged: list[tuple[Kept, str | None]] = []
+    written = Counter(_thing(claim_id, p) for claim_id, checked in calls for p in checked.points)
     for claim_id, checked in calls:
         for point in checked.points:
-            into = next((k for k in kept if _same(k, claim_id, point, contexts or {})), None)
+            into = next((k for k in kept if _same(k, claim_id, point, contexts or {}, written)), None)
             if into is None:
                 kept.append(Kept(claim_id, dict(point)))
                 continue
