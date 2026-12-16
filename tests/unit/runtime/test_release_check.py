@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from cfr_v2.contracts import StorePin
 from cfr_v2.intake.settings import IntakeSettings
 from cfr_v2.registry import DEFAULT_REGISTRY_DIR, ManifestError, ReleaseRegistry
+from cfr_v2.registry.evidence_services import load_services
 from cfr_v2.runtime.release_check import (
     IncompatibleReleaseError,
     assess_queue,
@@ -17,6 +19,7 @@ from cfr_v2.runtime.release_check import (
     require_compatible,
     stage_mismatches,
     store_problems,
+    unpinned_stores,
 )
 
 REGISTRY = ReleaseRegistry(Path(__file__).resolve().parents[3] / DEFAULT_REGISTRY_DIR)
@@ -106,3 +109,24 @@ def test_intake_refuses_a_release_that_does_not_match_the_code(monkeypatch, caps
         intake.main(["--synthetic", "1"])
     assert exc.value.code == 2
     assert "c04.routing: code runs route-2, release pins placeholder-0" in capsys.readouterr().err
+
+
+def test_a_connected_document_store_without_a_pin_is_named():
+    """C07 decision 4. Not wired into intake or the worker until a release pins a CHC snapshot."""
+    directory = Path(__file__).resolve().parents[3] / DEFAULT_REGISTRY_DIR
+    j = REGISTRY.load("cfr-v2-phase-j")
+    services = load_services(j.evidence_services, directory)
+    assert unpinned_stores(j, services) == ["documents.chc is connected, but the release pins no chc_snapshot"]
+    assert unpinned_stores(j.model_copy(update={"chc_snapshot": "sha256:" + "4" * 64}), services) == []
+    copied = StorePin(name="chc_1", fingerprint="sha256:" + "4" * 64)
+    assert unpinned_stores(j.model_copy(update={"chc_store": copied}), services) == [
+        "documents.chc is connected, but is pinned by chc_store: C07 searches a chc_snapshot"
+    ]
+    assert unpinned_stores(j, load_services("evidence-services-1", directory)) == []  # chc not connected there
+    renamed = tuple(
+        s.model_copy(update={"service_id": "documents.other"}) if s.service_id == "documents.chc" else s
+        for s in services.services
+    )
+    assert unpinned_stores(j, services.model_copy(update={"services": renamed})) == [
+        "documents.other is connected, but no release pin names its store"
+    ]

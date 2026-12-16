@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
-from cfr_v2.contracts import ReleaseManifest
+from cfr_v2.contracts import EvidenceServiceRegistry, ReleaseManifest, ServiceKind, ServiceStatus
 
 from .stages import STAGES, Stage
 
@@ -43,6 +43,31 @@ def stage_mismatches(manifest: ReleaseManifest, stages: Sequence[Stage] = STAGES
         for s in stages
         if pinned.get(s.logical_task_id) != s.program_version
     ]
+
+
+# The pin that names each document service's store (C07 decision 4).
+STORE_PINS = {
+    "documents.cfr_procedures": "procedure_snapshot",
+    "documents.chc": "chc_snapshot",
+    "documents.amex_policies": "amex_policies_store",
+}
+
+
+def unpinned_stores(manifest: ReleaseManifest, registry: EvidenceServiceRegistry) -> list[str]:
+    """Connected document services whose store the release doesn't pin: their retrievals would be
+    planned as runnable, then have nothing to search."""
+    problems = []
+    for s in registry.services:
+        if s.kind is not ServiceKind.DOCUMENT_SEARCH or s.status is not ServiceStatus.AVAILABLE:
+            continue
+        pin = STORE_PINS.get(s.service_id)
+        if pin is None:
+            problems.append(f"{s.service_id} is connected, but no release pin names its store")
+        elif pin == "chc_snapshot" and manifest.chc_store is not None:
+            problems.append(f"{s.service_id} is connected, but is pinned by chc_store: C07 searches a chc_snapshot")
+        elif getattr(manifest, pin) is None:
+            problems.append(f"{s.service_id} is connected, but the release pins no {pin}")
+    return problems
 
 
 class IncompatibleReleaseError(RuntimeError):

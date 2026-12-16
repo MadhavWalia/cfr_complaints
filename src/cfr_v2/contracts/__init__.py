@@ -21,6 +21,9 @@ from .chc import (
 )
 from .evidence import (
     EvidenceFact,
+    EvidenceIndex,
+    EvidenceIndexEntry,
+    EvidencePassage,
     EvidenceRequest,
     EvidenceResult,
     EvidenceResultStatus,
@@ -206,7 +209,10 @@ __all__ = [
     "EntityRef",
     "EvidenceBackend",
     "EvidenceFact",
+    "EvidenceIndex",
+    "EvidenceIndexEntry",
     "EvidenceNeed",
+    "EvidencePassage",
     "EvidenceRequest",
     "EvidenceRequirement",
     "EvidenceRequirementClass",

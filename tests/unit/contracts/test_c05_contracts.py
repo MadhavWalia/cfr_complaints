@@ -18,6 +18,9 @@ from cfr_v2.contracts import (
     ClaimVerification,
     ClaimVerificationOutcome,
     EvidenceFact,
+    EvidenceIndex,
+    EvidenceIndexEntry,
+    EvidencePassage,
     EvidenceRequest,
     EvidenceResult,
     EvidenceResultStatus,
@@ -408,6 +411,7 @@ def _result(status, facts=(), unanswered=()) -> EvidenceResult:
         status=status,
         facts=facts,
         unanswered_point_ids=unanswered,
+        error_code="STORE_UNAVAILABLE" if status is EvidenceResultStatus.FAILED else None,
     )
 
 
@@ -428,6 +432,96 @@ def test_result_status_matches_its_payload():
 def test_a_result_fits_only_its_request():
     assert not _result(EvidenceResultStatus.ANSWERED, (_fact("v9"),)).fits(_request())
     assert not _result(EvidenceResultStatus.FAILED).fits(_request(service_id="documents.cfr_procedures"))
+
+
+# -- C07: passages, nothing found, the index ------------------------------------------------
+
+
+def _passage(point_id="v1", rank=1, **kw) -> EvidencePassage:
+    fields = {
+        "service_id": "documents.chc",
+        "snapshot": REF,
+        "document": "Pending charges",
+        "source_sha256": H,
+        "section_index": 0,
+        "section": "Releases",
+        "part": 1,
+        "url": "https://help.example.com/pending",
+        "text": "A merchant releases a pending charge.",
+    }
+    return EvidencePassage(point_id=point_id, rank=rank, **{**fields, **kw})
+
+
+def _found(status, **kw) -> EvidenceResult:
+    return EvidenceResult(
+        request_id="claim-c1-documents.chc", service_id="documents.chc", service_version="1", status=status, **kw
+    )
+
+
+def test_a_document_search_answers_with_passages():
+    result = _found(EvidenceResultStatus.PARTIAL, passages=(_passage(), _passage(rank=2)), unanswered_point_ids=("v2",))
+    assert result.answered_point_ids == {"v1"}
+    assert EvidenceResult.model_validate_json(result.model_dump_json()) == result
+    assert _passage(url=None, page_start=3, page_end=4)
+    for pages in ({"page_start": 3}, {"page_start": 4, "page_end": 3}):
+        with pytest.raises(ValidationError, match="pages|page"):
+            _passage(**pages)
+
+
+@pytest.mark.parametrize(
+    ("status", "kw", "match"),
+    [
+        ("ANSWERED", {}, "ANSWERED"),
+        ("ANSWERED", {"facts": (_fact("v2"),), "passages": (_passage(),)}, "never both"),
+        ("ANSWERED", {"passages": (_passage(service_id="documents.cfr_procedures"),)}, "own service"),
+        ("ANSWERED", {"passages": (_passage(), _passage())}, "own rank"),
+        ("ANSWERED", {"passages": (_passage(),), "error_code": "X"}, "error code"),
+        ("NOT_FOUND", {}, "names the points"),
+        ("NOT_FOUND", {"passages": (_passage(),), "unanswered_point_ids": ("v2",)}, "carries no"),
+        ("NOT_FOUND", {"unanswered_point_ids": ("v1",), "blocked_point_ids": ("v1",)}, "FAILED, not NOT_FOUND"),
+        ("NOT_FOUND", {"unanswered_point_ids": ("v1", "v1")}, "listed once"),
+        (
+            "PARTIAL",
+            {"passages": (_passage(),), "unanswered_point_ids": ("v2",), "blocked_point_ids": ("v1",)},
+            "one of",
+        ),
+        ("FAILED", {}, "error code"),
+    ],
+)
+def test_bad_document_results_are_rejected(status, kw, match):
+    with pytest.raises(ValidationError, match=match):
+        _found(EvidenceResultStatus(status), **kw)
+
+
+def test_nothing_found_is_not_a_failure_and_a_blocked_point_is_told_apart():
+    nothing = _found(EvidenceResultStatus.NOT_FOUND, unanswered_point_ids=("v1", "v2"), blocked_point_ids=("v2",))
+    assert nothing.error_code is None and nothing.blocked_point_ids == ("v2",)
+    blocked = _found(
+        EvidenceResultStatus.FAILED, unanswered_point_ids=("v1",), blocked_point_ids=("v1",), error_code="BLOCKED"
+    )
+    assert blocked.status is EvidenceResultStatus.FAILED
+
+
+def test_a_result_that_loses_a_point_does_not_fit():
+    both = tuple(RequestPoint(point_id=p, question="q?") for p in ("v1", "v2"))
+    request = _request().model_copy(update={"points": both})
+    assert not _result(EvidenceResultStatus.ANSWERED, (_fact(),)).fits(request)  # v2 is never mentioned
+    assert _result(EvidenceResultStatus.PARTIAL, (_fact(),), ("v2",)).fits(request)
+    assert _result(EvidenceResultStatus.NOT_AVAILABLE).fits(request)
+
+
+def test_the_index_has_one_entry_per_node_and_says_when_a_retrieval_failed():
+    def entry(node, status):
+        return EvidenceIndexEntry(node_id=node, service_id="documents.chc", status=status, result_ref=REF)
+
+    quiet = (entry("a", EvidenceResultStatus.NOT_FOUND), entry("b", EvidenceResultStatus.NOT_AVAILABLE))
+    index = {"run_id": "r", "plan_ref": REF, "plan_revision": 0}
+    assert not EvidenceIndex(**index, entries=quiet).needs_review
+    assert EvidenceIndex(**index, entries=(*quiet, entry("c", EvidenceResultStatus.FAILED))).needs_review
+    blocked = quiet[0].model_copy(update={"node_id": "d", "blocked_point_ids": ("v2",)})
+    assert EvidenceIndex(**index, entries=(*quiet, blocked)).needs_review  # "nothing found" may not be true
+    with pytest.raises(ValidationError, match="one entry"):
+        EvidenceIndex(**index, entries=quiet[:1] * 2)
 
 
 # -- plan additions ----------------------------------------------------------------------
