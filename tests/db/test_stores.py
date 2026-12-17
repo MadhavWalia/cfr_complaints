@@ -943,3 +943,48 @@ def test_the_chc_adapter_answers_a_request_from_the_pinned_snapshots_store(light
     cited = {(p.document, p.section, p.url, p.snapshot) for p in found.passages}
     assert ("Annual fees", "Retention", ANNUAL[1], ref) in cited
     assert (absent.status, absent.error_code) == (EvidenceResultStatus.FAILED, "STORE_UNAVAILABLE")
+
+
+def test_articles_whose_urls_end_alike_all_go_in(lightrag_on, tmp_path, monkeypatch, caplog):
+    """LightRAG takes a file path's last part for its name and refuses a second document with it, so
+    /fees/overview and /travel/overview were one document: 24 of 8,200 articles never went in, and the
+    store could never be complete (2026-12-17). A store left that way completes when built again."""
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.chc.search import chc_passages
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.stores import build
+    from cfr_v2.stores.build import build_store
+    from tests.unit.procedures.test_lightrag import _extraction
+
+    artifacts = InMemoryArtifactStore(max_bytes=10**8)
+    ref = _chc_snapshot(
+        artifacts,
+        tmp_path / "articles",
+        {
+            f"{area}/overview.json": (
+                f"{area} overview",
+                f"https://help.example.com/{area.lower()}/overview",
+                [("About", f"What an agent says about {area.lower()}")],
+            )
+            for area in ("Fees", "Travel", "Rewards")
+        },
+    )
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        common = {"db": db, "url": lightrag_on, "embedder": FakeEmbeddingClient(), "kind": StoreKind.CHC}
+        client = FakeModelClient(responder=_extraction)
+        with monkeypatch.context() as before:  # as it was built before: each article under its URL
+            before.setattr(build, "file_names", lambda documents: {d.doc_id: d.name for d in documents})
+            stuck = asyncio.run(build_store(ref, chc_passages(artifacts, ref), client=client, **common))
+        assert (stuck.inserted.processed, stuck.inserted.refused, stuck.state) == (1, 2, StoreState.BUILDING)
+        assert "refused 2 documents as duplicates" in caplog.text  # it was silent
+        built = asyncio.run(build_store(ref, chc_passages(artifacts, ref), client=client, **common))
+        assert (built.inserted.processed, built.inserted.refused, built.state) == (3, 0, StoreState.COMPLETE)
+        with db.transaction() as tx:
+            rows = tx.all(
+                "SELECT status, count(*) FROM lightrag_doc_status WHERE workspace = %(w)s GROUP BY 1",
+                {"w": built.store},
+            )
+        assert rows == [("processed", 3)]  # no duplicate records left behind either
+    finally:
+        db.close()
