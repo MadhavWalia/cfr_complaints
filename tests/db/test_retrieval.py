@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from cfr_v2.console.cases import read_case
+from cfr_v2.console.cases import CaseFilters, list_cases, matching_runs, read_case, read_evidence
 from cfr_v2.contracts import (
     AuthorizationContext,
     Classification,
@@ -175,8 +175,13 @@ def test_a_plans_retrievals_run_after_it_and_are_indexed(running, store):
     assert [sorted(s.asked) for s in services.values()] == [["c1", "c2"]] * 2
     assert not index.needs_review and index.plan_ref == commits["c05.planning"].output_artifact_refs[0]
     assert not any(t.startswith("coverage") for t in commits)  # C08's nodes wait for C08
-    shown = [s.task for s in read_case(running.db, run_id("ok")).stages]
+    case = read_case(running.db, run_id("ok"))
+    shown = [s.task for s in case.stages]
     assert shown == [*(s.logical_task_id for s in STAGES), "c07.retrieval"]  # the case page: not its nodes
+    evidence = read_evidence(running.db, store, case, index.model_dump(mode="json"))
+    assert {n: r["status"] for n, r in evidence.items()} == {  # nothing to read where nothing was asked
+        f"retrieve.{c}.{s}": "NOT_FOUND" for c in ("c1", "c2") for s in SERVICES
+    }
     assert all(a == ["COMMITTED"] for a in attempts.values())
     for entry in index.entries:  # each result is stored, and registered with its task
         assert commits[entry.node_id].output_artifact_refs == (entry.result_ref,)
@@ -210,6 +215,15 @@ def test_a_failed_retrieval_is_recorded_and_the_others_go_on(running, store):
             {"r": run_id("failed-node")},
         )
     assert detail == {"needs_review": True, "FAILED": 3, "NOT_AVAILABLE": 2, "NOT_FOUND": 1}
+
+    # The Cases page's Evidence filter, and its "select all"
+    running.retrieval.adapters["documents.cfr_procedures"] = Service("documents.cfr_procedures")
+    _, fine = submit(make_request("fine"), release_manifest_ref=ref)
+    fine.get_result()
+    for choice, case in (("review", "failed-node"), ("clear", "fine")):
+        filters = CaseFilters(evidence=choice)
+        listed = [r.case_run_id for r in list_cases(running.db, filters=filters).rows]
+        assert listed == [run_id(case)] == list(matching_runs(running.db, release=None, filters=filters).ids)
 
 
 def test_a_retried_run_asks_again_only_for_what_it_has_not_committed(running, store):

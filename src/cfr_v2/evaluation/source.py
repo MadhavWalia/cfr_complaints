@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -126,6 +126,10 @@ class Results:
         return self.parsed.get(task)
 
 
+class UnreadableEvidenceError(RuntimeError):
+    """Counts only."""
+
+
 class Reader:
     """Reads runs' results and redacted transcripts, INTERNAL only."""
 
@@ -143,6 +147,15 @@ class Reader:
                     cases.read_result(self.db, self.store, run, stage.refs[0])
                 )
                 found.refs[stage.task] = stage.refs[0]
+        return found
+
+    def evidence(self, results: Results) -> dict[str, Any]:
+        """The run's retrieval results by node, as its index lists them (C07). One that can't be read
+        raises, so the case is listed as skipped: without it, its rows would just be missing."""
+        found = cases.read_evidence(self.db, self.store, results.run, results.get("c07.retrieval"))
+        unread = sum(1 for r in found.values() if not isinstance(r, Mapping))
+        if unread:
+            raise UnreadableEvidenceError(f"{unread} of {len(found)} retrieval results can't be read")
         return found
 
     def baseline(self, results: Results) -> Any:

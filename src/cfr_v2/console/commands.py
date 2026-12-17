@@ -667,6 +667,12 @@ REVIEWED = (
         "one row per verification point, with its question, sources, services and sections, and one per claim",
         "Useful points",
     ),
+    (
+        "retrieval",
+        "Retrieval (C07)",
+        "one row per verification point and store searched, with the query and the passages it found",
+        "Relevant hits",
+    ),
 )
 WHICH = (("all", "All cases"), ("sample", "Random sample"), ("chosen", "Chosen cases"))
 CASES_MIN, CASES_MAX = 10, 500

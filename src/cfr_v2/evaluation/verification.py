@@ -330,12 +330,10 @@ def verification_rows(run: Run, pass2: Mapping[str, Any], verification: Mapping[
                     lines(_service(s, registry) for s in p.get("services") or ()),
                     p.get("search_query") or (p.get("search") or {}).get("query") or "",
                     lines(cited),
-                    _check(p),
+                    check_words(p),
                     p.get("priority") or "",
                     p.get("expected_evidence") or "",
-                    lines(
-                        ", ".join(k) for k in (search.get("low_level_keywords"), search.get("high_level_keywords")) if k
-                    ),
+                    keyword_lines(search),
                     ref(run, p.get("point_id", "")),
                 ),
                 stamped,
@@ -414,7 +412,13 @@ def claim_row(
     )
 
 
-def _check(point: Mapping[str, Any]) -> str:
+def keyword_lines(search: Mapping[str, Any]) -> str:
+    """A search's specific terms, then its topics, a line each."""
+    return lines(", ".join(k) for k in (search.get("low_level_keywords"), search.get("high_level_keywords")) if k)
+
+
+def check_words(point: Mapping[str, Any]) -> str:
+    """What a point checks and what answers it: "DONE (fact)". Empty before verify-2."""
     kind, answer = point.get("check_kind"), point.get("answer_kind")
     return f"{kind} ({CHECK_NAMES.get(answer, answer)})" if kind else ""
 

@@ -810,3 +810,103 @@ def test_a_run_that_ends_at_the_plan_shows_no_later_steps_and_one_with_evidence_
     done = cases.steps(dataclasses.replace(run, events=(*run.events, *more)))
     assert {s.kind for s in done} == {"done"} and len(done) == 8
     assert dataclasses.replace(run.row, state="EVIDENCE_READY").pill == "done"
+
+
+# --- C07's evidence on the case page ---------------------------------------------------------------
+
+
+def _entry(node, service, claim_id, status, **more):
+    return {"node_id": node, "service_id": service, "claim_id": claim_id, "status": status, "result_ref": f"sha256:{node}", **more}
+
+
+C07_INDEX = {
+    "entries": [
+        _entry("retrieve.case.documents.chc", "documents.chc", None, "NOT_FOUND"),
+        _entry("retrieve.c1.documents.chc", "documents.chc", "c1", "PARTIAL", blocked_point_ids=["v2"]),
+        _entry("retrieve.c1.documents.cfr_procedures", "documents.cfr_procedures", "c1", "FAILED"),
+        _entry("retrieve.c1.structured_data", "structured_data", "c1", "NOT_AVAILABLE"),
+    ]
+}
+C07_EVIDENCE = {
+    "retrieve.case.documents.chc": {"status": "NOT_FOUND", "unanswered_point_ids": ["v2"]},
+    "retrieve.c1.documents.chc": {
+        "status": "PARTIAL",
+        "passages": [
+            {"point_id": "v1", "rank": 2, "document": "SECOND-DOC", "section": "S", "text": "<b>BOLD</b>", "url": "javascript:alert(1)"},
+            {"point_id": "v1", "rank": 1, "document": "FIRST-DOC", "section": "S", "text": "LONG " * 200, "url": "https://help.example.com/a?b=1&c=2"},
+        ],
+        "unanswered_point_ids": ["v2"],
+        "blocked_point_ids": ["v2"],
+    },
+    "retrieve.c1.documents.cfr_procedures": {"status": "FAILED", "unanswered_point_ids": ["v1"], "error_code": "STORE_UNAVAILABLE"},
+}  # fmt: skip
+
+
+def test_evidence_is_grouped_by_claim_with_the_case_level_check_last():
+    view = cases.evidence_view({"c07.retrieval": C07_INDEX, "c05.verification": C05_VERIFICATION}, C07_EVIDENCE)
+    assert [claim for claim, _ in view.branches] == ["c1", None]
+    (_, retrievals), _ = view.branches
+    assert [(r.service, r.said) for r in retrievals] == [
+        ("documents.chc", "Found something for 1 of 2 points"),
+        ("documents.cfr_procedures", "Failed (STORE_UNAVAILABLE)"),
+        ("structured_data", "Not connected yet"),
+    ]
+    assert (view.asked, view.searched, view.found, view.needs_review) == (3, 4, 1, True)
+    first, blocked = retrievals[0].points
+    assert [p.cited for p in first.passages] == ["FIRST-DOC · S", "SECOND-DOC · S"]  # best first
+    assert [p.url for p in first.passages] == ["https://help.example.com/a?b=1&c=2", None]  # only a web address
+    assert blocked.blocked and not blocked.passages
+    assert cases.evidence_view({"c07.retrieval": cases.Withheld("no")}, {}) is None
+    unread = cases.evidence_view({"c07.retrieval": C07_INDEX}, {"retrieve.c1.documents.chc": cases.Withheld("GONE")})
+    gone = unread.branches[0][1][0]
+    assert (gone.problem, gone.said, unread.unread) == ("GONE", "Found something for some points", 1)
+
+
+def test_the_case_page_shows_what_each_retrieval_found(client, monkeypatch):
+    client.app.state.store = InMemoryArtifactStore()
+    monkeypatch.setitem(RESULTS, "c05.verification", C05_VERIFICATION)
+    monkeypatch.setitem(RESULTS, "c07.retrieval", C07_INDEX)
+    serve_fake_case(monkeypatch, fake_case(), withheld="none")
+    monkeypatch.setattr(cases, "read_evidence", lambda db, store, run, index: C07_EVIDENCE)
+    page = client.get("/cases/run-1").text
+    for text in (
+        "C07 retrieval",
+        "4 searches, 1 found something",
+        '<span class="badge caution">Needs review</span>',
+        "2 passages",
+        "Blocked by the gateway",
+        "Not searched",
+        "Nothing found",
+        '<a href="https://help.example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">FIRST-DOC · S</a>',
+        "&lt;b&gt;BOLD&lt;/b&gt;",
+        "Failed (STORE_UNAVAILABLE)",
+        "Not connected yet",
+    ):
+        assert text in page, text
+    assert "<b>BOLD" not in page and 'href="javascript:' not in page
+    assert page.count("LONG ") <= 60  # the start of a passage, not all of it
+    assert page.index("FIRST-DOC") < page.index("SECOND-DOC")
+
+
+def test_the_evidence_filter_is_offered_kept_and_removable():
+    filters = cases.CaseFilters.parse({"evidence": "review"})
+    assert filters.evidence == "review" and filters.active
+    assert filters.chips() == [("Evidence: needs review: a retrieval failed or was blocked", ("evidence",))]
+    assert filters.query() == {"evidence": "review"}
+    assert cases.CaseFilters.parse({"evidence": "x'; --"}).evidence is None
+
+
+def test_a_case_still_shows_when_the_artifact_store_cant_be_set_up(client, monkeypatch):
+    """Each result says it can't be read, and the page itself works."""
+    from cfr_v2.console import app as console_app
+
+    class NoStore:
+        @classmethod
+        def from_env(cls, *args, **kwargs):
+            raise KeyError("S3_ACCESSKEY")
+
+    monkeypatch.setattr(cases, "read_case", lambda db, case_run_id: fake_case())
+    monkeypatch.setattr(console_app, "S3Settings", NoStore, raising=False)
+    monkeypatch.setattr("cfr_v2.artifacts.S3Settings", NoStore)
+    page = client.get("/cases/run-1")
+    assert page.status_code == 200 and "read it from the artifact store (KeyError)" in page.text

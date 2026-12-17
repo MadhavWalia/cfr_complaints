@@ -95,6 +95,17 @@ STAGES = (
         "Planning has nothing to review: it builds each case's plan from the verification points by fixed rules, with no model. A case's page shows its plan; the points themselves are reviewed under Verification.",
         built=False,
     ),
+    StageView(
+        "retrieval",
+        "Retrieval",
+        "Retrieval (C07)",
+        "C07 searches the document stores for each verification point and keeps the best passages. The review asks: did the search find the right guidance, and is it enough to answer the question?",
+        (
+            "Relevant hits? judges the search: are the passages about the question? Settles the point? judges the evidence: is what was expected there, so the question could be answered?",
+            "Where nothing was found there is nothing to judge: leave both empty, and name the document under Missed a document? if one should have come back.",
+            "A point searched in two stores has a row for each. Points whose services aren't connected yet have none.",
+        ),
+    ),
 )
 BY_KEY = {s.key: s for s in STAGES}
 

@@ -657,7 +657,7 @@ pre.log::selection { background: var(--selection-bg); color: var(--selection-tex
 .stage h4 { display: flex; align-items: baseline; gap: var(--s1); font-size: 1rem; font-weight: 600; color: var(--text-emphasis); margin-bottom: var(--s3); }
 .stage > h4 + * { margin-top: 0; }
 .stage > p.muted, .stage > .tags { margin-top: var(--s3); }
-.stage > .tags + .items { margin-top: var(--s3); }
+.stage > .tags + .items, .stage > p.muted + .items { margin-top: var(--s3); }
 .items > li > details + .tags { margin-top: var(--s2); }
 .count { font-weight: 400; margin-left: var(--s1); color: var(--text-subtle); }
 .items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s4); }
@@ -686,6 +686,11 @@ pre.log::selection { background: var(--selection-bg); color: var(--selection-tex
 .point-fold[open] .point-preview { display: none; }
 .point-body { display: grid; gap: var(--s1); padding: 0 0 var(--s3); }
 .point-body > p { margin: 0; }
+/* C07: a claim's retrievals, each its service and what came back, then its points as accordions with
+   their passages, best first. */
+.retrieval { margin-top: var(--s3); }
+.passages { margin: var(--s2) 0 0; padding-left: var(--s5); display: grid; gap: var(--s3); }
+.passages p { margin: 0; overflow-wrap: anywhere; }
 .route { margin-top: var(--s2); }
 .vertical { font-weight: 600; color: var(--text-emphasis); }
 .why { margin-top: var(--s1); color: var(--text-subtle); max-width: var(--measure); }

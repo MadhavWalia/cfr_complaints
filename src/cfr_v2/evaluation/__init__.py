@@ -4,8 +4,8 @@ back, and compute the stage's metrics.
     python -m cfr_v2.evaluation export routing --release cfr-v2-phase-e --out routing_review.xlsx
     python -m cfr_v2.evaluation score routing routing_review.xlsx --out-dir metrics/
 
-The stages are Intake, Pass 1, Pass 2, Selection, Routing and Verification (C05's first step;
-its trial, ``python -m cfr_v2.verification``, writes the same workbook). Planning has nothing to
+The stages are Intake, Pass 1, Pass 2, Selection, Routing, Verification (C05's first step;
+its trial, ``python -m cfr_v2.verification``, writes the same workbook) and Retrieval (C07). Planning has nothing to
 review: it is deterministic, and the case page shows each plan.
 """
 
@@ -14,11 +14,14 @@ from __future__ import annotations
 from .intake import Intake
 from .pass1 import Pass1
 from .pass2 import Pass2
+from .retrieval import Retrieval
 from .routing import Routing
 from .selection import Selection
 from .stage import Stage
 from .verification import Verification
 
-STAGES: dict[str, Stage] = {s.key: s for s in (Intake(), Pass1(), Pass2(), Selection(), Routing(), Verification())}
+STAGES: dict[str, Stage] = {
+    s.key: s for s in (Intake(), Pass1(), Pass2(), Selection(), Routing(), Verification(), Retrieval())
+}
 
 __all__ = ["STAGES", "Stage"]

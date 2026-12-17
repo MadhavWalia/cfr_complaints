@@ -24,8 +24,11 @@ from urllib.parse import quote
 from cfr_v2.contracts import AuthorizationContext, Classification, ReleaseManifest
 from cfr_v2.runtime.release_check import Mismatch, stage_mismatches
 from cfr_v2.runtime.stages import STAGES
+from cfr_v2.telemetry import get_logger
 
 from .status import LINE
+
+logger = get_logger(__name__)
 
 READER = AuthorizationContext(principal="console", purpose="show stage results")  # INTERNAL only
 STATES = (*(state for state, _ in LINE), "FAILED", "CANCELLED")
@@ -68,6 +71,7 @@ CASES_SQL = (
     " LEFT JOIN latest l ON l.case_run_id = r.case_run_id"
     " LEFT JOIN release_manifest rm ON rm.manifest_ref = r.release_manifest_ref"
     " LEFT JOIN case_run_event a ON a.case_run_id = r.case_run_id AND a.state = 'ADMITTED'"
+    " LEFT JOIN case_run_event v ON v.case_run_id = r.case_run_id AND v.state = 'EVIDENCE_READY'"
     " LEFT JOIN case_run_retired x ON x.case_run_id = r.case_run_id"
     " WHERE (%(state)s::text[] IS NULL OR l.state = ANY(%(state)s))"
     " AND (%(retired)s::text = 'show' OR (x.case_run_id IS NOT NULL) = (%(retired)s::text = 'only'))"
@@ -77,6 +81,7 @@ CASES_SQL = (
     " AND (%(admitted_to)s::date IS NULL OR r.created_at < %(admitted_to)s::date + 1)"
     " AND (%(transcript)s::text IS NULL OR coalesce(a.detail->>'transcript', '') = %(transcript)s)"
     " AND (%(baseline)s::text IS NULL OR (coalesce(a.detail->>'baseline', '') = 'present') = (%(baseline)s = 'present'))"
+    " AND (%(needs_review)s::text IS NULL OR v.detail->>'needs_review' = %(needs_review)s)"
     " AND (%(failed_at)s::text IS NULL OR (EXISTS (SELECT 1 FROM task_execution f WHERE f.case_run_id = r.case_run_id"
     " AND f.logical_task_id = %(failed_at)s AND f.status IN ('FAILED_RETRYABLE', 'FAILED_PERMANENT'))"
     " AND NOT EXISTS (SELECT 1 FROM task_execution s WHERE s.case_run_id = r.case_run_id"
@@ -122,9 +127,13 @@ class CaseRow:
 
     @property
     def pill(self) -> str:
-        return {"PLAN_READY": "done", "EVIDENCE_READY": "done", "FAILED": "failed", "CANCELLED": "waiting", "ADMITTED": "waiting"}.get(
-            self.state or "", "running"
-        )
+        return {
+            "PLAN_READY": "done",
+            "EVIDENCE_READY": "done",
+            "FAILED": "failed",
+            "CANCELLED": "waiting",
+            "ADMITTED": "waiting",
+        }.get(self.state or "", "running")
 
 
 @dataclass(frozen=True)
@@ -186,11 +195,12 @@ class CaseRun:
     stages: tuple[StageResult, ...]
     job: WorkflowJob | None
     retired: tuple[datetime, str | None] | None = None  # when and why, if retired (LDR-0045)
+    nodes: tuple[StageResult, ...] = ()  # its plan's retrievals (C07), by node id: shown under C07's index
 
     @property
     def refs(self) -> set[str]:
         """Every artifact its stages wrote: the only ones the console reads for this run."""
-        return {ref for s in self.stages for ref in s.refs}
+        return {ref for s in (*self.stages, *self.nodes) for ref in s.refs}
 
 
 @dataclass(frozen=True)
@@ -265,6 +275,7 @@ ACCOUNTS = {
     "NONE": "No account named",
     "NOT_APPLICABLE": "Not about an account",
 }
+EVIDENCE = {"review": "Needs review: a retrieval failed or was blocked", "clear": "No retrieval failed"}
 RETIRED = {"show": "Shown with the rest", "only": "Only retired runs"}  # unset: hidden (LDR-0045)
 ROUTING_OUTCOMES = ("UNMAPPED", "NO_ELIGIBLE_VERTICAL")
 MAX_CLAIMS = 99
@@ -311,6 +322,7 @@ class CaseFilters:
     transcript: str | None = None
     baseline: str | None = None
     failed_at: str | None = None
+    evidence: str | None = None  # how C07's retrievals went; a run without them matches neither
     claims_min: int | None = None
     claims_max: int | None = None
     primary: str | None = None
@@ -320,7 +332,16 @@ class CaseFilters:
     retired: str | None = None  # "show" or "only"; unset: retired runs are hidden
 
     RESULT_FIELDS = ("claims_min", "claims_max", "primary", "vertical", "grounding", "account")
-    MORE_FIELDS = ("admitted_from", "admitted_to", "transcript", "baseline", "failed_at", "retired", *RESULT_FIELDS)
+    MORE_FIELDS = (
+        "admitted_from",
+        "admitted_to",
+        "transcript",
+        "baseline",
+        "failed_at",
+        "evidence",
+        "retired",
+        *RESULT_FIELDS,
+    )
 
     @classmethod
     def parse(cls, params: Mapping[str, Any]) -> CaseFilters:
@@ -339,6 +360,7 @@ class CaseFilters:
             transcript=_one_of(params.get("transcript"), TRANSCRIPT),
             baseline=_one_of(params.get("baseline"), BASELINE),
             failed_at=_one_of(params.get("failed_at"), FAILED_AT),
+            evidence=_one_of(params.get("evidence"), EVIDENCE),
             claims_min=claims_min,
             claims_max=claims_max,
             primary=_one_of(params.get("primary"), PRIMARY),
@@ -388,6 +410,10 @@ class CaseFilters:
                 found.append((labels[value], (name,)))
         if self.failed_at:
             found.append((f"Failed at {FAILED_AT[self.failed_at]}", ("failed_at",)))
+        if self.evidence:
+            found.append(
+                (f"Evidence: {EVIDENCE[self.evidence][0].lower()}{EVIDENCE[self.evidence][1:]}", ("evidence",))
+            )
         if self.retired:
             found.append(("Retired runs shown" if self.retired == "show" else "Only retired runs", ("retired",)))
         lo, hi = self.claims_min, self.claims_max
@@ -460,6 +486,7 @@ def list_cases(
         "transcript": filters.transcript,
         "baseline": filters.baseline,
         "failed_at": filters.failed_at,
+        "needs_review": {"review": "true", "clear": "false"}.get(filters.evidence or ""),
         "retired": filters.retired or "hide",
         "limit": None if on_results else PAGE_ROWS + 1,  # one more: is there a next page
         "offset": 0 if on_results else offset,
@@ -505,6 +532,7 @@ def matching_runs(db, *, release: str | None, filters: CaseFilters, facts=None) 
         "transcript": filters.transcript,
         "baseline": filters.baseline,
         "failed_at": filters.failed_at,
+        "needs_review": {"review": "true", "clear": "false"}.get(filters.evidence or ""),
         "retired": filters.retired or "hide",
         "limit": None,
         "offset": 0,
@@ -541,18 +569,19 @@ def read_case(db, case_run_id: str) -> CaseRun | None:
         events = tuple(
             Event(s, at, d if isinstance(d, dict) else {}) for s, at, d in tx.all(EVENTS_SQL, {"run": case_run_id})
         )
-        stages = tuple(
+        tasks = [
             StageResult(task, version, status, error, tuple(refs or ()), at)
             for task, version, status, error, refs, at in tx.all(TASKS_SQL, {"run": case_run_id})
-            if not task.startswith(RETRIEVAL_NODE)  # a plan's nodes: their outcomes are in C07's index
-        )
+        ]
+        nodes = tuple(t for t in tasks if t.task.startswith(RETRIEVAL_NODE))
+        stages = tuple(t for t in tasks if not t.task.startswith(RETRIEVAL_NODE))
         job = tx.one(JOB_SQL, {"run": case_run_id})
         retired = tx.one(RETIRED_SQL, {"run": case_run_id})
     workflow = None
     if job is not None:
         status, attempts, max_attempts, last_error, owner, context, updated = job
         workflow = WorkflowJob(status, attempts, max_attempts, last_error, owner, trace_id(context), updated)
-    return CaseRun(_row(found), events, stages, workflow, (retired[0], retired[1]) if retired else None)
+    return CaseRun(_row(found), events, stages, workflow, (retired[0], retired[1]) if retired else None, nodes)
 
 
 @dataclass(frozen=True)
@@ -575,6 +604,23 @@ def read_result(db, store, run: CaseRun, ref: str) -> bytes:
     if Classification.INTERNAL.value not in stored:
         raise NotShown(ref)
     return store.get(ref, classification=Classification.INTERNAL, authorization=READER)
+
+
+def read_evidence(db, store, run: CaseRun, index: Any) -> dict[str, Any]:
+    """The retrievals' results by node, as C07's index lists them. One that isn't shown or can't be
+    read is a ``Withheld``; a service that isn't connected has nothing to read, so it is left out."""
+    found: dict[str, Any] = {}
+    for entry in (index.get("entries") or ()) if isinstance(index, Mapping) else ():
+        if entry.get("status") == "NOT_AVAILABLE":
+            continue
+        try:
+            found[entry["node_id"]] = parse_result(read_result(db, store, run, entry["result_ref"]))
+        except NotShown:
+            found[entry["node_id"]] = Withheld("It isn't INTERNAL, so the console doesn't show it.")
+        except Exception as exc:  # noqa: BLE001 - one unreadable result mustn't hide the others
+            logger.warning("console: retrieval result unreadable: %s", type(exc).__name__)
+            found[entry["node_id"]] = Withheld(f"Can't read it from the artifact store ({type(exc).__name__}).")
+    return found
 
 
 def read_baseline(db, store, run: CaseRun, pass2: Any) -> bytes:
@@ -697,6 +743,121 @@ def plan_view(results: Mapping[str, Any]) -> PlanView | None:
         tuple(report.get("injected_node_ids") or ()),
         tuple(w.get("message", "") for w in report.get("warnings") or ()),
     )
+
+
+EXCERPT_CHARS = 300  # of a passage, on the case page and in the review workbook
+
+
+def excerpt(text: str, most: int = EXCERPT_CHARS) -> str:
+    """The start of a passage on one line, cut at a word."""
+    flat = " ".join((text or "").split())
+    return flat if len(flat) <= most else flat[:most].rsplit(" ", 1)[0] + "…"
+
+
+def cited(passage: Mapping[str, Any]) -> str:
+    """Where a passage is from: the document, its section, and its pages or address."""
+    start, end = passage.get("page_start"), passage.get("page_end")
+    pages = f"p. {start}" if start == end else f"pp. {start}–{end}"
+    where = pages if start else passage.get("url")
+    named = " · ".join(x for x in (passage.get("document"), passage.get("section")) if x)
+    return f"{named} ({where})" if where else named
+
+
+@dataclass(frozen=True)
+class PassageView:
+    cited: str  # the document, its section and its pages
+    excerpt: str
+    url: str | None  # an article's, when it is a web address
+
+
+@dataclass(frozen=True)
+class PointEvidence:
+    point_id: str
+    question: str
+    passages: tuple[PassageView, ...]
+    blocked: bool  # the gateway blocked its search: nothing found may not mean nothing there
+
+
+@dataclass(frozen=True)
+class RetrievalView:
+    node_id: str
+    service: str
+    status: str
+    said: str  # what came back, in words
+    points: tuple[PointEvidence, ...]
+    ref: str
+    problem: str | None = None  # why its result can't be shown
+
+
+@dataclass(frozen=True)
+class EvidenceView:
+    """C07's results grouped by claim, then the case-level check."""
+
+    branches: tuple[tuple[str | None, tuple[RetrievalView, ...]], ...]
+    asked: int  # services that were asked; the rest aren't connected
+    found: int  # searches, a point in a store, that found something
+    searched: int
+    needs_review: bool
+    unread: int = 0  # retrievals whose result can't be shown: the counts leave them out
+
+
+def evidence_view(results: Mapping[str, Any], evidence: Mapping[str, Any]) -> EvidenceView | None:
+    """What the case page shows under C07; ``None`` without an index."""
+    index, verification = results.get("c07.retrieval"), results.get("c05.verification")
+    if not isinstance(index, Mapping) or not isinstance(index.get("entries"), list):
+        return None
+    points = (verification.get("points") or ()) if isinstance(verification, Mapping) else ()
+    questions = {p.get("point_id"): p.get("question") or "" for p in points if isinstance(p, Mapping)}
+    branches: dict[str | None, list[RetrievalView]] = {}
+    searched = found = asked = 0
+    for entry in index["entries"]:
+        status, result = entry.get("status"), evidence.get(entry.get("node_id"))
+        views: list[PointEvidence] = []
+        if isinstance(result, Mapping):
+            blocked = set(result.get("blocked_point_ids") or ())
+            by_point: dict[str, list[Mapping[str, Any]]] = {p: [] for p in result.get("unanswered_point_ids") or ()}
+            for passage in result.get("passages") or ():
+                by_point.setdefault(passage.get("point_id"), []).append(passage)
+            for point_id, passages in sorted(by_point.items(), key=lambda kv: int(kv[0][1:])):
+                shown = tuple(
+                    PassageView(cited({**p, "url": None}), excerpt(p.get("text", "")), _web_address(p.get("url")))
+                    for p in sorted(passages, key=lambda p: p.get("rank") or 0)
+                )
+                views.append(PointEvidence(point_id, questions.get(point_id, ""), shown, point_id in blocked))
+        if status != "NOT_AVAILABLE":
+            asked += 1
+        searched += len(views)
+        with_hits = sum(1 for v in views if v.passages)
+        found += with_hits
+        said = {
+            "ANSWERED": "Found something for every point",
+            "PARTIAL": f"Found something for {with_hits} of {len(views)} points"
+            if views
+            else "Found something for some points",
+            "NOT_FOUND": "Found nothing",
+            "FAILED": f"Failed ({result.get('error_code')})" if isinstance(result, Mapping) else "Failed",
+            "NOT_AVAILABLE": "Not connected yet",
+        }.get(status, status or "")
+        branches.setdefault(entry.get("claim_id"), []).append(
+            RetrievalView(
+                entry.get("node_id") or "",
+                entry.get("service_id") or "",
+                status or "",
+                said,
+                tuple(views),
+                entry.get("result_ref") or "",
+                result.reason if isinstance(result, Withheld) else None,
+            )
+        )
+    ordered = sorted(branches.items(), key=lambda kv: kv[0] is None)  # the case-level check last
+    review = any(e.get("status") == "FAILED" or e.get("blocked_point_ids") for e in index["entries"])
+    unread = sum(1 for _, retrievals in ordered for r in retrievals if r.problem)
+    return EvidenceView(tuple((c, tuple(r)) for c, r in ordered), asked, found, searched, review, unread)
+
+
+def _web_address(url: Any) -> str | None:
+    """Only a web address becomes a link: it comes from a file, not from us."""
+    return url if isinstance(url, str) and url.startswith(("https://", "http://")) else None
 
 
 def customer_data(pass2: Mapping[str, Any], baseline: Any) -> CustomerData:
