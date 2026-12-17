@@ -32,7 +32,7 @@ from cfr_v2.contracts import (
 )
 
 PLAN_PROGRAM_ID = "c05.planning"
-PLAN_VERSION = "plan-1"  # bump on any change to the template's branches, requests, nodes or edges
+PLAN_VERSION = "plan-2"  # bump on any change to the template's branches, requests, nodes or edges
 CASE = "case"  # the case-level branch's key in node ids
 DEFAULT_LOOKBACK_MONTHS = 6  # Historical Calls (LDR-0047 decision 2); a setting
 
@@ -92,7 +92,13 @@ def requests_for(
                 claim_id=claim_id,
                 points=tuple(
                     RequestPoint(
-                        point_id=p.point_id, question=p.question, proposition=p.proposition, search_query=p.search_query
+                        point_id=p.point_id,
+                        question=p.question,
+                        proposition=p.proposition,
+                        search=p.search,
+                        check_kind=p.check_kind,
+                        answer_kind=p.answer_kind,
+                        expected_evidence=p.expected_evidence,
                     )
                     for p in served
                 ),
@@ -129,9 +135,10 @@ def template_plan(
         claim_id = claim.claim_id if claim else None
         key = branch_key(claim_id)
         retrievals = []
-        for request in requests_for(
-            verification.points_for(claim_id), claim, claim_set, registry, lookback_months=lookback_months
-        ):
+        # A shared point (LDR-0052) is retrieved once, in its own claim's request; the other claims'
+        # coverage reads that result (the edges below).
+        owned = tuple(p for p in verification.points if p.claim_id == claim_id)
+        for request in requests_for(owned, claim, claim_set, registry, lookback_months=lookback_months):
             service = registry.get(request.service_id)
             node = TaskNode(
                 node_id=f"retrieve.{key}.{request.service_id}",
@@ -147,6 +154,12 @@ def template_plan(
             )
             nodes.append(node)
             retrievals.append(node.node_id)
+        if claim_id is None:  # the case-level branch: one conduct check (LDR-0052 §6)
+            conduct = f"conduct.{key}"
+            nodes.append(stage_node(TaskKind.CASE_CONDUCT, conduct))
+            edges += [TaskEdge(upstream=r, downstream=conduct) for r in retrievals]
+            critiques.append(conduct)
+            continue
         coverage, assess, critique = f"coverage.{key}", f"assess.{key}", f"critique.{key}"
         nodes += [
             stage_node(TaskKind.COVERAGE, coverage, claim_id=claim_id, vertical_id=vertical_id),
@@ -156,6 +169,14 @@ def template_plan(
         edges += [TaskEdge(upstream=r, downstream=coverage) for r in retrievals]
         edges += [TaskEdge(upstream=coverage, downstream=assess), TaskEdge(upstream=assess, downstream=critique)]
         critiques.append(critique)
+    for p in verification.points:
+        for other in p.shared_with:
+            for service_id in p.services:
+                edge = TaskEdge(
+                    upstream=f"retrieve.{branch_key(p.claim_id)}.{service_id}", downstream=f"coverage.{other}"
+                )
+                if edge not in edges:
+                    edges.append(edge)
     nodes += [
         stage_node(TaskKind.RECONCILIATION, "reconcile"),
         stage_node(TaskKind.AGGREGATION, "aggregate"),

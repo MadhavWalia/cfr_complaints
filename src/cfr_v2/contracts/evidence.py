@@ -10,14 +10,15 @@ from __future__ import annotations
 import re
 from datetime import date
 from enum import StrEnum
+from typing import Any
 
 from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
 from ._base import Contract
 from .baseline import ACCOUNT_REF_PATTERN
-from .registry import SERVICE_ID_PATTERN
+from .registry import SERVICE_ID_PATTERN, AnswerKind
 from .understanding import TemporalQuality, TimeQuality
-from .verification import POINT_ID_PATTERN, VerificationScope
+from .verification import POINT_ID_PATTERN, CheckKind, SearchSpec, VerificationScope, legacy_search
 
 CASE_SUBJECT = "case"  # the request id's subject for the case-level check
 
@@ -32,7 +33,20 @@ class RequestPoint(Contract):
     point_id: str = Field(pattern=POINT_ID_PATTERN)
     question: str = Field(min_length=1)
     proposition: str | None = None
-    search_query: str | None = None  # DOCUMENT_SEARCH only
+    search: SearchSpec | None = None  # DOCUMENT_SEARCH only
+    # verify-2 (LDR-0052): what settles the point, for the service and for C08
+    check_kind: CheckKind | None = None
+    answer_kind: AnswerKind | None = None
+    expected_evidence: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy(cls, data: Any) -> Any:
+        return legacy_search(data)
+
+    @property
+    def search_query(self) -> str | None:
+        return self.search.query if self.search else None
 
 
 class EvidenceRequest(Contract):

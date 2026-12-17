@@ -8,9 +8,12 @@ import pytest
 from pydantic import ValidationError
 
 from cfr_v2.contracts import (
+    ANSWER_KINDS,
     RESERVED_CAPABILITIES,
+    AnswerKind,
     CaseLevelItem,
     CaseLevelReason,
+    CheckKind,
     ClaimRoutingOutcome,
     ClaimVerification,
     ClaimVerificationOutcome,
@@ -21,10 +24,13 @@ from cfr_v2.contracts import (
     EvidenceService,
     EvidenceServiceRegistry,
     ExecutionPlan,
+    PlanIssue,
     PlannerSource,
     PlanValidationReport,
+    PointPriority,
     ProcedureCitation,
     RequestPoint,
+    SearchSpec,
     ServiceKind,
     ServiceStatus,
     TaskEdge,
@@ -158,6 +164,118 @@ def test_service_problems_need_the_registry():
     assert service_problems((_point(services=("historical_calls",)),), REGISTRY) == [
         "v1: unknown service historical_calls"
     ]
+
+
+# -- verify-2 (LDR-0052): what settles a point, the search spec, shared points ----------------
+
+SETTLED = {
+    "check_kind": CheckKind.HAPPENED,
+    "answer_kind": AnswerKind.FACT,
+    "expected_evidence": "the authorization log for the day",
+    "priority": PointPriority.CORE,
+}
+
+
+def test_a_verify_1_point_still_loads_and_its_query_becomes_a_search():
+    stored = {"point_id": "v1", "scope": "CLAIM", "claim_id": "c1", "question": "q?", "services": ["documents.chc"]}
+    p = VerificationPoint.model_validate({**stored, "search_query": "pending holds"})
+    assert p.search == SearchSpec(query="pending holds") and p.search_query == "pending holds"
+    assert p.check_kind is None and p.priority is None
+    assert VerificationPoint.model_validate({**stored, "search_query": None}).search is None
+    request = RequestPoint.model_validate({"point_id": "v1", "question": "q?", "search_query": "pending holds"})
+    assert request.search_query == "pending holds"
+    assert VerificationPoint.model_validate_json(p.model_dump_json()) == p  # saved as search
+
+
+def test_what_settles_a_point_comes_whole():
+    assert _point(**SETTLED).claim_ids == ("c1",)
+    for missing in SETTLED:
+        with pytest.raises(ValidationError, match="go together"):
+            _point(**{k: v for k, v in SETTLED.items() if k != missing})
+    with pytest.raises(ValidationError, match="expected_evidence is empty"):
+        _point(**{**SETTLED, "expected_evidence": "  "})
+
+
+@pytest.mark.parametrize("check", list(CheckKind))
+@pytest.mark.parametrize("answer", list(AnswerKind))
+def test_each_check_takes_only_its_answer_kinds(check, answer):
+    kw = {**SETTLED, "check_kind": check, "answer_kind": answer}
+    if answer in ANSWER_KINDS[check]:
+        assert _point(**kw).answer_kind is answer
+    else:
+        with pytest.raises(ValidationError, match="can't take"):
+            _point(**kw)
+
+
+def test_only_an_agents_fact_takes_either_answer_kind():
+    assert [c for c, kinds in ANSWER_KINDS.items() if len(kinds) == 2] == [CheckKind.TRUE]
+    assert set(ANSWER_KINDS) == set(CheckKind)
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"query": " "},
+        {"query": "q", "low_level_keywords": ("a",) * 2},
+        {"query": "q", "low_level_keywords": ("",)},
+        {"query": "q", "low_level_keywords": tuple("abcdefg")},
+        {"query": "q", "high_level_keywords": tuple("abcd")},
+    ],
+)
+def test_a_bad_search_is_rejected(kw):
+    with pytest.raises(ValidationError):
+        SearchSpec(**kw)
+
+
+def test_a_shared_point_serves_each_of_its_claims():
+    shared = _point("v1", shared_with=("c2",))
+    assert shared.claim_ids == ("c1", "c2")
+    found = _set((_verified("c1", ("v1",)), _verified("c2", ("v1", "v2"))), (shared, _point("v2", claim_id="c2")))
+    assert [p.point_id for p in found.points_for("c2")] == ["v1", "v2"]
+    assert [p.point_id for p in found.points_for("c1")] == ["v1"]
+    with pytest.raises(ValidationError, match="point_ids do not match"):  # c2 must list it
+        _set((_verified("c1", ("v1",)), _verified("c2", ())), (shared,))
+    unrouted = ClaimVerification(
+        claim_id="c2", outcome=ClaimVerificationOutcome.NO_VERTICAL, routing_outcome=ClaimRoutingOutcome.UNMAPPED
+    )
+    with pytest.raises(ValidationError, match="not VERIFIED"):
+        _set((_verified("c1", ("v1",)), unrouted), (shared,))
+
+
+@pytest.mark.parametrize(
+    ("kw", "match"),
+    [
+        ({"scope": CASE, "claim_id": None, "shared_with": ("c2",)}, "only a CLAIM point"),
+        ({"shared_with": ("c1",)}, "each once"),
+        ({"shared_with": ("c2", "c2")}, "each once"),
+    ],
+)
+def test_bad_sharing_is_rejected(kw, match):
+    with pytest.raises(ValidationError, match=match):
+        _point(**kw)
+
+
+def test_a_service_must_give_the_points_answer_kind():
+    rules_only = EvidenceService(
+        service_id="documents.chc",
+        version="1",
+        kind=ServiceKind.DOCUMENT_SEARCH,
+        status=ServiceStatus.AVAILABLE,
+        description="d",
+        answers=(AnswerKind.RULE,),
+    )
+    registry = EvidenceServiceRegistry(version="x", services=(*REGISTRY.services, rules_only))
+    fact = _point(services=("documents.chc",), search=SearchSpec(query="q"), **SETTLED)
+    assert service_problems((fact,), registry) == ["v1: documents.chc gives no FACT answers"]
+    assert service_problems((_point(**SETTLED),), registry) == []  # no catalogue: any kind
+    assert rules_only.can_answer(AnswerKind.RULE) and REGISTRY.services[0].can_answer(AnswerKind.RULE)
+
+
+def test_the_case_conduct_check_has_a_reserved_capability():
+    assert RESERVED_CAPABILITIES[TaskKind.CASE_CONDUCT] == "c09.case_conduct"
+    assert {PlanIssue.SERVICES_VERSION_MISMATCH, PlanIssue.UNANSWERABLE_POINTS, PlanIssue.CORE_UNANSWERABLE} <= set(
+        PlanIssue
+    )
 
 
 def test_claim_outcome_follows_routing():

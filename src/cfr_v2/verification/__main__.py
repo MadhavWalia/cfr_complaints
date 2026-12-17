@@ -39,8 +39,8 @@ from cfr_v2.routing.verticals import VerticalCatalog
 
 from .program import VERIFY_VERSION
 
-DEFAULT_SERVICES = "evidence-services-1"
-_READER = AuthorizationContext(principal="c05.verification trial", purpose="verticals, procedures")
+DEFAULT_SERVICES = "evidence-services-3"  # for a release that pins none; planning refuses a mismatch (LDR-0052)
+_READER = AuthorizationContext(principal="c05.verification trial", purpose="baseline, verticals, procedures")
 
 
 @dataclass
@@ -49,6 +49,8 @@ class Outcome:
     case_run_id: str
     pass2: dict | None = None
     verification: VerificationSet | None = None
+    repeat: VerificationSet | None = None  # a second run of the same case (--repeat, LDR-0052 §8)
+    repeat_error: str | None = None  # the second run's failure: the first still counts
     seconds: float = 0.0
     error: str | None = None  # the exception type only: messages can quote the case
 
@@ -100,8 +102,23 @@ def summary(outcomes: Sequence[Outcome], registry, metered, elapsed: float) -> l
             f"model calls {metered.calls}: {metered.input_tokens / metered.calls:,.0f} input and "
             f"{metered.output_tokens / metered.calls:,.0f} output tokens per call"
         )
+    checks = Counter((p.check_kind.value, p.answer_kind.value) for p in points if p.check_kind)
+    if checks:
+        out.append("checks: " + ", ".join(f"{k} ({a.lower()}) {n}" for (k, a), n in checks.most_common()))
+        core = sum(1 for p in points if p.priority and p.priority.value == "CORE")
+        out.append(f"CORE points: {core} of {len(points)} ({core / len(points):.0%})")
     calls = len(claims) + len(case_level)
     out.append(f"{elapsed:,.0f}s in all" + (f", {elapsed / calls:.1f}s per call (calls run at once)" if calls else ""))
+    pairs = [(o.verification, o.repeat) for o in outcomes if o.verification is not None and o.repeat is not None]
+    repeat_failed = Counter(o.repeat_error for o in outcomes if o.repeat_error)
+    if repeat_failed:
+        out.append(
+            f"repeat runs failed: {sum(repeat_failed.values())} ({dict(repeat_failed)}); left out of the agreement"
+        )
+    if pairs:
+        from .consistency import compare
+
+        out += compare(pairs).lines()
     return out
 
 
@@ -117,6 +134,8 @@ def write_outputs(
     for o in outcomes:
         if o.verification is not None:
             (sets / f"{o.case_no.replace('/', '_')}.json").write_bytes(canonical_json(o.verification))
+        if o.repeat is not None:
+            (sets / f"{o.case_no.replace('/', '_')}.repeat.json").write_bytes(canonical_json(o.repeat))
     stage = Verification()
 
     def rows():
@@ -144,6 +163,7 @@ def run(args: argparse.Namespace) -> int:
     from cfr_v2.runtime.settings import RuntimeSettings
     from cfr_v2.state import Database
 
+    from .handler import load_baseline
     from .inputs import section_texts
     from .run import VerificationContext, verify_case
 
@@ -200,8 +220,20 @@ def run(args: argparse.Namespace) -> int:
             if ref not in texts:
                 texts[ref] = section_texts(corpus_passages(store, ref)) if ref else {}
             context = VerificationContext(catalog, texts[ref], registry)
+            baseline = load_baseline(
+                lambda b: store.get(b, classification=Classification.INTERNAL, authorization=_READER), claim_set
+            )
             async with gate:
-                outcome.verification = await verify_case(claim_set, routing, found.refs["c04.routing"], context, lm)
+                outcome.verification = await verify_case(
+                    claim_set, routing, found.refs["c04.routing"], context, lm, baseline=baseline
+                )
+                if args.repeat:  # the same inputs again: the model is never cached (dspy_lm, cache=False)
+                    try:
+                        outcome.repeat = await verify_case(
+                            claim_set, routing, found.refs["c04.routing"], context, lm, baseline=baseline
+                        )
+                    except Exception as exc:  # noqa: BLE001 - the first run stands; the repeat is recorded
+                        outcome.repeat_error = type(exc).__name__
         except Exception as exc:  # noqa: BLE001 - one case's failure is recorded, the trial goes on
             outcome.error = type(exc).__name__
         outcome.seconds = time.monotonic() - started
@@ -222,6 +254,7 @@ def run(args: argparse.Namespace) -> int:
             ("Cases", f"{sum(o.verification is not None for o in outcomes)}: {choice.describe()}"),
             ("Seed", choice.seed or ""),
             ("Program version", VERIFY_VERSION),
+            ("Repeat", "yes: each case verified twice; the second sets are *.repeat.json" if args.repeat else "no"),
             ("Services", registry.version),
             ("Verticals", f"sha256:{catalog.sha256[:12]}"),
             ("Failed", ", ".join(f"{o.case_no} ({o.error})" for o in outcomes if o.error)),
@@ -247,6 +280,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--concurrency", type=int, default=2, help="cases verified at once (default 2)")
     parser.add_argument("--out", type=Path, help="directory for the sets, verification.xlsx and summary.txt")
+    parser.add_argument(
+        "--repeat",
+        action="store_true",
+        help="verify each case twice and report how much the runs agree (LDR-0052 §8); twice the model calls",
+    )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.case_no:
         args.sample = None

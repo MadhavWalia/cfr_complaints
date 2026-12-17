@@ -59,6 +59,15 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
         "evidence_needs",
         "other_checks",
         "findings",
+        # C05 verification (LDR-0052): the vertical's id and counts only
+        "vertical",
+        "verified",
+        "points",
+        "drafted",
+        "operations",
+        "items",
+        "case_points",
+        "case_items",
         # C03 selection (counts and statuses only)
         "selection_status",
         "candidates",

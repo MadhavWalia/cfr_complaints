@@ -1,0 +1,100 @@
+# Evidence services C05 plans for (P4, LDR-0047); contracts: lld/components/c05-planner/contracts.md §2.
+# Version 3: as version 2, with the catalogue the verification model reads (LDR-0052 §4.6): which answer
+# kinds each service gives (FACT: what happened; RULE: what should happen), what it holds, and what it
+# doesn't. Statuses are version 2's.
+# C05 knows services, never tables or source types: those live inside each service.
+# `description`, `examples`, `answers`, `holds` and `does_not_hold` reach the verification model. A status
+# changes only in a new version, which a release then pins, so a case is planned against the services of
+# its release.
+version: evidence-services-3
+services:
+- service_id: structured_data
+  version: '1'
+  kind: STRUCTURED_DATA
+  status: NOT_AVAILABLE
+  description: 'Account records: transactions, payments, fees, disputes, merchant blocks, account and card status, credit,
+    rewards and benefits.'
+  examples:
+  - Was the second hotel charge reversed after the dispute was raised?
+  - Was a replacement card issued, and when?
+  answers: [FACT]
+  holds:
+  - transactions, authorizations and pending holds
+  - payments, fees, credits and disputes
+  - account and card status, restrictions and holds
+  - credit and spending limits
+  - case and workflow records on the account
+  does_not_hold:
+  - what the customer was told on a call or in writing
+  - procedures, guidance or policies
+  - the contents of documents the customer sent
+- service_id: documents.cfr_procedures
+  version: '1'
+  kind: DOCUMENT_SEARCH
+  status: AVAILABLE
+  description: 'The CFR operating procedures: how a process should work, its steps and its timelines.'
+  examples:
+  - How many days does the dispute process allow before a provisional credit?
+  answers: [RULE]
+  holds:
+  - how a credit and fraud risk process should run, step by step
+  - criteria, thresholds and timelines of internal reviews
+  - escalation and exception handling
+  does_not_hold:
+  - what happened on this account
+  - what a customer-facing agent should say
+- service_id: documents.chc
+  version: '1'
+  kind: DOCUMENT_SEARCH
+  status: AVAILABLE
+  description: 'Servicing guidance: what an agent should tell the customer or do for them.'
+  examples:
+  - What should an agent tell a customer who asks for a fee waiver?
+  answers: [RULE]
+  holds:
+  - what an agent should tell a customer, or do for them
+  - customer-facing processes, channels and their requirements
+  - product features and servicing reference information
+  does_not_hold:
+  - what happened on this account
+  - internal risk criteria
+- service_id: documents.amex_policies
+  version: '1'
+  kind: DOCUMENT_SEARCH
+  status: NOT_AVAILABLE
+  description: 'Compliance policies: what the rules require.'
+  examples:
+  - What must be disclosed before a balance transfer is set up?
+  answers: [RULE]
+  holds:
+  - what compliance policies require
+  does_not_hold:
+  - procedure steps
+  - what happened on this account
+- service_id: historical_calls
+  version: '1'
+  kind: HISTORICAL_CALLS
+  status: NOT_AVAILABLE
+  description: The customer's earlier calls in the last 6 months, not counting the call that raised the case.
+  examples:
+  - Did the customer call earlier about the same charge?
+  answers: [FACT]
+  holds:
+  - the customer's earlier calls in the last 6 months, and what was asked and said on them
+  does_not_hold:
+  - the call that raised the case
+  - letters, emails and other written contact
+- service_id: correspondence
+  version: '1'
+  kind: CORRESPONDENCE
+  status: NOT_AVAILABLE
+  description: 'Letters and documents sent to or received from the customer: their type, dates and delivery.'
+  examples:
+  - Was a letter about the dispute outcome sent, and was it delivered?
+  answers: [FACT]
+  holds:
+  - letters and emails sent to the customer, with their type, dates and delivery
+  - documents received from the customer, and when
+  does_not_hold:
+  - portal logs, upload errors or file sizes
+  - phone calls

@@ -47,7 +47,7 @@ class FakeDb:
 
 
 def _run(*refs: str, traceparent: str | None = None) -> cases.CaseRun:
-    row = cases.CaseRow("run-1", "SYN11", "cfr-v2-phase-i", "cfr-v2-phase-i@abc", "batch", "PLAN_READY", AT, AT)
+    row = cases.CaseRow("run-1", "SYN11", "cfr-v2-phase-j", "cfr-v2-phase-j@abc", "batch", "PLAN_READY", AT, AT)
     stage = cases.StageResult("c02.pass2", "pass2-1", "SUCCEEDED", None, refs, AT)
     job = cases.WorkflowJob("SUCCEEDED", 1, 3, None, None, cases.trace_id(traceparent), AT)
     return cases.CaseRun(row, (cases.Event("ADMITTED", AT, {}),), (stage,), job)
@@ -91,7 +91,7 @@ def test_grafana_links_open_the_runs_trace_and_logs():
 def test_releases_come_from_the_registry_and_the_database(tmp_path):
     releases, error = cases.read_releases(REPO / "registry", None)
     assert error is None
-    phase_e = next(r for r in releases if r.release_id == "cfr-v2-phase-i")
+    phase_e = next(r for r in releases if r.release_id == "cfr-v2-phase-j")
     assert phase_e.manifest is not None and phase_e.mismatches == []  # it matches this code
     phase_b = next(r for r in releases if r.release_id == "cfr-v2-phase-b")
     assert phase_b.mismatches  # older stage versions
@@ -114,7 +114,7 @@ def test_releases_come_from_the_registry_and_the_database(tmp_path):
 @pytest.fixture
 def client(tmp_path):
     env = dict(os.environ) | {
-        "CFR_RELEASE_ID": "cfr-v2-phase-i",
+        "CFR_RELEASE_ID": "cfr-v2-phase-j",
         "CFR_STATE_DATABASE_URL": "postgresql://x@127.0.0.1:1/x",
     }
     app = create_app(ConsoleSettings(repo_root=REPO, workspace=tmp_path, env=env))
@@ -127,7 +127,7 @@ def test_the_pages_say_when_the_database_is_down(client):
     assert 'value="SYN"' in page.text and 'name="state" value="ROUTING" checked' in page.text
     releases = client.get("/releases")
     assert releases.status_code == 200 and "Can't read the state database" in releases.text
-    assert 'id="cfr-v2-phase-i"' in releases.text and "New cases use it" in releases.text
+    assert 'id="cfr-v2-phase-j"' in releases.text and "New cases use it" in releases.text
     assert "Matches this code" in releases.text and "this code runs pass1-2" in releases.text  # an older release
     assert client.get("/cases/run-1").status_code == 503
 
@@ -196,7 +196,7 @@ RESULTS = {
 
 
 def fake_case(traceparent: str | None = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01") -> cases.CaseRun:
-    row = cases.CaseRow("run-1", "SYN11", "cfr-v2-phase-i", "cfr-v2-phase-i@abc", "batch", "PLAN_READY", AT, AT)
+    row = cases.CaseRow("run-1", "SYN11", "cfr-v2-phase-j", "cfr-v2-phase-j@abc", "batch", "PLAN_READY", AT, AT)
     stages = tuple(
         cases.StageResult(task, "v1", "SUCCEEDED", None, (f"sha256:{n:064x}",), AT) for n, task in enumerate(RESULTS)
     )
@@ -298,6 +298,7 @@ def test_the_case_page_shows_c05s_points_and_plan(client, monkeypatch):
         '<span class="mono">structured_data</span> <span class="badge">Not connected yet</span>',
         'Added by the controller: <span class="mono">coverage.case</span>.',
         "BUDGET-WARNING",
+        "Then one conduct check (not built yet).",
     ):
         assert text in page, text
     # each point is its own accordion: closed, its id and services with the question as a preview
@@ -309,6 +310,23 @@ def test_the_case_page_shows_c05s_points_and_plan(client, monkeypatch):
     assert [b.claim_id for b in plan.branches] == ["c1", None]  # the case-level check last
     assert [p["point_id"] for p in plan.branches[1].points] == ["v2"]
     assert cases.plan_view({"c05.planning": {"placeholder": True}}) is None
+    shared = {
+        "c05.planning": {
+            "plan": {
+                "nodes": [
+                    {"node_id": "retrieve.c1.documents.chc", "kind": "RETRIEVAL", "claim_id": "c1"},
+                    {"node_id": "coverage.c2", "kind": "COVERAGE", "claim_id": "c2"},
+                ]
+            }
+        },
+        "c05.verification": {"points": [{"point_id": "v1", "claim_id": "c1", "shared_with": ["c2"]}]},
+    }
+    shared["c05.planning"]["plan"]["nodes"][0]["point_ids"] = ["v1"]
+    branches = {b.claim_id: b for b in cases.plan_view(shared).branches}
+    # ... and so does its retrieval, which runs once under the claim that owns it
+    assert [n["node_id"] for n in branches["c2"].retrievals] == ["retrieve.c1.documents.chc"]
+    by_claim = {c: [p["point_id"] for p in b.points] for c, b in branches.items()}
+    assert by_claim == {"c1": ["v1"], "c2": ["v1"]}  # a shared point shows under each claim it serves
 
 
 def test_the_long_parts_of_a_result_are_accordions_closed_by_default(client, monkeypatch):
@@ -374,7 +392,7 @@ def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     shutil.copytree(REPO / "registry", root / "registry")
     (root / ".env").write_text("# settings\nexport CFR_RELEASE_ID=cfr-v2-phase-b  # old\nCFR_OTHER=1\n")
-    snapshot = ReleaseRegistry(root / "registry").load("cfr-v2-phase-i").procedure_snapshot
+    snapshot = ReleaseRegistry(root / "registry").load("cfr-v2-phase-j").procedure_snapshot
     monkeypatch.setattr(cases, "procedure_store_problem", lambda ref, env: None if ref == snapshot else "no store")
     return root
 
@@ -385,26 +403,26 @@ def test_a_ready_release_can_be_made_current(repo, monkeypatch):
     app = create_app(settings)
     client = TestClient(app, base_url="http://127.0.0.1:8765")
     page = client.get("/releases").text
-    assert '<form method="post" action="/releases/cfr-v2-phase-i/current"' in page
+    assert '<form method="post" action="/releases/cfr-v2-phase-j/current"' in page
     assert "Can't be made current: its stage versions don&#39;t match this code" in page  # phase-b
     assert 'action="/releases/cfr-v2-phase-b/current"' not in page
 
-    assert client.post("/releases/cfr-v2-phase-i/current").status_code == 403  # no CSRF token
-    sent = client.post("/releases/cfr-v2-phase-i/current", data={"csrf": app.state.csrf}, follow_redirects=False)
-    assert sent.status_code == 303 and sent.headers["location"] == "/releases#cfr-v2-phase-i"
-    assert (repo / ".env").read_text() == "# settings\nexport CFR_RELEASE_ID=cfr-v2-phase-i\nCFR_OTHER=1\n"
-    assert settings.release_id == "cfr-v2-phase-i" and app.state.runner.env["CFR_RELEASE_ID"] == "cfr-v2-phase-i"
+    assert client.post("/releases/cfr-v2-phase-j/current").status_code == 403  # no CSRF token
+    sent = client.post("/releases/cfr-v2-phase-j/current", data={"csrf": app.state.csrf}, follow_redirects=False)
+    assert sent.status_code == 303 and sent.headers["location"] == "/releases#cfr-v2-phase-j"
+    assert (repo / ".env").read_text() == "# settings\nexport CFR_RELEASE_ID=cfr-v2-phase-j\nCFR_OTHER=1\n"
+    assert settings.release_id == "cfr-v2-phase-j" and app.state.runner.env["CFR_RELEASE_ID"] == "cfr-v2-phase-j"
     assert "New cases use it" in client.get("/releases").text
 
     refused = client.post("/releases/cfr-v2-phase-b/current", data={"csrf": app.state.csrf})
     assert refused.status_code == 409 and "don't match this code" in refused.json()["detail"]
     assert client.post("/releases/nope/current", data={"csrf": app.state.csrf}).status_code == 404
-    assert "CFR_RELEASE_ID=cfr-v2-phase-i" in (repo / ".env").read_text()  # unchanged by the refusals
+    assert "CFR_RELEASE_ID=cfr-v2-phase-j" in (repo / ".env").read_text()  # unchanged by the refusals
 
 
 def test_a_release_whose_snapshot_has_no_store_is_not_made_current(repo):
     releases, _ = cases.read_releases(repo / "registry", None)
-    phase_i = next(r for r in releases if r.release_id == "cfr-v2-phase-i")
+    phase_i = next(r for r in releases if r.release_id == "cfr-v2-phase-j")
     assert cases.blockers(phase_i, repo, {}) == []
     missing = "no store cfr_procedures_9fa877e86ea9 for snapshot …: import its folder"
     assert cases.blockers(phase_i, repo, {}, store_problem=lambda ref: missing) == [
@@ -432,26 +450,26 @@ def test_a_new_release_is_written_from_the_releases_page(repo, monkeypatch):
     snapshot = "sha256:" + "b" * 64
     page = client.get(f"/releases?snapshot={snapshot}").text
     assert 'id="new-release"' in page and f'value="{snapshot}"' in page  # from a finished build's next step
-    verticals = ReleaseRegistry(repo / "registry").load("cfr-v2-phase-i").routing_verticals
+    verticals = ReleaseRegistry(repo / "registry").load("cfr-v2-phase-j").routing_verticals
     form = {
         "csrf": app.state.csrf,
-        "base": "cfr-v2-phase-i",
-        "release_id": "cfr-v2-phase-j",
+        "base": "cfr-v2-phase-j",
+        "release_id": "cfr-v2-phase-k",
         "procedure_snapshot": "__other__",
         "procedure_snapshot_other": snapshot,
         "routing_verticals": verticals,
     }
     sent = client.post("/releases/new", data=form, follow_redirects=False)
-    assert sent.status_code == 303 and sent.headers["location"].startswith("/releases?written=cfr-v2-phase-j&base=")
-    assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-j").procedure_snapshot == snapshot
+    assert sent.status_code == 303 and sent.headers["location"].startswith("/releases?written=cfr-v2-phase-k&base=")
+    assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-k").procedure_snapshot == snapshot
     shown = client.get(sent.headers["location"]).text
-    assert 'Wrote <span class="mono">registry/releases/cfr-v2-phase-j.yaml</span>' in shown
-    assert "procedure_snapshot" in shown and "git add registry/releases/cfr-v2-phase-j.yaml" in shown
+    assert 'Wrote <span class="mono">registry/releases/cfr-v2-phase-k.yaml</span>' in shown
+    assert "procedure_snapshot" in shown and "git add registry/releases/cfr-v2-phase-k.yaml" in shown
     # its snapshot has no store here, so it can't be made current yet
     assert "Can&#39;t be made current" in shown or "Can't be made current" in shown
 
     again = client.post("/releases/new", data=form)
-    assert again.status_code == 422 and "cfr-v2-phase-j already exists" in again.text
+    assert again.status_code == 422 and "cfr-v2-phase-k already exists" in again.text
     assert f'value="{snapshot}"' in again.text  # the typed ref is kept
     assert client.post("/releases/new", data={k: v for k, v in form.items() if k != "csrf"}).status_code == 403
 
@@ -588,7 +606,7 @@ class ListDb:
 
 def _listed(n: int, claims: int) -> tuple:
     refs = (f"sha256:{n:064x}", None, None)
-    return (f"run-{n}", f"SYN{n}", "cfr-v2-phase-i", "cfr-v2-phase-i@abc", "batch", "PLAN_READY", AT, AT, *refs)
+    return (f"run-{n}", f"SYN{n}", "cfr-v2-phase-j", "cfr-v2-phase-j@abc", "batch", "PLAN_READY", AT, AT, *refs)
 
 
 def test_the_list_pages_in_sql_until_a_result_filter_is_on(tmp_path):
@@ -601,12 +619,12 @@ def test_the_list_pages_in_sql_until_a_result_filter_is_on(tmp_path):
     )  # 20 not read yet
     db = ListDb(rows)
 
-    page = cases.list_cases(db, release="cfr-v2-phase-i", filters=cases.CaseFilters(), facts=index)
+    page = cases.list_cases(db, release="cfr-v2-phase-j", filters=cases.CaseFilters(), facts=index)
     assert db.params["limit"] == cases.PAGE_ROWS + 1 and len(page.rows) == cases.PAGE_ROWS and page.more
     assert page.rows[0].claims == 1  # the column, from the index
 
     two = cases.CaseFilters.parse({"claims_min": "2", "claims_max": "2"})
-    page = cases.list_cases(db, release="cfr-v2-phase-i", filters=two, facts=index)
+    page = cases.list_cases(db, release="cfr-v2-phase-j", filters=two, facts=index)
     assert db.params["limit"] is None and db.params["offset"] == 0  # every run, filtered and paged here
     assert [r.claims for r in page.rows] == [2] * 25 and not page.more
     assert page.unindexed == 20
@@ -637,7 +655,7 @@ def test_the_pager_keeps_both_chevrons_and_disables_the_one_at_an_end(client, mo
     from datetime import UTC, datetime
 
     at = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
-    row = cases.CaseRow("run-1", "SYN1", "cfr-v2-phase-i", "x", "batch", "PLAN_READY", at, at, claims=2)
+    row = cases.CaseRow("run-1", "SYN1", "cfr-v2-phase-j", "x", "batch", "PLAN_READY", at, at, claims=2)
     monkeypatch.setattr(cases, "list_cases", lambda db, **kw: cases.CasePage([row], True))
     first = client.get("/cases?release=").text
     assert "Case runs 1–1" in first
@@ -756,3 +774,21 @@ def test_button_labels_are_title_case_and_assets_carry_a_version(tmp_path):
     first = asset_version(tmp_path)
     (tmp_path / "console.css").write_text("a{color:red}")
     assert asset_version(tmp_path) != first and len(first) == 10
+
+
+def test_a_shared_point_is_listed_under_every_claim_it_serves(client, monkeypatch):
+    """LDR-0052 C5: a point merged across claims shows under each claim, as its point_ids say."""
+    client.app.state.store = InMemoryArtifactStore()
+    shared = {
+        **C05_VERIFICATION,
+        "claims": [
+            {"claim_id": "c1", "outcome": "VERIFIED", "vertical_id": "HOLD", "point_ids": ["v1"]},
+            {"claim_id": "c2", "outcome": "VERIFIED", "vertical_id": "RLA", "point_ids": ["v1"]},
+        ],
+        "points": [{**C05_VERIFICATION["points"][0], "shared_with": ["c2"]}, C05_VERIFICATION["points"][1]],
+    }
+    monkeypatch.setitem(RESULTS, "c05.verification", shared)
+    serve_fake_case(monkeypatch, fake_case(), withheld="none")
+    page = client.get("/cases/run-1").text
+    assert page.count('<span class="mono">v1</span>') == 2
+    assert page.count('<span class="muted">1 point</span>') == 3  # c1, c2 (sharing v1), and the case level's v2

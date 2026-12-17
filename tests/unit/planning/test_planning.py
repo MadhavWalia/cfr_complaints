@@ -15,6 +15,7 @@ from cfr_v2.contracts import (
     PlanRevisionTrigger,
     ReleaseManifest,
     RoutingResult,
+    VerificationIssue,
     VerificationScope,
     VerificationSet,
 )
@@ -86,9 +87,7 @@ def test_the_template_plans_each_verified_claim_and_the_case(verification):
         "critique.c3",
         "retrieve.case.historical_calls",
         "retrieve.case.structured_data",
-        "coverage.case",
-        "assess.case",
-        "critique.case",
+        "conduct.case",  # the case-level branch: one conduct check (LDR-0052 §6)
         "reconcile",
         "aggregate",
         "publication_check",
@@ -106,8 +105,13 @@ def test_the_template_plans_each_verified_claim_and_the_case(verification):
         "evidence-services-1",
     )
     order = plan.topological_order()
-    assert order.index("critique.case") < order.index("reconcile") < order.index("publication_check")
-    assert nodes["coverage.case"].scope is VerificationScope.CASE and nodes["coverage.case"].claim_id is None
+    assert order.index("conduct.case") < order.index("reconcile") < order.index("publication_check")
+    assert nodes["conduct.case"].scope is VerificationScope.CASE and nodes["conduct.case"].claim_id is None
+    assert nodes["conduct.case"].capability_id == "c09.case_conduct"
+    assert {e.upstream for e in plan.edges if e.downstream == "conduct.case"} == {
+        "retrieve.case.historical_calls",
+        "retrieve.case.structured_data",
+    }
     assert (
         nodes["coverage.c1"].capability_id == "c08.coverage" and nodes["coverage.c1"].capability_version == "reserved"
     )
@@ -143,6 +147,47 @@ def test_a_verified_claim_without_points_keeps_its_branch(verification):
     assert validate(
         plan, claim_set_hash=CLAIM_SET.claim_set_hash, routing_ref=ROUTING_REF, verification=bare, registry=REGISTRY
     )[1].valid
+
+
+def _shared(verification) -> VerificationSet:
+    """c1's v1 shared with c3, as a merge across claims leaves it (LDR-0052 §5.4 C5)."""
+    claims = tuple(
+        c.model_copy(update={"point_ids": (*c.point_ids, "v1")}) if c.claim_id == "c3" else c
+        for c in verification.claims
+    )
+    points = tuple(
+        p.model_copy(update={"shared_with": ("c3",)}) if p.point_id == "v1" else p for p in verification.points
+    )
+    return VerificationSet.model_validate({**verification.model_dump(), "claims": claims, "points": points})
+
+
+def test_a_shared_point_is_retrieved_once_and_feeds_each_claims_coverage(verification):
+    shared = _shared(verification)
+    plan = _plan(shared)
+    serving = [n.node_id for n in plan.nodes if "v1" in n.point_ids]
+    assert serving == ["retrieve.c1.structured_data", "retrieve.c1.documents.cfr_procedures"]  # not again for c3
+    into_c3 = {e.upstream for e in plan.edges if e.downstream == "coverage.c3"}
+    assert {"retrieve.c1.structured_data", "retrieve.c1.documents.cfr_procedures"} <= into_c3
+    assert len(plan.edges) == len(set(plan.edges))
+    assert _check(plan, shared)[1].valid
+
+
+def test_a_shared_point_left_unwired_is_invalid(verification):
+    shared = _shared(verification)
+    plan = _plan(shared)
+    cut = plan.model_copy(
+        update={"edges": tuple(e for e in plan.edges if not (e.downstream == "coverage.c3" and ".c1." in e.upstream))}
+    )
+    report = _check(ExecutionPlan.model_validate(cut.model_dump()), shared)[1]
+    assert not report.valid
+    assert [(i.code, i.node_id) for i in report.issues] == [(PlanIssue.SHARED_POINT_UNWIRED, "coverage.c3")]
+
+
+def test_a_verification_made_with_other_services_is_refused(verification):
+    other = verification.model_copy(update={"evidence_services_version": "evidence-services-0"})
+    report = _check(_plan(verification), other)[1]
+    assert not report.valid
+    assert [i.code for i in report.issues] == [PlanIssue.SERVICES_VERSION_MISMATCH]
 
 
 def test_a_case_with_nothing_to_investigate_still_gets_its_closing_stages(verification):
@@ -240,10 +285,45 @@ def test_node_level_issues_name_the_node(verification):
 
 def test_budget_is_a_warning_and_off_without_limits(verification):
     plan = _plan(verification)
-    assert _check(plan, verification)[1].warnings == ()
+
+    def budget_warnings(report):
+        return [w for w in report.warnings if w.code == PlanIssue.OVER_BUDGET]
+
+    assert budget_warnings(_check(plan, verification)[1]) == []
     _, report = _check(plan, verification, budget=Budget(runnable_retrievals=0, model_calls=1), model_calls=3)
-    assert report.valid and [w.code for w in report.warnings] == ["OVER_BUDGET", "OVER_BUDGET"]
-    assert report.warnings[0].message == "1 runnable retrievals, limit 0"
+    assert report.valid and len(budget_warnings(report)) == 2
+    assert budget_warnings(report)[0].message == "1 runnable retrievals, limit 0"
+
+
+def test_points_no_running_service_can_answer_are_warned_of_per_branch(verification):
+    """LDR-0052 §6: counts and ids only; CORE ones again on their own. The plan stays valid."""
+    report = _check(_plan(verification), verification)[1]
+    assert report.valid
+    found = [(w.code, w.message, w.node_id) for w in report.warnings]
+    assert found == [
+        (PlanIssue.UNANSWERABLE_POINTS, "c1: no connected service can answer 1 of 2 points", "coverage.c1"),
+        (PlanIssue.CORE_UNANSWERABLE, "c1: CORE points among them: v2", "coverage.c1"),
+        (PlanIssue.UNANSWERABLE_POINTS, "c3: no connected service can answer 1 of 1 points", "coverage.c3"),
+        (PlanIssue.CORE_UNANSWERABLE, "c3: CORE points among them: v3", "coverage.c3"),
+        (PlanIssue.UNANSWERABLE_POINTS, "case: no connected service can answer 2 of 2 points", "conduct.case"),
+        (PlanIssue.CORE_UNANSWERABLE, "case: CORE points among them: v4, v5", "conduct.case"),
+    ]
+    assert "STATEMENT" not in " ".join(w.message for w in report.warnings)
+
+
+def test_a_missing_case_conduct_check_is_injected(verification):
+    plan = _plan(verification)
+    cut = plan.model_copy(
+        update={
+            "nodes": tuple(n for n in plan.nodes if n.node_id != "conduct.case"),
+            "edges": tuple(e for e in plan.edges if "conduct.case" not in (e.upstream, e.downstream)),
+        }
+    )
+    checked, report = _check(ExecutionPlan.model_validate(cut.model_dump()), verification)
+    assert report.valid and report.injected_node_ids == ("conduct.case",)
+    edges = {(e.upstream, e.downstream) for e in checked.edges}
+    assert ("conduct.case", "reconcile") in edges and ("retrieve.case.structured_data", "conduct.case") in edges
+    assert not any(n.node_id.startswith(("coverage.case", "critique.case")) for n in checked.nodes)
 
 
 def test_lookback_is_a_setting():
@@ -329,4 +409,68 @@ def test_a_release_without_c05_pins_cannot_verify_or_plan():
 def test_c05_runs_last_as_two_stages_under_planning():
     ids = [s.logical_task_id for s in STAGES]
     assert ids[-2:] == ["c05.verification", "c05.planning"] and {s.state for s in STAGES[-2:]} == {"PLANNING"}
-    assert (VERIFY.program_version, PLAN.program_version) == ("verify-1", "plan-1")
+    assert (VERIFY.program_version, PLAN.program_version) == ("verify-2", "plan-2")
+
+
+def test_the_verification_stage_reads_the_baseline_pass_2_used(loop):
+    """LDR-0052 §4.1: the claim's products come from the baseline Pass 2 used, so a case with one
+    is shown more (another pack hash) than the same case without."""
+    from tests.unit.verification.test_context import BASELINE
+
+    store = InMemoryArtifactStore()
+    verticals = _put(store, DOCUMENT.encode())
+    routing = _put(
+        store, ROUTING.model_copy(update={"procedures_ref": "sha256:" + "f" * 64}).model_dump_json().encode()
+    )
+    manifest = _manifest(routing_verticals=verticals, evidence_services="evidence-services-1")
+    resources = PinnedVerification(store, lambda ref: manifest, lambda v: REGISTRY, passages=lambda ref: PASSAGES)
+    verify = make_verification_handler(store, gateway_lm(FakeModelClient(responder=_reply), "m"), resources, loop=loop)
+
+    def packs(claim_set) -> list[str]:
+        claims = _put(store, claim_set.model_dump_json().encode())
+        out = verify(StageInput("run-9", VERIFY, "req", ("pass1", claims, "selection", routing), "t", "m@1"))
+        return [p.sha256 for p in VerificationSet.model_validate_json(out.content).context_packs]
+
+    baseline = _put(store, BASELINE.model_dump_json().encode())
+    without, with_baseline = packs(CLAIM_SET), packs(CLAIM_SET.model_copy(update={"baseline_profile_ref": baseline}))
+    assert len(without) == len(with_baseline) == 3 and without != with_baseline
+
+
+def test_an_unreadable_baseline_is_logged_and_verification_goes_on(loop, caplog):
+    store = InMemoryArtifactStore()
+    verticals = _put(store, DOCUMENT.encode())
+    routing = _put(
+        store, ROUTING.model_copy(update={"procedures_ref": "sha256:" + "f" * 64}).model_dump_json().encode()
+    )
+    gone = "sha256:" + "9" * 64
+    claims = _put(store, CLAIM_SET.model_copy(update={"baseline_profile_ref": gone}).model_dump_json().encode())
+    manifest = _manifest(routing_verticals=verticals, evidence_services="evidence-services-1")
+    resources = PinnedVerification(store, lambda ref: manifest, lambda v: REGISTRY, passages=lambda ref: PASSAGES)
+    verify = make_verification_handler(store, gateway_lm(FakeModelClient(responder=_reply), "m"), resources, loop=loop)
+    with caplog.at_level(logging.WARNING):
+        out = verify(StageInput("run-9", VERIFY, "req", ("pass1", claims, "selection", routing), "t", "m@1"))
+    found = VerificationSet.model_validate_json(out.content)
+    assert len(found.context_packs) == 3
+    assert (found.findings[0].issue, found.findings[0].ref) == (VerificationIssue.BASELINE_UNREADABLE, gone)
+    assert gone in caplog.text and "verifying without it" in caplog.text and "STATEMENT" not in caplog.text
+
+
+def test_a_storage_error_on_the_baseline_is_raised_so_the_run_is_retried(loop):
+    """Only a baseline that is gone or invalid is skipped: a passing outage must not leave a case
+    verified for good with less than the others were."""
+
+    class Outage(InMemoryArtifactStore):
+        def get(self, ref, **kw):
+            if ref == down:
+                raise ConnectionError("storage is down")
+            return super().get(ref, **kw)
+
+    store, down = Outage(), "sha256:" + "9" * 64
+    verticals = _put(store, DOCUMENT.encode())
+    routing = _put(store, ROUTING.model_dump_json().encode())
+    claims = _put(store, CLAIM_SET.model_copy(update={"baseline_profile_ref": down}).model_dump_json().encode())
+    manifest = _manifest(routing_verticals=verticals, evidence_services="evidence-services-1")
+    resources = PinnedVerification(store, lambda ref: manifest, lambda v: REGISTRY, passages=lambda ref: PASSAGES)
+    verify = make_verification_handler(store, gateway_lm(FakeModelClient(responder=_reply), "m"), resources, loop=loop)
+    with pytest.raises(ConnectionError):
+        verify(StageInput("run-9", VERIFY, "req", ("pass1", claims, "selection", routing), "t", "m@1"))

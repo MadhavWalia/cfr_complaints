@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from cfr_v2.contracts import (
+    BaselineProfile,
     CaseLevelItem,
     CaseLevelReason,
     ClaimRouting,
@@ -30,6 +31,8 @@ from cfr_v2.contracts import (
     RoutingResult,
     ServiceKind,
 )
+
+from .context import ContextPack, case_facts, case_pack, claim_facts, claim_pack
 
 SERVICE_KIND = {
     ServiceKind.STRUCTURED_DATA: "records",
@@ -165,6 +168,7 @@ class ClaimCall:
     origin_ids: tuple[str, ...]  # its allegations, then its linked requests and statements
     linked: tuple[str, ...]  # its linked requests and statements: each needs a point
     inputs: dict[str, str] = field(default_factory=dict)
+    pack: ContextPack | None = None  # LDR-0052 §4.1: what verify-2 is shown, hashed on the set
 
     @property
     def section_ids(self) -> tuple[str, ...]:
@@ -175,6 +179,7 @@ class ClaimCall:
 class CaseCall:
     items: tuple[CaseLevelItem, ...]
     inputs: dict[str, str] = field(default_factory=dict)
+    pack: ContextPack | None = None
 
     @property
     def origin_ids(self) -> tuple[str, ...]:
@@ -187,7 +192,11 @@ def claim_call(
     vertical_part: str,
     sections: Mapping[SectionKey, SectionText],
     services: str,
+    *,
+    baseline: BaselineProfile | None = None,
+    catalogue: str | None = None,
 ) -> ClaimCall:
+    """``services`` is verify-1's list; ``catalogue`` (the services with what they hold) goes in the pack."""
     claim = claim_set.claim(routing.claim_id)
     if claim is None:
         raise KeyError(routing.claim_id)
@@ -239,6 +248,9 @@ def claim_call(
         "sections": json.dumps(shown, ensure_ascii=False),
         "services": services,
     }
+    facts = claim_facts(
+        claim, claim_set, baseline, vertical_id=vertical_id, section_titles=[s["section"] for s in shown], linked=linked
+    )
     return ClaimCall(
         claim,
         vertical_id,
@@ -246,10 +258,18 @@ def claim_call(
         (*claim.allegation_ids, *linked),
         linked,
         inputs,
+        claim_pack(claim.claim_id, inputs, facts, catalogue or services),
     )
 
 
-def case_call(claim_set: ClaimSetRevision, items: Sequence[CaseLevelItem], services: str) -> CaseCall:
+def case_call(
+    claim_set: ClaimSetRevision,
+    items: Sequence[CaseLevelItem],
+    services: str,
+    *,
+    baseline: BaselineProfile | None = None,
+    catalogue: str | None = None,
+) -> CaseCall:
     statements = {c.claim_id: c.statement for c in claim_set.claims}
     rows = []
     for item in items:
@@ -262,7 +282,8 @@ def case_call(claim_set: ClaimSetRevision, items: Sequence[CaseLevelItem], servi
         "items": json.dumps(rows, ensure_ascii=False),
         "services": services,
     }
-    return CaseCall(tuple(items), inputs)
+    facts = case_facts(claim_set, baseline, [i.origin for i in items])
+    return CaseCall(tuple(items), inputs, case_pack(inputs, facts, catalogue or services))
 
 
 def _day(value) -> str | None:

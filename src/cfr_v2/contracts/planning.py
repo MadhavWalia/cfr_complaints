@@ -22,6 +22,7 @@ class TaskKind(StrEnum):
     RECONCILIATION = "RECONCILIATION"
     AGGREGATION = "AGGREGATION"
     PUBLICATION_CHECK = "PUBLICATION_CHECK"
+    CASE_CONDUCT = "CASE_CONDUCT"  # the case-level branch's one check, in place of coverage to critique (LDR-0052 §6)
 
 
 MANDATORY_TASK_KINDS: frozenset[TaskKind] = frozenset(
@@ -38,6 +39,7 @@ RESERVED_CAPABILITIES: dict[TaskKind, str] = {
     TaskKind.RECONCILIATION: "c11.reconciliation",
     TaskKind.AGGREGATION: "c12.aggregation",
     TaskKind.PUBLICATION_CHECK: "c13.publication_check",
+    TaskKind.CASE_CONDUCT: "c09.case_conduct",
 }
 
 
@@ -172,6 +174,11 @@ class PlanIssue(StrEnum):
     RUNNABLE_MISMATCH = "RUNNABLE_MISMATCH"
     MANDATORY_MISSING = "MANDATORY_MISSING"  # injected by the controller, not invalid
     OVER_BUDGET = "OVER_BUDGET"  # a warning until real runs set the limits (OQ-08)
+    # LDR-0052 §6
+    SERVICES_VERSION_MISMATCH = "SERVICES_VERSION_MISMATCH"  # verification and plan pin other services: invalid
+    UNANSWERABLE_POINTS = "UNANSWERABLE_POINTS"  # a warning: points no runnable service can answer
+    CORE_UNANSWERABLE = "CORE_UNANSWERABLE"  # a warning: a CORE point among them
+    SHARED_POINT_UNWIRED = "SHARED_POINT_UNWIRED"  # a shared point's retrieval doesn't reach another claim's coverage
 
 
 class ValidationIssue(Contract):

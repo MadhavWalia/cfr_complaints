@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from cfr_v2.contracts import ServiceKind, ServiceStatus
+from cfr_v2.contracts import AnswerKind, ServiceKind, ServiceStatus
 from cfr_v2.registry.evidence_services import EvidenceServiceError, load_services, main, path_for, versions
 from cfr_v2.registry.manifests import DEFAULT_REGISTRY_DIR, ManifestError, ReleaseRegistry
 
@@ -29,6 +29,28 @@ def test_version_1_lists_the_six_services_and_only_cfr_procedures_is_connected()
     ]
     assert {s.kind for s in registry.services} == set(ServiceKind)
     assert all(s.examples for s in registry.services)
+
+
+def test_version_3_adds_the_catalogue_and_keeps_version_2s_services():
+    """LDR-0052 §4.6: every service says which answers it gives, what it holds and what it doesn't."""
+    two, three = load_services("evidence-services-2", REGISTRY_DIR), load_services("evidence-services-3", REGISTRY_DIR)
+    unchanged = ("service_id", "version", "kind", "status", "description", "examples")
+    assert [s.model_dump(include=set(unchanged)) for s in three.services] == [
+        s.model_dump(include=set(unchanged)) for s in two.services
+    ]
+    assert all(s.answers and s.holds and s.does_not_hold for s in three.services)
+    by_kind = {s.service_id: set(s.answers) for s in three.services}
+    assert {i for i, a in by_kind.items() if a == {AnswerKind.RULE}} == {
+        "documents.cfr_procedures",
+        "documents.chc",
+        "documents.amex_policies",
+    }
+    assert {i for i, a in by_kind.items() if a == {AnswerKind.FACT}} == {
+        "structured_data",
+        "historical_calls",
+        "correspondence",
+    }
+    assert not any(s.answers for s in two.services)  # earlier versions: any answer kind
 
 
 def test_unknown_version_and_mismatched_name_are_errors(tmp_path):

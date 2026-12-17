@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -239,12 +240,18 @@ def test_a_claim_call_sees_its_claim_vertical_and_sections_and_no_accounts():
 
 
 def _point(**kw):
+    """A verify-2 point as the model answers it; ``search_query`` is shorthand for a search."""
+    query = kw.pop("search_query", None)
     return {
+        "check_kind": "DONE",
+        "answer_kind": "FACT",
         "question": "Was it done?",
         "proposition": None,
         "origins": ["r1"],
         "services": ["structured_data"],
-        "search_query": None,
+        "expected_evidence": "the account's records",
+        "search": {"query": query, "low_level_keywords": [], "high_level_keywords": []} if query else None,
+        "priority": "CORE",
         "sections": [],
         **kw,
     }
@@ -255,7 +262,9 @@ def test_checks_remove_what_is_unknown_and_record_it():
         [
             _point(services=["nope", "structured_data"], origins=["r1", "x9"], sections=["p1", "p7"]),
             _point(services=["documents.cfr_procedures"], origins=["s1"]),  # no query: the service goes
-            _point(services=["documents.cfr_procedures"], search_query="  hold period  ", origins=["a1"]),
+            _point(
+                services=["documents.cfr_procedures"], search_query="  hold period  ", origins=["a1"], sections=["p2"]
+            ),
             _point(search_query="a query with no store"),
             _point(question="  "),
         ],
@@ -264,14 +273,15 @@ def test_checks_remove_what_is_unknown_and_record_it():
         section_ids=("p1", "p2"),
         must_cover=("r1", "s1"),
     )
-    assert [(p["origins"], p["services"], p["sections"], p["search_query"]) for p in checked.points] == [
-        (("r1",), ("structured_data",), ("p1",), None),
-        (("a1",), ("documents.cfr_procedures",), (), "hold period"),
+    assert [(p["origins"], p["services"], p["sections"], p["search"]) for p in checked.points] == [
+        (("r1",), ("structured_data",), (), None),  # p1 dropped: no procedure search would use it (C4)
+        (("a1",), ("documents.cfr_procedures",), ("p2",), {"query": "hold period"}),
         (("r1",), ("structured_data",), (), None),
     ]
     assert [(f.issue, f.ref) for f in checked.findings] == [
         (VerificationIssue.UNKNOWN_SERVICE, "nope"),
         (VerificationIssue.UNKNOWN_ORIGIN, "x9"),
+        (VerificationIssue.SECTION_DROPPED, "p1"),
         (VerificationIssue.UNKNOWN_SECTION, "p7"),
         (VerificationIssue.MISSING_QUERY, "documents.cfr_procedures"),
         (VerificationIssue.NOT_COVERED, "s1"),
@@ -282,6 +292,8 @@ def test_checks_remove_what_is_unknown_and_record_it():
 
 
 def _reply(request):
+    if request.task_id in ("c05.review_claim", "c05.review_case"):
+        return {"operations": []}  # every draft point kept
     body = json.dumps(request.inputs) + "".join(m.content for m in request.messages)
     if request.task_id == "c05.verify_case":
         return {"points": [_point(origins=["r2", "r3"], services=["historical_calls"]), _point(origins=["s2"])]}
@@ -310,10 +322,21 @@ async def test_one_case_end_to_end():
     ]
     assert [p.scope for p in found.points].count(VerificationScope.CASE) == 2
     assert found.points[0].services == ("structured_data", "documents.cfr_procedures")
-    assert found.findings == ()
+    # The fake answers DONE for every point: s1's COMMITMENT wants KEPT and s2's FACT wants TRUE (C7).
+    assert [(f.issue, f.ref, f.claim_id) for f in found.findings] == [
+        (VerificationIssue.REQUIRED_CHECK_MISSING, "s1", "c1"),
+        (VerificationIssue.REQUIRED_CHECK_MISSING, "s2", None),
+    ]
     assert found.claims[0].sections_shown == ROUTING.claims[0].sections_seen
-    assert (found.verticals_sha256, found.program_version) == (CATALOG.sha256, "verify-1")
-    assert sorted(r.task_id for r in client.requests) == ["c05.verify_case", "c05.verify_claim", "c05.verify_claim"]
+    assert (found.verticals_sha256, found.program_version) == (CATALOG.sha256, "verify-2")
+    assert sorted(r.task_id for r in client.requests) == [  # each call drafts, then reviews its draft
+        "c05.review_case",
+        "c05.review_claim",
+        "c05.review_claim",
+        "c05.verify_case",
+        "c05.verify_claim",
+        "c05.verify_claim",
+    ]
     for r in client.requests:
         assert r.program_id == "c05.verification" and r.redacted
         sent = r.instructions + json.dumps(r.inputs) + "".join(m.content for m in r.messages)
@@ -379,6 +402,13 @@ async def test_trial_writes_sets_and_a_workbook_that_scores(tmp_path):
     ]
     assert rows[0]["Services"] == "structured_data (not connected)\ndocuments.cfr_procedures"
     assert rows[0]["Sections"] == "P: T2, p. 2" and rows[0]["From"] == "a1 (allegation): TEXT-a1"
+    # verify-2's columns: what settles the point (LDR-0052)
+    assert (rows[0]["Check"], rows[0]["Priority"], rows[0]["Expected evidence"]) == (
+        "DONE (fact)",
+        "CORE",
+        "the account's records",
+    )
+    assert rows[0]["Search query"] == "payment hold period" and rows[0]["Keywords"] is None
     chead = [c.value for c in claims[1]]
     crows = [dict(zip(chead, (c.value for c in r), strict=True)) for r in claims.iter_rows(min_row=2)]
     assert [(r["Claim"], r["Points"]) for r in crows] == [
@@ -387,6 +417,7 @@ async def test_trial_writes_sets_and_a_workbook_that_scores(tmp_path):
         ("Case-level check", 2),
     ]
     assert crows[0]["Linked items"] == "r1 (request): REQ-r1\ns1 (statement): SAID-s1"
+    assert crows[0]["Corrections"] == "A linked item lacks its own check (s1)"
     assert "r2 (request): REQ-r2 [from a claim no vertical reviews]" in crows[2]["Linked items"]
 
     # A reviewer's answers.
@@ -417,3 +448,101 @@ async def test_trial_writes_sets_and_a_workbook_that_scores(tmp_path):
     assert sizes["All claims"][1:] == (2, 1.5, 1.5, 2, 2) and sizes["Case-level check"][5] == 2
     assert "MISSING-TEXT" not in json.dumps(report.json())  # reviewers' text stays in the xlsx copy
     assert [t.title for t in report.texts] == ["Points marked not useful", "What's missing"]
+    assert {r[0]: r[1] for r in tables["By check"].rows} == {"DONE (fact)": 4}
+    assert {r[0]: r[1] for r in tables["By priority"].rows} == {"CORE": 4}
+
+
+def test_a_shared_point_is_one_row_marked_for_its_other_claims_and_counts_for_each():
+    """LDR-0052 §5.4 C5: a point merged across claims has one points row, under its own claim, that
+    names the others; each claim's row counts it."""
+    from datetime import datetime
+
+    from cfr_v2.evaluation.source import Run
+    from cfr_v2.evaluation.verification import verification_rows
+
+    run = Run(case_run_id="run-1", case_no="K-1", admitted=datetime(2026, 12, 1))
+    pass2 = {
+        "allegations": [{"allegation_id": "a1", "text": "x"}, {"allegation_id": "a2", "text": "y"}],
+        "claims": [
+            {"claim_id": "c1", "statement": "one", "allegation_ids": ["a1"]},
+            {"claim_id": "c2", "statement": "two", "allegation_ids": ["a2"]},
+        ],
+    }
+    verification = {
+        "claims": [
+            {"claim_id": "c1", "outcome": "VERIFIED", "vertical_id": "V", "point_ids": ["v1"]},
+            {"claim_id": "c2", "outcome": "VERIFIED", "vertical_id": "W", "point_ids": ["v1", "v2"]},
+        ],
+        "points": [
+            {"point_id": "v1", "claim_id": "c1", "shared_with": ["c2"], "question": "q1", "services": []},
+            {"point_id": "v2", "claim_id": "c2", "question": "q2", "services": [], "search": {"query": "s"}},
+        ],
+    }
+    rows = list(verification_rows(run, pass2, verification))
+    points = [r.values for r in rows if r.sheet == "points"]
+    assert [(v[1], v[3]) for v in points] == [("C1: one", "v1\nalso C2"), ("C2: two", "v2")]  # Claim stays plain
+    assert points[1][8] == "s"  # a verify-2 search shows its query
+    claims = [r.values for r in rows if r.sheet == "claims"]
+    assert [(v[1], v[4]) for v in claims] == [("C1: one", 1), ("C2: two", 2)]
+
+
+def test_a_search_is_cut_to_its_limits_and_the_cut_recorded():
+    from cfr_v2.verification.build import search_of
+
+    long = " ".join(f"w{i}" for i in range(40))
+    found, trimmed = search_of(
+        {
+            "search": {
+                "query": long,
+                "low_level_keywords": ["a", " a ", "", "b", "c", "d", "e", "f", "g"],
+                "high_level_keywords": ["x"],
+            }
+        }
+    )
+    assert trimmed and len(found["query"].split()) == 30
+    assert found["low_level_keywords"] == ("a", "b", "c", "d", "e", "f") and found["high_level_keywords"] == ("x",)
+    assert search_of({"search_query": " hold period "}) == ({"query": "hold period"}, False)  # verify-1
+    assert search_of({"search": {"query": "  "}}) == (None, False)
+    checked = check_points(
+        [_point(services=["documents.cfr_procedures"], search={"query": long}, origins=["a1"])],
+        REGISTRY,
+        origin_ids=("a1",),
+    )
+    assert [f.issue for f in checked.findings] == [VerificationIssue.QUERY_TRIMMED]
+    assert len(checked.points[0]["search"]["query"].split()) == 30
+
+
+def test_a_workbook_exported_before_verify_2s_columns_still_reads(tmp_path):
+    """The Check, Priority, Expected evidence and Keywords columns are optional: an older export,
+    fingerprinted without them, uploads with nothing reported as edited."""
+    from datetime import datetime
+
+    from openpyxl import load_workbook
+
+    from cfr_v2.evaluation import STAGES
+    from cfr_v2.evaluation.source import Run
+    from cfr_v2.evaluation.verification import verification_rows
+    from cfr_v2.evaluation.workbook import Row, read, write
+
+    client = FakeModelClient(responder=_reply)
+    found = asyncio.run(verify_case(CLAIM_SET, ROUTING, "sha256:" + "b" * 64, CONTEXT, gateway_lm(client, "m")))
+    stage = STAGES["verification"]
+    new = {"Check", "Priority", "Expected evidence", "Keywords"}
+    sheets = stage.sheets()
+    old = tuple(
+        type(sheet)(sheet.name, tuple(c for c in sheet.columns if c.header not in new), sheet.key, sheet.retired)
+        for sheet in sheets
+    )
+    dropped = {
+        sheet.name: {i for i, c in enumerate(sheet.results) if c.header in new} for sheet in sheets
+    }  # the cells the earlier version didn't write
+    run = Run("run-1", "GC-1", datetime(2026, 12, 1))
+    rows = [
+        Row(r.sheet, tuple(v for i, v in enumerate(r.values) if i not in dropped[r.sheet]), r.stamp)
+        for r in verification_rows(run, CLAIM_SET.model_dump(mode="json"), found.model_dump(mode="json"), "run-1 ")
+    ]
+    path = tmp_path / "old.xlsx"
+    write(path, old, rows, lambda: [("Stage", "Verification (C05)")])
+    assert not new & {c.value for c in load_workbook(path)["points"][1]}
+    review = read(path, sheets)
+    assert review.problems == []
