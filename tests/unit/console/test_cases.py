@@ -123,7 +123,9 @@ def client(tmp_path):
 
 def test_the_pages_say_when_the_database_is_down(client):
     page = client.get("/cases?state=ROUTING&q=SYN")
-    assert page.status_code == 200 and "Can't read the state database (OperationalError)" in page.text
+    # refused, or timed out: WSL drops a connection to a closed port instead of refusing it
+    shown = ("Can't read the state database (OperationalError)", "Can't read the state database (ConnectionTimeout)")
+    assert page.status_code == 200 and any(s in page.text for s in shown)
     assert 'value="SYN"' in page.text and 'name="state" value="ROUTING" checked' in page.text
     releases = client.get("/releases")
     assert releases.status_code == 200 and "Can't read the state database" in releases.text
@@ -746,7 +748,7 @@ def test_the_tracker_shows_every_stage_and_where_a_run_stopped():
     assert {s.kind for s in cases.steps(run)} == {"done"}  # Plan ready: every stage done
 
     going = cases.CaseRun(run.row, _events("ADMITTED", "UNDERSTANDING"), run.stages, run.job)
-    assert [s.kind for s in cases.steps(going)] == ["done", "current", "todo", "todo", "todo", "todo"]
+    assert [s.kind for s in cases.steps(going)] == ["done", "current"] + ["todo"] * 6
     assert cases.steps(going)[1].gap == 60.0
 
     failed = cases.CaseRun(
@@ -757,6 +759,8 @@ def test_the_tracker_shows_every_stage_and_where_a_run_stopped():
         ("C04 routing", "failed"),
         ("C05 planning", "todo"),
         ("Plan ready", "todo"),
+        ("C07 retrieval", "todo"),
+        ("Evidence ready", "todo"),
     ]
     assert found[3].ended == AT.replace(minute=4)
 
@@ -792,3 +796,17 @@ def test_a_shared_point_is_listed_under_every_claim_it_serves(client, monkeypatc
     page = client.get("/cases/run-1").text
     assert page.count('<span class="mono">v1</span>') == 2
     assert page.count('<span class="muted">1 point</span>') == 3  # c1, c2 (sharing v1), and the case level's v2
+
+
+def test_a_run_that_ends_at_the_plan_shows_no_later_steps_and_one_with_evidence_shows_them():
+    """A release without retrieval ends its runs at the plan (LDR-0053): nothing is left to do."""
+    import dataclasses
+
+    run = fake_case()
+    assert [s.label for s in cases.steps(run)][-1] == "Plan ready"
+    more = tuple(cases.Event(s, AT, {}) for s in ("RETRIEVING", "EVIDENCE_READY"))
+    on = cases.steps(dataclasses.replace(run, events=(*run.events, *more[:1])))
+    assert [(s.label, s.kind) for s in on][-2:] == [("C07 retrieval", "current"), ("Evidence ready", "todo")]
+    done = cases.steps(dataclasses.replace(run, events=(*run.events, *more)))
+    assert {s.kind for s in done} == {"done"} and len(done) == 8
+    assert dataclasses.replace(run.row, state="EVIDENCE_READY").pill == "done"

@@ -90,7 +90,7 @@ def test_who_qualifies_and_why_the_rest_are_skipped():
     assert planned["ok"].status == "rerun" and planned["ok"].rerun_id == rerun_id("ok", MANIFEST, "c04.routing")
     assert [r.logical_task_id for r in planned["ok"].chain] == ["c02.pass1", "c02.pass2", "c03.primary_selection"]
     assert (planned["busy"].status, planned["busy"].reason) == ("skipped", "queued or running")
-    assert planned["failed"].reason == "failed" and "not Plan ready (cancelled)" == planned["cancelled"].reason
+    assert planned["failed"].reason == "failed" and "not finished (cancelled)" == planned["cancelled"].reason
     assert planned["done-before"].status == "exists"
     assert planned["old"].reason.startswith("c02.pass2 is pass2-0")
     lines = summary(list(planned.values()), STAGES[3], "cfr-v2-phase-f")

@@ -40,7 +40,7 @@ def test_all_migrations_applied(db):
     assert (
         applied_versions(db)
         == [m.version for m in available_migrations()]
-        == ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"]
+        == ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"]
     )
 
 
@@ -85,8 +85,9 @@ def test_database_migrated_by_alembic_is_adopted(admin_available):
             tx.execute(migrations["0002"].sql)
             tx.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
             tx.execute("INSERT INTO alembic_version VALUES ('0002')")
-        assert run_migrations(database) == ["0003", "0004", "0005"]
-        assert applied_versions(database) == ["0001", "0002", "0003", "0004", "0005"]
+        versions = [m.version for m in available_migrations()]
+        assert run_migrations(database) == versions[2:]  # whatever came after Alembic
+        assert applied_versions(database) == versions
     finally:
         database.close()
         admin_execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
@@ -107,8 +108,9 @@ def test_runtime_refuses_to_start_on_an_old_schema(admin_available, runtime_sett
             for m in available_migrations()[:3]:
                 tx.execute(m.sql)
                 tx.execute("INSERT INTO schema_migration VALUES (%(v)s, %(n)s)", {"v": m.version, "n": m.name})
+        pending = ", ".join(m.version for m in available_migrations()[3:])
         with pytest.raises(
-            SchemaOutOfDateError, match=r"pending migrations: 0004, 0005; run `python -m cfr_v2.state.migrate`"
+            SchemaOutOfDateError, match=f"pending migrations: {pending}; run `python -m cfr_v2.state.migrate`"
         ):
             start_runtime(replace(runtime_settings, state_database_url=_url_for(name)), store, listen_lanes=())
         with pytest.raises(RuntimeError):

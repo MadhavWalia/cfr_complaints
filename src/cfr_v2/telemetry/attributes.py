@@ -70,6 +70,8 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
         "case_items",
         # C07 retrieval: the service's id and counts only
         "service",
+        "retrievals",
+        "runnable_retrievals",
         "found",
         "unanswered",
         # C03 selection (counts and statuses only)

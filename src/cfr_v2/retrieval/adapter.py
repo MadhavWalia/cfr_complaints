@@ -75,6 +75,7 @@ class RetrievalSettings:
     backoff_sec: float = 2.0  # before the second try, doubling after that
     limit: int = 5  # passages per point (C07 decision 3)
     max_per_document: int = 2
+    node_concurrency: int = 4  # one case's retrievals at once (LDR-0053 decision 4)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> RetrievalSettings:
@@ -84,6 +85,7 @@ class RetrievalSettings:
             backoff_sec=float(env.get("CFR_RETRIEVAL_BACKOFF_SEC", d.backoff_sec)),
             limit=int(env.get("CFR_RETRIEVAL_LIMIT", d.limit)),
             max_per_document=int(env.get("CFR_RETRIEVAL_MAX_PER_DOCUMENT", d.max_per_document)),
+            node_concurrency=max(1, int(env.get("CFR_RETRIEVAL_NODE_CONCURRENCY", d.node_concurrency))),
         )
 
 

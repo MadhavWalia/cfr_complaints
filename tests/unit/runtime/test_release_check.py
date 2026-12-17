@@ -7,13 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from cfr_v2.contracts import StorePin
+from cfr_v2.contracts import ProgramRef, ReleaseManifest, StorePin
 from cfr_v2.intake.settings import IntakeSettings
 from cfr_v2.registry import DEFAULT_REGISTRY_DIR, ManifestError, ReleaseRegistry
 from cfr_v2.registry.evidence_services import load_services
 from cfr_v2.runtime.release_check import (
     IncompatibleReleaseError,
     assess_queue,
+    has_retrieval,
     over_cap,
     queue_problems,
     require_compatible,
@@ -112,7 +113,7 @@ def test_intake_refuses_a_release_that_does_not_match_the_code(monkeypatch, caps
 
 
 def test_a_connected_document_store_without_a_pin_is_named():
-    """C07 decision 4. Not wired into intake or the worker until a release pins a CHC snapshot."""
+    """C07 decision 4: checked for a release that runs retrieval."""
     directory = Path(__file__).resolve().parents[3] / DEFAULT_REGISTRY_DIR
     j = REGISTRY.load("cfr-v2-phase-j")
     services = load_services(j.evidence_services, directory)
@@ -130,3 +131,71 @@ def test_a_connected_document_store_without_a_pin_is_named():
     assert unpinned_stores(j, services.model_copy(update={"services": renamed})) == [
         "documents.other is connected, but no release pin names its store"
     ]
+
+
+def _retrieving(version="retrieve-1", **pins) -> ReleaseManifest:
+    """Phase J, with retrieval added."""
+    j = REGISTRY.load("cfr-v2-phase-j")
+    body = j.model_dump(exclude={"checksum", "release_id"}) | pins
+    body["programs"] = (*j.programs, ProgramRef(program_id="c07.retrieval", version=version, module="m"))
+    return ReleaseManifest.build(release_id="cfr-v2-retrieving", **body)
+
+
+def test_retrieval_is_checked_only_for_a_release_that_has_it():
+    snapshot = "sha256:" + "4" * 64
+    assert not has_retrieval(REGISTRY.load("cfr-v2-phase-j"))  # pins no CHC store, and needs none
+    ready = _retrieving(chc_snapshot=snapshot)
+    assert has_retrieval(ready) and stage_mismatches(ready) == []
+    require_compatible(ready)
+    with pytest.raises(IncompatibleReleaseError, match="can't retrieve: documents.chc is connected"):
+        require_compatible(_retrieving())
+    with pytest.raises(IncompatibleReleaseError, match="code runs retrieve-1, release pins retrieve-0"):
+        require_compatible(_retrieving(version="retrieve-0", chc_snapshot=snapshot))
+    with pytest.raises(IncompatibleReleaseError, match="can't retrieve: it pins no evidence_services"):
+        require_compatible(_retrieving(chc_snapshot=snapshot, evidence_services=None))
+
+
+def test_a_worker_wont_retrieve_from_a_chc_store_that_isnt_complete():
+    snapshot = "sha256:" + "4" * 64
+    releases = assess_queue([("r@1", "QUEUED", 2)], lambda ref: _retrieving(chc_snapshot=snapshot))
+
+    def unfinished(ref):
+        raise RuntimeError(f"the store of {ref[:13]} isn't complete")
+
+    problems = store_problems(releases, lambda ref: _retrieving(chc_snapshot=snapshot), lambda ref: None, unfinished)
+    assert problems == ["2 queued and 0 running under r@1: the store of sha256:444444 isn't complete"]
+    j = assess_queue([("j@1", "QUEUED", 2)], lambda ref: REGISTRY.load("cfr-v2-phase-j"))
+    assert store_problems(j, lambda ref: REGISTRY.load("cfr-v2-phase-j"), lambda ref: None, unfinished) == []
+
+
+def test_a_worker_refuses_a_retrieving_release_admitted_without_its_pins(tmp_path):
+    """Intake can be told to admit it anyway; its servicing searches would all fail."""
+    resolve = lambda ref: _retrieving()
+    releases = assess_queue([("r@1", "QUEUED", 2)], resolve)
+    (problem,) = store_problems(releases, resolve, lambda ref: None, lambda ref: None)
+    assert problem.startswith("2 queued and 0 running under r@1, which can't retrieve: documents.chc is connected")
+    with pytest.raises(IncompatibleReleaseError, match="can't retrieve: .*evidence-services-3"):
+        # the services are read from the caller's registry directory, and one without them is a refusal
+        require_compatible(
+            _retrieving(chc_snapshot="sha256:" + "4" * 64), load_services=lambda v: load_services(v, tmp_path)
+        )
+
+
+def test_routing_and_retrieval_share_the_workers_gateway_clients(monkeypatch):
+    """One rate limiter and one 429 cooldown for the process (LDR-0013)."""
+    from cfr_v2 import stores
+    from cfr_v2.runtime import __main__ as worker
+
+    monkeypatch.setattr(stores, "stores_url", lambda: "postgresql://nowhere/x")
+    seen, clients = [], worker.gateway_clients()
+    monkeypatch.setattr("cfr_v2.state.Database", lambda *a, **k: type("Db", (), {"close": lambda self: None})())
+    monkeypatch.setattr("cfr_v2.routing.handler.store_opener", lambda a, url, e, c: seen.append((c, e)) or _Closes())
+    monkeypatch.setattr("cfr_v2.retrieval.document_adapters", lambda a, db, url, e, c, s: seen.append((c, e)) or {})
+    worker.stage_handlers(None, [], clients)
+    worker.plan_retrieval(None, [], clients)
+    assert seen == [clients, clients]
+
+
+class _Closes:
+    def close(self):
+        pass

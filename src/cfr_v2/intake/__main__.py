@@ -20,6 +20,7 @@ from pathlib import Path
 
 from cfr_v2.artifacts import S3ArtifactStore, S3Settings
 from cfr_v2.registry import ReleaseRegistry
+from cfr_v2.registry.evidence_services import load_services
 from cfr_v2.runtime import RuntimeSettings, start_runtime, stop_runtime
 from cfr_v2.runtime.release_check import IncompatibleReleaseError, require_compatible
 from cfr_v2.telemetry import get_logger, init_telemetry, shutdown_telemetry
@@ -90,7 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     settings = IntakeSettings.from_env()
     manifest = ReleaseRegistry(settings.registry_dir).load(settings.release_id)
     try:
-        require_compatible(manifest)  # its runs would call the models, then fail (LDR-0022)
+        # its runs would call the models, then fail (LDR-0022)
+        require_compatible(manifest, load_services=lambda v: load_services(v, settings.registry_dir))
     except IncompatibleReleaseError as exc:
         if not args.allow_incompatible:
             shutdown_telemetry()

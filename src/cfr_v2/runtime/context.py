@@ -16,6 +16,7 @@ from .settings import RuntimeSettings
 from .stages import StageHandler
 
 if TYPE_CHECKING:
+    from .plan_exec import Retrieval
     from .runner import Runner
 
 
@@ -25,6 +26,7 @@ class Runtime:
     db: Database
     store: ArtifactStore
     handlers: Mapping[str, StageHandler]
+    retrieval: Retrieval | None = None  # runs plans' retrievals; None: every run ends at PLAN_READY
     runner: Runner | None = None  # set by start_runtime; None until the lanes start
 
 

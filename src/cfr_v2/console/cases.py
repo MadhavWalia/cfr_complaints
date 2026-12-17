@@ -37,7 +37,9 @@ STAGE_LABELS = {
     "c04.routing": "C04 routing",
     "c05.verification": "C05 verification",
     "c05.planning": "C05 planning",
+    "c07.retrieval": "C07 retrieval",
 }
+RETRIEVAL_NODE = "retrieve."
 PAGE_ROWS = 50
 
 _LATEST = (
@@ -120,7 +122,7 @@ class CaseRow:
 
     @property
     def pill(self) -> str:
-        return {"PLAN_READY": "done", "FAILED": "failed", "CANCELLED": "waiting", "ADMITTED": "waiting"}.get(
+        return {"PLAN_READY": "done", "EVIDENCE_READY": "done", "FAILED": "failed", "CANCELLED": "waiting", "ADMITTED": "waiting"}.get(
             self.state or "", "running"
         )
 
@@ -203,7 +205,7 @@ class Step:
     ended: datetime | None = None  # when it failed or was cancelled in this stage
 
 
-TERMINAL = ("PLAN_READY", "FAILED", "CANCELLED")
+TERMINAL = ("PLAN_READY", "EVIDENCE_READY", "FAILED", "CANCELLED")
 
 
 def steps(run: CaseRun) -> list[Step]:
@@ -216,6 +218,8 @@ def steps(run: CaseRun) -> list[Step]:
     for state, label in LINE:
         event = reached.get(state)
         if event is None:
+            if last == "PLAN_READY":
+                break  # its release has no retrieval, so the plan is where the run ends (LDR-0053)
             found.append(Step(label, "todo"))
             continue
         kind = "current" if state == last and last not in TERMINAL else "done"
@@ -243,7 +247,9 @@ def _row(r: Sequence[Any]) -> CaseRow:
 
 # --- the list's filters (LDR-0037) -------------------------------------------------------------
 
-FAILED_AT = dict(STAGE_LABELS)  # C05 can fail too, since it stopped being a placeholder
+# C05 can fail too, since it stopped being a placeholder. C07's own result never does: a retrieval
+# that fails is in its index, and the run goes on (LDR-0053).
+FAILED_AT = {task: label for task, label in STAGE_LABELS.items() if task != "c07.retrieval"}
 TRANSCRIPT = {"present": "With a transcript", "absent": "Without a transcript"}
 BASELINE = {"present": "With customer accounts", "absent": "Without customer accounts"}
 PRIMARY = {"SELECTED": "Selected", "AMBIGUOUS": "Ambiguous", "NO_ELIGIBLE_CLAIM": "No eligible claim"}
@@ -538,6 +544,7 @@ def read_case(db, case_run_id: str) -> CaseRun | None:
         stages = tuple(
             StageResult(task, version, status, error, tuple(refs or ()), at)
             for task, version, status, error, refs, at in tx.all(TASKS_SQL, {"run": case_run_id})
+            if not task.startswith(RETRIEVAL_NODE)  # a plan's nodes: their outcomes are in C07's index
         )
         job = tx.one(JOB_SQL, {"run": case_run_id})
         retired = tx.one(RETIRED_SQL, {"run": case_run_id})
