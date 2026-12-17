@@ -29,7 +29,7 @@ KINDS = (
         "chc",
         "CHC",
         "Servicing guidance from the help-center articles: what an agent should tell or do for the customer. "
-        "Article JSON to a snapshot, a snapshot to its store. C07 will search the store of the snapshot its "
+        "Article JSON to a snapshot, a snapshot to its store. C07 searches the store of the snapshot its "
         "release pins.",
         "No CHC store yet: take a snapshot of the article folder, then build its store.",
     ),

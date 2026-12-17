@@ -40,7 +40,7 @@ def load_services(version: str, directory: Path = DEFAULT_REGISTRY_DIR) -> Evide
         raise EvidenceServiceError(f"no evidence services registry {version!r} at {path}")
     try:
         registry = EvidenceServiceRegistry.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
-    except ValidationError as exc:
+    except (ValidationError, yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
         raise EvidenceServiceError(f"{path}: {exc}") from None
     if registry.version != version:
         raise EvidenceServiceError(f"{path}: version {registry.version!r} does not match the file name")

@@ -654,6 +654,8 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
         values = {f.name: v for f in commands.NEW_RELEASE if (v := f.initial(form_context)) is not None}
         if query.get("snapshot"):  # from a finished build: "make a release with this snapshot"
             values["procedure_snapshot"] = query["snapshot"]
+        if query.get("chc_snapshot"):
+            values["chc_snapshot"] = query["chc_snapshot"]
         by_id = {r.release_id: r for r in found}
         written = by_id.get(query.get("written", ""))
         base = by_id.get(query.get("base", ""))

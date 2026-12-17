@@ -208,7 +208,12 @@ def test_the_chc_tab_has_the_procedures_steps_for_articles(ctx, tmp_path, stores
         BY_ID["stores.append_chc"].parse({"from_ref": "sha256:built", "snapshot": later}, ctx)
     choices = dict(BY_ID["stores.build_chc"].fields[0].choices(ctx))
     assert list(choices) == ["sha256:chcbuilt"]  # chc_1 holds a label, not a snapshot; no procedure snapshots
-    assert not any(n.label.startswith("Make a release") for n in BY_ID["stores.build_chc"].next)  # pinned with C07
+
+    # a finished build goes on to a release that pins it, for C07
+    argv = ("python", "-m", "cfr_v2.stores", "build", later, "--concurrency", "16")
+    build = Job("20261217-130000-aaaa", "stores.build_chc", "Build", argv, JobStatus.DONE, "2026-12-17T13:00:00+00:00")
+    links = dict(BY_ID["stores.build_chc"].next_links(build))
+    assert links["Make a release with this snapshot"] == f"/releases?chc_snapshot=sha256%3A{'c' * 64}#new-release"
 
 
 def test_only_stores_no_release_pins_can_be_deleted(ctx, tmp_path):

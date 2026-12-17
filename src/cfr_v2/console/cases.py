@@ -22,7 +22,8 @@ from typing import Any
 from urllib.parse import quote
 
 from cfr_v2.contracts import AuthorizationContext, Classification, ReleaseManifest
-from cfr_v2.runtime.release_check import Mismatch, stage_mismatches
+from cfr_v2.registry.evidence_services import load_services
+from cfr_v2.runtime.release_check import Mismatch, has_retrieval, retrieval_problems, stage_mismatches
 from cfr_v2.runtime.stages import STAGES
 from cfr_v2.telemetry import get_logger
 
@@ -949,13 +950,22 @@ class Release:
 
 def procedure_store_problem(snapshot: str, env: Mapping[str, str]) -> str | None:
     """Why the snapshot's store in Postgres can't serve routing (LDR-0049), or None when it can."""
+    return _store_problem("procedures", snapshot, env)
+
+
+def chc_store_problem(snapshot: str, env: Mapping[str, str]) -> str | None:
+    """Why the CHC snapshot's store can't serve retrieval (C07), or None when it can."""
+    return _store_problem("chc", snapshot, env)
+
+
+def _store_problem(kind: str, snapshot: str, env: Mapping[str, str]) -> str | None:
     from cfr_v2.state import Database
-    from cfr_v2.stores import StoreRecords, stores_url
-    from cfr_v2.stores.procedures import ProcedureStoreError, procedure_store
+    from cfr_v2.stores import StoreKind, StoreRecords, stores_url
+    from cfr_v2.stores.procedures import ProcedureStoreError, snapshot_store
 
     db = Database(stores_url(env), max_connections=1)
     try:
-        procedure_store(StoreRecords(db), snapshot)
+        snapshot_store(StoreRecords(db), StoreKind(kind), snapshot)
         return None
     except ProcedureStoreError as exc:
         return str(exc)
@@ -971,10 +981,12 @@ def blockers(
     env: Mapping[str, str],
     *,
     store_problem: Callable[[str], str | None] | None = None,
+    chc_problem: Callable[[str], str | None] | None = None,
 ) -> list[str]:
     """Why new cases shouldn't be admitted under ``release``; empty when it can be made current.
     The same checks intake and the worker make, and the C04 stage's: a release that fails one
-    would admit cases certain to fail. ``store_problem``: the snapshot's store check (Postgres)."""
+    would admit cases certain to fail. ``store_problem`` and ``chc_problem``: the snapshots' store
+    checks (Postgres); CHC's matters only to a release that retrieves (C07)."""
     if release.problem or release.manifest is None:
         return ["its file can't be read" if release.problem else "its file is no longer in the registry"]
     found = []
@@ -987,6 +999,12 @@ def blockers(
         check = store_problem or (lambda ref: procedure_store_problem(ref, env))
         if problem := check(manifest.procedure_snapshot):
             found.append(f"its procedure snapshot's store isn't ready: {problem}")
+    unpinned = retrieval_problems(manifest, lambda v: load_services(v, root / "registry"))
+    found += [f"it can't retrieve: {p}" for p in unpinned]
+    if has_retrieval(manifest) and manifest.chc_snapshot:
+        check = chc_problem or (lambda ref: chc_store_problem(ref, env))
+        if problem := check(manifest.chc_snapshot):
+            found.append(f"its CHC snapshot's store isn't ready: {problem}")
     return found
 
 
