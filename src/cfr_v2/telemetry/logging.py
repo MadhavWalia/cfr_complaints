@@ -22,9 +22,7 @@ class JsonTraceHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         span_ctx = _current_span_context()
         log_entry: dict[str, Any] = {
-            "timestamp": datetime.fromtimestamp(
-                record.created, tz=UTC
-            ).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "logger": record.name,
             "level": record.levelname,
             "message": record.getMessage(),
@@ -51,18 +49,13 @@ class _TraceFileFormatter(logging.Formatter):
     """Readable application-log formatter that appends trace/span IDs."""
 
     def format(self, record: logging.LogRecord) -> str:
-        timestamp = datetime.fromtimestamp(
-            record.created, tz=UTC
-        ).strftime("%Y-%m-%d %H:%M:%S")
+        timestamp = datetime.fromtimestamp(record.created, tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
         suffix = ""
         span_ctx = _current_span_context()
         if span_ctx is not None:
             trace_id, span_id = span_ctx
             suffix = f" [trace={trace_id[:16]} span={span_id}]"
-        return (
-            f"{timestamp} {record.levelname:<8} "
-            f"{record.name} - {record.getMessage()}{suffix}"
-        )
+        return f"{timestamp} {record.levelname:<8} {record.name} - {record.getMessage()}{suffix}"
 
 
 def _remove_console_handlers(logger: logging.Logger) -> None:

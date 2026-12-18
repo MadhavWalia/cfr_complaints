@@ -35,7 +35,12 @@ EXPECTED_TABLES = {
     "case_run_purge",
     "schema_migration",
 }
-MUTABLE = {"workflow_job", "worker", "job_attempt", "schema_migration"}  # scheduling and bookkeeping only (LDR-0011, 0054)
+MUTABLE = {
+    "workflow_job",
+    "worker",
+    "job_attempt",
+    "schema_migration",
+}  # scheduling and bookkeeping only (LDR-0011, 0054)
 
 
 def test_all_migrations_applied(db):

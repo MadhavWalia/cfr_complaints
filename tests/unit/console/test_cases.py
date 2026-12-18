@@ -213,10 +213,20 @@ def test_the_case_page_shows_each_stages_result(client, monkeypatch):
 C05_VERIFICATION = {
     "claims": [{"claim_id": "c1", "outcome": "VERIFIED", "vertical_id": "HOLD", "point_ids": ["v1"]}],
     "points": [
-        {"point_id": "v1", "claim_id": "c1", "question": "POINT-ONE posted before the due date?",
-         "proposition": "AGENT-SAID it posted on time", "services": ["structured_data", "documents.cfr_procedures"]},
-        {"point_id": "v2", "claim_id": None, "question": "POINT-TWO was the callback made?",
-         "proposition": None, "services": ["historical_calls"]},
+        {
+            "point_id": "v1",
+            "claim_id": "c1",
+            "question": "POINT-ONE posted before the due date?",
+            "proposition": "AGENT-SAID it posted on time",
+            "services": ["structured_data", "documents.cfr_procedures"],
+        },
+        {
+            "point_id": "v2",
+            "claim_id": None,
+            "question": "POINT-TWO was the callback made?",
+            "proposition": None,
+            "services": ["historical_calls"],
+        },
     ],
     "case_level_items": [{"origin": "r1", "reason": "UNLINKED", "claim_ids": []}],
     "findings": [{"issue": "NOT_COVERED", "ref": "s1", "claim_id": "c1"}],
@@ -224,20 +234,46 @@ C05_VERIFICATION = {
 
 
 def _task(node_id, kind, claim_id=None, **more):
-    return {"node_id": node_id, "kind": kind, "claim_id": claim_id, "capability_id": more.pop("service", "c08.coverage"),
-            "runnable": True, "point_ids": [], "injected_by_controller": False, **more}
+    return {
+        "node_id": node_id,
+        "kind": kind,
+        "claim_id": claim_id,
+        "capability_id": more.pop("service", "c08.coverage"),
+        "runnable": True,
+        "point_ids": [],
+        "injected_by_controller": False,
+        **more,
+    }
 
 
 C05_PLANNING = {
     "plan": {
         "nodes": [
-            _task("retrieve.c1.structured_data", "RETRIEVAL", "c1", service="structured_data", runnable=False,
-                  point_ids=["v1"], vertical_id="HOLD"),
-            _task("retrieve.c1.documents.cfr_procedures", "RETRIEVAL", "c1", service="documents.cfr_procedures",
-                  point_ids=["v1"], vertical_id="HOLD"),
+            _task(
+                "retrieve.c1.structured_data",
+                "RETRIEVAL",
+                "c1",
+                service="structured_data",
+                runnable=False,
+                point_ids=["v1"],
+                vertical_id="HOLD",
+            ),
+            _task(
+                "retrieve.c1.documents.cfr_procedures",
+                "RETRIEVAL",
+                "c1",
+                service="documents.cfr_procedures",
+                point_ids=["v1"],
+                vertical_id="HOLD",
+            ),
             _task("coverage.c1", "COVERAGE", "c1", vertical_id="HOLD"),
-            _task("retrieve.case.historical_calls", "RETRIEVAL", service="historical_calls", runnable=False,
-                  point_ids=["v2"]),
+            _task(
+                "retrieve.case.historical_calls",
+                "RETRIEVAL",
+                service="historical_calls",
+                runnable=False,
+                point_ids=["v2"],
+            ),
             _task("coverage.case", "COVERAGE", injected_by_controller=True),
             _task("reconcile", "RECONCILIATION"),
         ],
@@ -256,7 +292,7 @@ def test_the_case_page_shows_c05s_points_and_plan(client, monkeypatch):
     for text in (
         "C05 verification",
         "POINT-ONE posted before the due date?",
-        "<p class=\"tags\">Tests: AGENT-SAID it posted on time</p>",
+        '<p class="tags">Tests: AGENT-SAID it posted on time</p>',
         '<span class="vertical">CASE-LEVEL CHECK</span>',
         "POINT-TWO was the callback made?",
         'Corrected by the checks: Not covered <span class="mono">s1</span>.',
@@ -436,9 +472,10 @@ def test_a_new_release_is_written_from_the_releases_page(repo, monkeypatch):
         "chc_snapshot": "__other__",
         "chc_snapshot_other": "sha256:" + "c" * 64,
     }
-    assert f'value="{form["chc_snapshot_other"]}"' in client.get(
-        f"/releases?chc_snapshot={form['chc_snapshot_other']}"
-    ).text  # from a finished CHC build's next step
+    assert (
+        f'value="{form["chc_snapshot_other"]}"'
+        in client.get(f"/releases?chc_snapshot={form['chc_snapshot_other']}").text
+    )  # from a finished CHC build's next step
     sent = client.post("/releases/new", data=form, follow_redirects=False)
     assert sent.status_code == 303 and sent.headers["location"].startswith("/releases?written=cfr-v2-phase-l&base=")
     assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-l").procedure_snapshot == snapshot
@@ -779,7 +816,14 @@ def test_a_run_that_ends_at_the_plan_shows_no_later_steps_and_one_with_evidence_
 
 
 def _entry(node, service, claim_id, status, **more):
-    return {"node_id": node, "service_id": service, "claim_id": claim_id, "status": status, "result_ref": f"sha256:{node}", **more}
+    return {
+        "node_id": node,
+        "service_id": service,
+        "claim_id": claim_id,
+        "status": status,
+        "result_ref": f"sha256:{node}",
+        **more,
+    }
 
 
 C07_INDEX = {
@@ -876,7 +920,7 @@ def test_a_case_still_shows_when_the_artifact_store_cant_be_set_up(client, monke
 
 
 def test_a_new_release_can_leave_out_the_chc_snapshot(repo):
-    """"None" means none, not the current release's pin."""
+    """Choosing none means none, not the current release's pin."""
     app = create_app(ConsoleSettings.load(repo, workspace=repo / "var"))
     client = TestClient(app, base_url="http://127.0.0.1:8765")
     registry = ReleaseRegistry(repo / "registry")

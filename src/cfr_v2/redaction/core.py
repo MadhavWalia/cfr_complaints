@@ -8,6 +8,7 @@ offset changes live in one ``RedactionMap``.
 
 Exceptions never carry transcript text: library errors are reduced to their type.
 """
+
 from __future__ import annotations
 
 import re
@@ -160,7 +161,9 @@ def redact(original: str, *, interaction_id: str, masker: Masker, profanity: Pro
     parts: list[str] = []
     spans: list[RedactionSpan] = []
     pos = out_len = 0
-    for start, end, kind in _merge([(s, e, PII) for s, e in pii] + [(s, e, PROFANITY) for s, e in profanity.spans(original)]):
+    for start, end, kind in _merge(
+        [(s, e, PII) for s, e in pii] + [(s, e, PROFANITY) for s, e in profanity.spans(original)]
+    ):
         parts.append(original[pos:start])
         out_len += start - pos
         token = _TOKENS[kind]

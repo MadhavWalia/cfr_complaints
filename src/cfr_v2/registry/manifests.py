@@ -4,6 +4,7 @@ A manifest is pinned by freezing its canonical JSON as an INTERNAL artifact and
 recording it in ``release_manifest``. Later stages resolve versions through the
 pinned snapshot, so editing the YAML never changes a run already admitted (ADR-14).
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -65,12 +66,16 @@ class ReleaseRegistry:
             from .evidence_sources import path_for
 
             if not path_for(manifest.evidence_sources, self.directory).is_file():
-                raise ManifestError(f"{path}: no evidence source taxonomy {manifest.evidence_sources!r} in the registry")
+                raise ManifestError(
+                    f"{path}: no evidence source taxonomy {manifest.evidence_sources!r} in the registry"
+                )
         if manifest.evidence_services is not None:
             from .evidence_services import path_for as services_path_for
 
             if not services_path_for(manifest.evidence_services, self.directory).is_file():
-                raise ManifestError(f"{path}: no evidence services registry {manifest.evidence_services!r} in the registry")
+                raise ManifestError(
+                    f"{path}: no evidence services registry {manifest.evidence_services!r} in the registry"
+                )
         return manifest
 
 

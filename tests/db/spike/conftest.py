@@ -2,6 +2,7 @@
 
 S3 and runtime fixtures live in ``tests/db/conftest.py``.
 """
+
 from __future__ import annotations
 
 import json

@@ -276,7 +276,9 @@ def _plan(nodes, edges=()):
 
 def test_plan_rejects_cycle():
     with pytest.raises(ValidationError, match="cycle"):
-        _plan((_node("a"), _node("b")), (TaskEdge(upstream="a", downstream="b"), TaskEdge(upstream="b", downstream="a")))
+        _plan(
+            (_node("a"), _node("b")), (TaskEdge(upstream="a", downstream="b"), TaskEdge(upstream="b", downstream="a"))
+        )
 
 
 def test_plan_rejects_unknown_edge_node():
@@ -287,7 +289,11 @@ def test_plan_rejects_unknown_edge_node():
 def test_topological_order_is_deterministic():
     plan = _plan(
         (_node("d"), _node("b"), _node("a"), _node("c")),
-        (TaskEdge(upstream="a", downstream="c"), TaskEdge(upstream="b", downstream="c"), TaskEdge(upstream="c", downstream="d")),
+        (
+            TaskEdge(upstream="a", downstream="c"),
+            TaskEdge(upstream="b", downstream="c"),
+            TaskEdge(upstream="c", downstream="d"),
+        ),
     )
     assert plan.topological_order() == ["a", "b", "c", "d"]
 

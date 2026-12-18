@@ -78,7 +78,7 @@ def pinned_by(record: StoreRecord, releases: Iterable[ReleaseManifest]) -> list[
         elif record.kind is StoreKind.CHC and manifest.chc_snapshot is not None:
             uses = manifest.chc_snapshot == record.holds
         else:
-            pins =(manifest.chc_store, manifest.amex_policies_store)
+            pins = (manifest.chc_store, manifest.amex_policies_store)
             uses = any(pin is not None and pin.name == record.name for pin in pins)
         if uses:
             found.append(manifest.release_id)

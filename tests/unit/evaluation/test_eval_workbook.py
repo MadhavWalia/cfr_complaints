@@ -158,7 +158,10 @@ def test_a_workbook_exported_with_a_since_retired_column_still_passes_the_edit_c
         retired=("Needs",),
     )  # fmt: skip
     path = tmp_path / "old.xlsx"
-    rows = [Row("items", ("C-1", "fee history", "A late fee", "run-1/a1")), Row("items", ("C-1", "", "Rude", "run-1/a2"))]
+    rows = [
+        Row("items", ("C-1", "fee history", "A late fee", "run-1/a1")),
+        Row("items", ("C-1", "", "Rude", "run-1/a2")),
+    ]
     wb.write(path, (old,), rows, list)
     fill(path, "items", {"B3": "edited"})  # the second row's retired cell is edited: still caught
     review = wb.read(path, (new,))

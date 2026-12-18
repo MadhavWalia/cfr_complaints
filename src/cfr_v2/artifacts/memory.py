@@ -1,4 +1,5 @@
 """In-memory artifact store for unit tests and offline development."""
+
 from __future__ import annotations
 
 import threading

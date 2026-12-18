@@ -1,6 +1,7 @@
 """Telemetry Part 1 on the real stack (LDR-0012): one trace per case run carried
 through the job row, runner and intake spans, bounded metric labels, and no case
 content in spans or logs."""
+
 from __future__ import annotations
 
 import logging
@@ -136,7 +137,13 @@ def test_metrics_use_bounded_labels_only(running, spans, metric_points):
     _wait_for(spans, "case_run.attempt")
 
     points = metric_points()
-    for name in ("cfr.job.claims", "cfr.queue.claim_wait", "cfr.job.finished", "cfr.stage.outcomes", "cfr.stage.duration"):
+    for name in (
+        "cfr.job.claims",
+        "cfr.queue.claim_wait",
+        "cfr.job.finished",
+        "cfr.stage.outcomes",
+        "cfr.stage.duration",
+    ):
         assert name in points, name
     for name, recorded in points.items():
         if name.startswith("cfr."):
@@ -201,7 +208,9 @@ def test_intake_batch_traces_and_privacy(running, store, spans, caplog):
     cases = _wait_for(spans, "intake.case", count=3)
     admits = _wait_for(spans, "case_run.admit", count=3)
     assert batch.attributes["cfr.rows"] == 3
-    assert all(c.context.trace_id == batch.context.trace_id and c.parent.span_id == batch.context.span_id for c in cases)
+    assert all(
+        c.context.trace_id == batch.context.trace_id and c.parent.span_id == batch.context.span_id for c in cases
+    )
     assert {c.attributes["cfr.outcome"] for c in cases} == {"ACCEPTED"}
     assert all(c.attributes["cfr.redaction_spans"] > 0 for c in cases)
     # Each run is its own trace, linked to its intake.case span.

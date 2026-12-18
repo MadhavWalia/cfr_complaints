@@ -4,6 +4,7 @@
 
 Snapshot tests compare against these to catch accidental breaking changes.
 """
+
 from __future__ import annotations
 
 import json

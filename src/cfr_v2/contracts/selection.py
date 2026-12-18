@@ -1,4 +1,5 @@
 """C03 output: primary claim selection bound to a claim-set hash (ADR-16)."""
+
 from __future__ import annotations
 
 from enum import StrEnum

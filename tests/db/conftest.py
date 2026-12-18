@@ -7,6 +7,7 @@ S3-compatible store (LDR-0009).
 
 ``CFR_DB_DRIVER=psycopg2`` runs the whole suite on psycopg2 instead of psycopg 3.
 """
+
 from __future__ import annotations
 
 import os

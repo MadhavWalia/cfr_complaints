@@ -3,6 +3,7 @@ reclaims the job once its lease expires and finishes it with no duplicate commit
 
 The reclaimed run also stays in the trace started at admission (LDR-0012).
 """
+
 from __future__ import annotations
 
 import json
@@ -48,7 +49,11 @@ def test_killed_worker_resumes_without_duplicate_commits(tmp_path, runtime_setti
     # 2. A different worker process reclaims the job after the dead one's lease expires.
     second = spawn_worker(
         base_env
-        | {"CFR_SPIKE_MODE": "serve", "CFR_SPIKE_EXECUTOR_ID": "recovery-worker", "CFR_SPIKE_SPAN_FILE": str(second_spans)}
+        | {
+            "CFR_SPIKE_MODE": "serve",
+            "CFR_SPIKE_EXECUTOR_ID": "recovery-worker",
+            "CFR_SPIKE_SPAN_FILE": str(second_spans),
+        }
     )
     try:
         wait_for_state(runtime_settings.state_database_url, [rid], FINAL_STATE, timeout=60)
@@ -59,8 +64,15 @@ def test_killed_worker_resumes_without_duplicate_commits(tmp_path, runtime_setti
 
     with db.transaction() as s:
         repo = CaseStateRepository(s)
-        assert repo.state_history(rid) == ["ADMITTED", *dict.fromkeys(st.state for st in STAGES), FINAL_STATE]  # one entry per coarse state
-        assert s.one("SELECT status, attempts FROM workflow_job WHERE case_run_id = %(r)s", {"r": rid}) == ("SUCCEEDED", 2)
+        assert repo.state_history(rid) == [
+            "ADMITTED",
+            *dict.fromkeys(st.state for st in STAGES),
+            FINAL_STATE,
+        ]  # one entry per coarse state
+        assert s.one("SELECT status, attempts FROM workflow_job WHERE case_run_id = %(r)s", {"r": rid}) == (
+            "SUCCEEDED",
+            2,
+        )
         assert sorted(repo.committed_tasks(rid)) == sorted(st.logical_task_id for st in STAGES)
         # Completed stages were replayed from checkpoints, not re-committed.
         for st in STAGES:
@@ -88,7 +100,11 @@ def test_killed_worker_resumes_without_duplicate_commits(tmp_path, runtime_setti
     assert attempt["attributes"]["cfr.reclaimed"] is True
     assert attempt["attributes"]["cfr.executor"] == "recovery-worker"
     stages = [s for s in _spans(second_spans) if s["name"].startswith("stage.")]
-    assert [s["attributes"]["cfr.stage"] for s in stages] == ["c04.routing", "c05.verification", "c05.planning"]  # c02, c03 skipped
+    assert [s["attributes"]["cfr.stage"] for s in stages] == [
+        "c04.routing",
+        "c05.verification",
+        "c05.planning",
+    ]  # c02, c03 skipped
     assert all(s["trace_id"] == admit["trace_id"] for s in stages)
 
 
@@ -104,7 +120,9 @@ def _wait_for_closed_attempts(url: str, rid: str, timeout: float = 20.0) -> None
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with db.transaction() as s:
-                if not s.scalar("SELECT count(*) FROM job_attempt WHERE case_run_id = %(r)s AND outcome IS NULL", {"r": rid}):
+                if not s.scalar(
+                    "SELECT count(*) FROM job_attempt WHERE case_run_id = %(r)s AND outcome IS NULL", {"r": rid}
+                ):
                     return
             time.sleep(0.05)
     finally:

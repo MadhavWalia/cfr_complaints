@@ -1,4 +1,5 @@
 """C01 — intake and admission. See lld/components/c01-intake/README.md."""
+
 from __future__ import annotations
 
 from .baseline import BaselineStatus, ParsedBaseline, parse_baseline

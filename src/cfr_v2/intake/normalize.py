@@ -6,6 +6,7 @@ and ``\\t``) dropped, outer whitespace stripped. The result is the "original"
 text that every span and redaction offset refers to. Offsets count Unicode code
 points (Python ``str`` indices).
 """
+
 from __future__ import annotations
 
 import math

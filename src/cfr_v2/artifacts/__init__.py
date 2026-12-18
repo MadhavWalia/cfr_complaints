@@ -1,4 +1,5 @@
 """P3 — artifact store. See lld/modules/p3-artifact-store/README.md."""
+
 from __future__ import annotations
 
 from .memory import InMemoryArtifactStore, OverlayArtifactStore

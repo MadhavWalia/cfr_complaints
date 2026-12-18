@@ -76,7 +76,10 @@ def test_second_put_hits_conditional_write(store, s3):
 def test_round_trip_and_classification_buckets(store):
     stored = store.put(b"secret", media_type="text/plain", classification=Classification.RESTRICTED)
     assert stored.bucket == "cfr-v2-test-artifacts-restricted"
-    assert store.get(stored.metadata.ref, classification=Classification.RESTRICTED, authorization=RESTRICTED_READER) == b"secret"
+    assert (
+        store.get(stored.metadata.ref, classification=Classification.RESTRICTED, authorization=RESTRICTED_READER)
+        == b"secret"
+    )
 
 
 def test_restricted_read_denied_without_permission(store):
@@ -151,8 +154,7 @@ def test_settings_from_env_defaults():
 
 def test_settings_restricted_credentials_and_overrides():
     s = S3Settings.from_env(
-        ENV
-        | {"S3_RESTRICTED_ACCESSKEY": "rak", "S3_RESTRICTED_SECRET": "rsk", "CFR_ARTIFACT_BUCKET": "custom"}
+        ENV | {"S3_RESTRICTED_ACCESSKEY": "rak", "S3_RESTRICTED_SECRET": "rsk", "CFR_ARTIFACT_BUCKET": "custom"}
     )
     assert s.credentials_for(Classification.RESTRICTED) == S3Credentials("rak", "rsk")
     assert s.credentials_for(Classification.INTERNAL) == S3Credentials("ak", "sk")

@@ -9,6 +9,7 @@ processes, not threads. The criterion is therefore:
 
 Elapsed time is measured with database timestamps: first admission to last PLAN_READY.
 """
+
 from __future__ import annotations
 
 import time
@@ -72,7 +73,10 @@ def test_deployment_throughput_with_worker_processes(tmp_path, runtime_settings,
 
         n = 400
         submitted_at = time.monotonic()
-        ids = [submit(make_request(f"mp-{i}", lane=Lane.BATCH), release_manifest_ref="spike@0")[0].case_run_id for i in range(n)]
+        ids = [
+            submit(make_request(f"mp-{i}", lane=Lane.BATCH), release_manifest_ref="spike@0")[0].case_run_id
+            for i in range(n)
+        ]
         print(f"\nsubmit loop: {n / (time.monotonic() - submitted_at):.1f} cases/s")
         wait_for_state(runtime_settings.state_database_url, ids, FINAL_STATE, timeout=300)
         rate = _report(f"{WORKERS} worker processes", n, db_elapsed_seconds(runtime_settings.state_database_url, ids))

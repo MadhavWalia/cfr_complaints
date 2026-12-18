@@ -10,6 +10,7 @@ Usage (env-driven, see test_crash_resume.py and test_throughput.py):
 which also pick up jobs whose leases expired (e.g. a killed worker's). If a block task is
 set, its handler touches the marker file and hangs until the process is killed.
 """
+
 from __future__ import annotations
 
 import json
@@ -32,15 +33,18 @@ def _export_spans_to(path: str) -> None:
     from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
 
     def line(s) -> str:
-        return json.dumps(
-            {
-                "name": s.name,
-                "trace_id": f"{s.context.trace_id:032x}",
-                "span_id": f"{s.context.span_id:016x}",
-                "parent_id": f"{s.parent.span_id:016x}" if s.parent else None,
-                "attributes": dict(s.attributes),
-            }
-        ) + "\n"
+        return (
+            json.dumps(
+                {
+                    "name": s.name,
+                    "trace_id": f"{s.context.trace_id:032x}",
+                    "span_id": f"{s.context.span_id:016x}",
+                    "parent_id": f"{s.parent.span_id:016x}" if s.parent else None,
+                    "attributes": dict(s.attributes),
+                }
+            )
+            + "\n"
+        )
 
     out = open(path, "a")  # noqa: SIM115 - written to until the process is killed
     provider = TracerProvider()

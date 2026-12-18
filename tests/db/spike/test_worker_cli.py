@@ -158,7 +158,16 @@ def _worker(
         env["CFR_STORES_DATABASE_URL"] = stores_url
     env.pop("CFR_OTLP_ENDPOINT", None)
     return subprocess.Popen(
-        [sys.executable, "-m", "cfr_v2.runtime", "--lanes", "batch", "--drain-timeout", "5", *(limit or ["--no-limit"])],
+        [
+            sys.executable,
+            "-m",
+            "cfr_v2.runtime",
+            "--lanes",
+            "batch",
+            "--drain-timeout",
+            "5",
+            *(limit or ["--no-limit"]),
+        ],
         env=env,
         cwd=REPO_ROOT,
         stdout=subprocess.PIPE,

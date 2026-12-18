@@ -225,7 +225,9 @@ class VerificationIssue(StrEnum):
     PROBE_EMPTY = "PROBE_EMPTY"  # the guidance probe found nothing, or couldn't run
     INCOMPLETE_POINT = "INCOMPLETE_POINT"  # a verify-2 point missing what settles it: dropped
     ANSWER_KIND_FIXED = "ANSWER_KIND_FIXED"  # an answer kind its check can't take, set to the one it can
-    BASELINE_UNREADABLE = "BASELINE_UNREADABLE"  # verified without the accounts' products: the baseline is gone or invalid
+    BASELINE_UNREADABLE = (
+        "BASELINE_UNREADABLE"  # verified without the accounts' products: the baseline is gone or invalid
+    )
     REQUIRED_CHECK_MISSING = "REQUIRED_CHECK_MISSING"  # a linked item's points lack its required check
 
 
@@ -276,7 +278,9 @@ class VerificationSet(Contract):
     program_id: str = "c05.verification"
     program_version: str = Field(min_length=1)
     evidence_services_version: str = Field(min_length=1)
-    verticals_sha256: str | None = Field(default=None, pattern=SHA256_PATTERN)  # None: no claim was routed, so none read
+    verticals_sha256: str | None = Field(
+        default=None, pattern=SHA256_PATTERN
+    )  # None: no claim was routed, so none read
     claims: tuple[ClaimVerification, ...]
     case_level_items: tuple[CaseLevelItem, ...] = ()
     points: tuple[VerificationPoint, ...] = ()

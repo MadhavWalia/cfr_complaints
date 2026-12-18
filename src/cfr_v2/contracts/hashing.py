@@ -4,6 +4,7 @@ All identity hashes (``claim_set_hash``, ``input_snapshot_hash``, manifest
 checksums) go through :func:`canonical_hash` so the same logical content always
 hashes identically regardless of key order, Python version or process.
 """
+
 from __future__ import annotations
 
 import hashlib

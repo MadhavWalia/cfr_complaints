@@ -47,7 +47,8 @@ async def test_responder_fallback_and_missing_fixture():
 
 
 @pytest.mark.parametrize(
-    "error, status", [(RetryableModelError, TaskStatus.FAILED_RETRYABLE), (PermanentModelError, TaskStatus.FAILED_PERMANENT)]
+    "error, status",
+    [(RetryableModelError, TaskStatus.FAILED_RETRYABLE), (PermanentModelError, TaskStatus.FAILED_PERMANENT)],
 )
 async def test_fixture_can_raise_errors(error, status):
     fake = FakeModelClient({("c02.pass1", _req().input_hash): error})

@@ -38,18 +38,14 @@ def init_telemetry(config_path: str | None = None, *, service_name: str = "cfr-v
         _instrument_httpx()
 
         atexit.register(shutdown_telemetry)
-        get_logger("cfr_v2.telemetry").info(
-            "Telemetry initialised (service=%s)", cfg.elf.service_name
-        )
+        get_logger("cfr_v2.telemetry").info("Telemetry initialised (service=%s)", cfg.elf.service_name)
     except Exception as exc:  # telemetry must never break the pipeline
         _state.enabled = False
         logging.basicConfig(
             level=logging.INFO,
             format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         )
-        logging.getLogger("cfr_v2.telemetry").warning(
-            "Telemetry disabled, falling back to stdlib logging: %s", exc
-        )
+        logging.getLogger("cfr_v2.telemetry").warning("Telemetry disabled, falling back to stdlib logging: %s", exc)
         endpoint = os.environ.get("CFR_OTLP_ENDPOINT")
         if endpoint:
             providers = dev.configure_otlp(endpoint, service_name)
@@ -57,9 +53,7 @@ def init_telemetry(config_path: str | None = None, *, service_name: str = "cfr-v
                 _state.telemetry = providers
                 _state.dev_exporter = True
                 atexit.register(shutdown_telemetry)
-                logging.getLogger("cfr_v2.telemetry").info(
-                    "Dev OTLP export to %s (service=%s)", endpoint, service_name
-                )
+                logging.getLogger("cfr_v2.telemetry").info("Dev OTLP export to %s (service=%s)", endpoint, service_name)
     return _state.telemetry
 
 

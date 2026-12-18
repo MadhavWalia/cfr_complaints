@@ -5,6 +5,7 @@ Sends traces, metrics and logs to a local OpenTelemetry Collector (the
 hosts never reach this: ``ee_logging`` configures its own exporters there.
 Opt in with ``CFR_OTLP_ENDPOINT`` (e.g. ``http://localhost:4318``).
 """
+
 from __future__ import annotations
 
 import logging

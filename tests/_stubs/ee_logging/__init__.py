@@ -1,4 +1,5 @@
 """Test stand-in for the private ``ee_logging`` package (see ../README.md)."""
+
 import logging
 
 

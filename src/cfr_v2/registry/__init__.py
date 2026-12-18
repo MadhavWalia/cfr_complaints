@@ -1,4 +1,5 @@
 """P4 — registries and release manifests. See lld/modules/p4-registries/README.md."""
+
 from __future__ import annotations
 
 from .manifests import (

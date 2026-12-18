@@ -7,6 +7,7 @@ decode ``jsonb`` to Python values. JSON is always sent as text and cast in SQL
 ``Database`` is a small thread-safe connection pool. ``transaction()`` yields a
 ``Tx`` that commits on success and rolls back on error; reads use it too.
 """
+
 from __future__ import annotations
 
 import os

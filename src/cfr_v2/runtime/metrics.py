@@ -4,6 +4,7 @@ Labels are bounded enums only: lane, stage, outcome, status. Case identifiers
 belong on spans, never here. Instruments are created at import; before telemetry
 starts they are OTel no-op proxies that bind to the real provider once it is set.
 """
+
 from __future__ import annotations
 
 import threading

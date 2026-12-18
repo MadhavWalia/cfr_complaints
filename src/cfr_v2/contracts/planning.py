@@ -2,6 +2,7 @@
 
 The C05 additions (scope, points, requests, runnable) are in lld/components/c05-planner/contracts.md §5.
 """
+
 from __future__ import annotations
 
 from enum import StrEnum

@@ -9,9 +9,7 @@ from cfr_v2.telemetry import _state, bootstrap, init_telemetry, shutdown_telemet
 def test_init_enables_on_success(monkeypatch, fake_elf_config):
     telemetry_obj = MagicMock()
     monkeypatch.setattr("ee_config.load_config", MagicMock(return_value=fake_elf_config))
-    monkeypatch.setattr(
-        "ee_logging.configure_telemetry", MagicMock(return_value=telemetry_obj)
-    )
+    monkeypatch.setattr("ee_logging.configure_telemetry", MagicMock(return_value=telemetry_obj))
     monkeypatch.setattr(bootstrap, "_instrument_httpx", MagicMock())
     monkeypatch.setattr(bootstrap, "_rewire_registered_file_loggers", MagicMock())
     monkeypatch.setattr("atexit.register", MagicMock())
@@ -35,9 +33,7 @@ def test_init_idempotent(monkeypatch):
 
 
 def test_init_disabled_on_config_failure(monkeypatch):
-    monkeypatch.setattr(
-        "ee_config.load_config", MagicMock(side_effect=RuntimeError("bad"))
-    )
+    monkeypatch.setattr("ee_config.load_config", MagicMock(side_effect=RuntimeError("bad")))
     assert init_telemetry() is None
     assert _state.enabled is False
 

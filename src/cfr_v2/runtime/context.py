@@ -3,6 +3,7 @@
 Jobs can be claimed by any process sharing the database, so the code that runs
 them looks its dependencies up here rather than closing over them.
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping

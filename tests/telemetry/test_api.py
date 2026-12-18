@@ -38,9 +38,7 @@ def test_telemetry_returns_state():
 def test_current_span_context_handles_errors(monkeypatch):
     from cfr_v2.telemetry import api
 
-    monkeypatch.setattr(
-        api.trace, "get_current_span", MagicMock(side_effect=RuntimeError)
-    )
+    monkeypatch.setattr(api.trace, "get_current_span", MagicMock(side_effect=RuntimeError))
     assert api._current_span_context() is None
 
 
@@ -178,9 +176,7 @@ def test_elf_headers_delegates_when_enabled(monkeypatch):
 
 def test_elf_headers_falls_back_on_error(monkeypatch):
     _state.enabled = True
-    monkeypatch.setattr(
-        "ee_logging.tracing.get_elf_headers", MagicMock(side_effect=RuntimeError)
-    )
+    monkeypatch.setattr("ee_logging.tracing.get_elf_headers", MagicMock(side_effect=RuntimeError))
     assert elf_headers({"x": "1"}) == {"x": "1"}
 
 
