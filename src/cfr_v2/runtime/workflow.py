@@ -22,8 +22,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from cfr_v2.contracts import Classification, TaskResult, TaskStatus, canonical_hash
-from cfr_v2.llm import ModelError
+from cfr_v2.contracts import Classification, ExecutionBudget, TaskResult, TaskStatus, canonical_hash
+from cfr_v2.llm import BudgetTracker, ModelError, case_budget
 from cfr_v2.state import CaseStateRepository
 from cfr_v2.telemetry import (
     add_event,
@@ -72,8 +72,14 @@ def run_job(rt: Runtime, job: jobs.ClaimedJob) -> str:
         reclaimed=job.reclaimed,
         queue_wait_sec=round(job.queue_wait_sec, 3),
     ) as attempt_span:
-        outcome, error_type = _settle(rt, job, attempt_span)
-        set_attributes(attempt_span, outcome=outcome)
+        budget = BudgetTracker(
+            ExecutionBudget(max_model_calls=rt.settings.case_max_model_calls or None),
+            name=f"case run {job.case_run_id}",
+            warn_at=rt.settings.case_warn_model_calls or None,
+        )
+        with case_budget(budget):
+            outcome, error_type = _settle(rt, job, attempt_span)
+        set_attributes(attempt_span, outcome=outcome, model_calls=budget.model_calls)
     if outcome != "RETRY":  # a retry is recorded before its job is requeued
         _record_attempt(rt, job, outcome, error_type)
     if outcome == "RETRY":

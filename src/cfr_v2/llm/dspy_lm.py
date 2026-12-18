@@ -28,6 +28,7 @@ import dspy
 from dspy.lm15 import Message, Request, Response, Usage
 from dspy.utils.exceptions import AdapterParseError
 
+from .budget import current_budget
 from .client import (
     ChatTurn,
     ModelClient,
@@ -76,6 +77,9 @@ class GatewayEngine(_Capabilities):
         if not call.redacted:
             raise UnredactedPayloadError(f"{call.program_id}: payload not marked redacted")
         schema = _output_schema(request.config.response_format)
+        budget = current_budget()
+        if budget is not None:
+            budget.reserve_call()
         response = await self.client.complete(
             ModelRequest(
                 program_id=call.program_id,
@@ -90,6 +94,8 @@ class GatewayEngine(_Capabilities):
                 output_schema=schema,
             )
         )
+        if budget is not None:
+            budget.record(response.usage)
         text = json.dumps(response.output, ensure_ascii=False) if schema is not None else str(response.output["text"])
         return Response(
             id=None,

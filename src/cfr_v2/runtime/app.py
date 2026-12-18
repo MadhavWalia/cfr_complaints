@@ -13,6 +13,7 @@ from cfr_v2.state import CaseStateRepository, Database, require_current_schema
 from cfr_v2.telemetry import current_traceparent, get_logger, link_to_current, set_attributes, span
 
 from . import context, jobs, metrics
+from .limits import WorkLimit
 from .plan_exec import Retrieval
 from .runner import Runner
 from .settings import RuntimeSettings
@@ -64,12 +65,14 @@ def start_runtime(
     handlers: Mapping[str, StageHandler] | None = None,
     listen_lanes: Sequence[Lane] | None = None,
     retrieval: Retrieval | None = None,
+    limit: WorkLimit | None = None,
 ) -> context.Runtime:
     """Open the database pool and start this process's lane workers.
 
     ``listen_lanes`` limits which lanes this process executes; ``()`` makes a
     submit-only process (e.g. an intake service). ``None`` serves every lane.
     ``retrieval`` runs the plans of releases that have it (LDR-0053); without it every run ends at PLAN_READY.
+    ``limit`` stops it taking new jobs once reached (LDR-0056); the worker command always gives one or is told not to.
     Jobs left by dead processes are picked up automatically once their leases expire.
     Raises ``SchemaOutOfDateError`` if the database is missing migrations.
     """
@@ -94,7 +97,7 @@ def start_runtime(
         db.close()
         raise
     runtime = context.Runtime(
-        settings=settings, db=db, store=store, handlers=handlers or default_handlers(), retrieval=retrieval
+        settings=settings, db=db, store=store, handlers=handlers or default_handlers(), retrieval=retrieval, limit=limit
     )
     context.install(runtime)
     runtime.runner = Runner(runtime, lanes)

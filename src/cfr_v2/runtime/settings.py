@@ -26,6 +26,10 @@ class RuntimeSettings:
     # Whole-run attempts (crash recoveries and infrastructure retries) before FAILED.
     max_job_attempts: int = 5
     retry_backoff_sec: float = 2.0
+    # Model calls one attempt at a case run may make (LDR-0056): a stop for a case in a loop, well above any
+    # real case (about 6, plus 3 per claim), and a warning before it. 0 turns either off.
+    case_max_model_calls: int = 100
+    case_warn_model_calls: int = 50
     # Attempts of one produce step (model call + upload) inside a run attempt.
     step_max_attempts: int = 3
     step_backoff_sec: float = 1.0
@@ -50,4 +54,6 @@ class RuntimeSettings:
             lease_sec=float(env.get("CFR_LEASE_SEC", defaults.lease_sec)),
             heartbeat_sec=float(env.get("CFR_HEARTBEAT_SEC", defaults.heartbeat_sec)),
             max_job_attempts=int(env.get("CFR_MAX_JOB_ATTEMPTS", defaults.max_job_attempts)),
+            case_max_model_calls=int(env.get("CFR_CASE_MAX_MODEL_CALLS", defaults.case_max_model_calls)),
+            case_warn_model_calls=int(env.get("CFR_CASE_WARN_MODEL_CALLS", defaults.case_warn_model_calls)),
         )

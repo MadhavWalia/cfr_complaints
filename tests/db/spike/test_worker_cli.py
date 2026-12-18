@@ -84,6 +84,35 @@ def test_worker_cli_runs_queued_jobs_and_stops_on_sigterm(runtime_settings, s3_s
         db.close()
 
 
+def test_worker_cli_stops_by_itself_at_its_limit(runtime_settings, s3_settings, store, stores_url):
+    rt = start_runtime(runtime_settings, store, listen_lanes=())
+    try:
+        manifest = ReleaseRegistry(REPO_ROOT / "registry").load(IntakeSettings().release_id)
+        pinned = pin_manifest(manifest, store=store, db=rt.db)
+        for case in ("limit-1", "limit-2", "limit-3"):
+            submit(make_request(case), release_manifest_ref=pinned)
+    finally:
+        stop_runtime()
+
+    proc = _worker(runtime_settings, s3_settings, stores_url=stores_url, limit=["--max-cases", "2"])
+    out, _ = proc.communicate(timeout=90)  # no signal sent
+    assert proc.returncode == 0 and b"limit reached" in out, out.decode()
+    db = Database(runtime_settings.state_database_url, max_connections=1)
+    try:
+        with db.transaction() as tx:
+            counts = dict(tx.all("SELECT status, count(*) FROM workflow_job GROUP BY 1"))
+    finally:
+        db.close()
+    assert counts == {"SUCCEEDED": 2, "QUEUED": 1}
+
+
+@pytest.mark.parametrize("args", [[], ["--max-queued", "5"], ["--no-limit", "--max-cases", "5"], ["--max-cases", "0"]])
+def test_worker_cli_needs_a_limit_or_a_deliberate_none(args, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2 and "--max-cases" in capsys.readouterr().err
+
+
 def test_worker_cli_refuses_to_start_on_runs_of_an_older_release(runtime_settings, s3_settings, store):
     """Queued runs pinned to a release whose stage versions differ from the code's are never run:
     on 2026-11-10 thousands went through C02 and C03, then failed at routing (LDR-0022)."""
@@ -111,7 +140,9 @@ def test_worker_cli_refuses_to_start_on_runs_of_an_older_release(runtime_setting
     assert status == "QUEUED"  # untouched
 
 
-def _worker(runtime_settings, s3_settings, *, stores_url: str | None = None) -> subprocess.Popen:
+def _worker(
+    runtime_settings, s3_settings, *, stores_url: str | None = None, limit: list[str] | None = None
+) -> subprocess.Popen:
     env = os.environ | {
         "PYTHONPATH": str(REPO_ROOT / "src"),
         "CFR_STATE_DATABASE_URL": runtime_settings.state_database_url,
@@ -127,7 +158,7 @@ def _worker(runtime_settings, s3_settings, *, stores_url: str | None = None) -> 
         env["CFR_STORES_DATABASE_URL"] = stores_url
     env.pop("CFR_OTLP_ENDPOINT", None)
     return subprocess.Popen(
-        [sys.executable, "-m", "cfr_v2.runtime", "--lanes", "batch", "--drain-timeout", "5"],
+        [sys.executable, "-m", "cfr_v2.runtime", "--lanes", "batch", "--drain-timeout", "5", *(limit or ["--no-limit"])],
         env=env,
         cwd=REPO_ROOT,
         stdout=subprocess.PIPE,

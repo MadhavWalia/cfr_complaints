@@ -1,4 +1,4 @@
-"""P5 model-client interface, error taxonomy and budget accounting.
+"""P5 model-client interface and error taxonomy.
 
 Components never talk to the gateway directly; they call a ``ModelClient``.
 The gateway-backed client is in ``gateway.py``; tests use the fake.
@@ -7,13 +7,11 @@ See lld/modules/p5-llm-gateway/README.md and LDR-0013.
 
 from __future__ import annotations
 
-import threading
-from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 from pydantic import Field, JsonValue, model_validator
 
-from cfr_v2.contracts import Contract, ExecutionBudget, TaskStatus, canonical_hash
+from cfr_v2.contracts import Contract, TaskStatus, canonical_hash
 
 
 class ChatTurn(Contract):
@@ -130,49 +128,3 @@ class UnredactedPayloadError(ModelError):
 
 class ModelClient(Protocol):
     async def complete(self, request: ModelRequest) -> ModelResponse: ...
-
-
-@dataclass
-class BudgetTracker:
-    """Per-case-run usage against an ``ExecutionBudget`` (HD-09). Thread-safe."""
-
-    budget: ExecutionBudget
-    model_calls: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
-    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-
-    def reserve_call(self) -> None:
-        with self._lock:
-            limit = self.budget.max_model_calls
-            if limit is not None and self.model_calls >= limit:
-                raise BudgetExhaustedError(f"model call limit {limit} reached")
-            self.model_calls += 1
-
-    def record(self, usage: ModelUsage) -> None:
-        with self._lock:
-            self.input_tokens += usage.input_tokens
-            self.output_tokens += usage.output_tokens
-            over = []
-            if self.budget.max_input_tokens is not None and self.input_tokens > self.budget.max_input_tokens:
-                over.append("input")
-            if self.budget.max_output_tokens is not None and self.output_tokens > self.budget.max_output_tokens:
-                over.append("output")
-        if over:
-            raise BudgetExhaustedError(f"{'/'.join(over)} token budget exceeded")
-
-
-class GuardedModelClient:
-    """Wraps any client with redaction enforcement and budget accounting."""
-
-    def __init__(self, inner: ModelClient, tracker: BudgetTracker) -> None:
-        self.inner = inner
-        self.tracker = tracker
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        if not request.redacted:
-            raise UnredactedPayloadError(f"{request.program_id}: payload not marked redacted")
-        self.tracker.reserve_call()
-        response = await self.inner.complete(request)
-        self.tracker.record(response.usage)
-        return response

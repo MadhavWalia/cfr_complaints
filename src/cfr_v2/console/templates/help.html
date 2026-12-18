@@ -43,8 +43,8 @@
   <h2 id="run-cases-h">Run a few cases through the pipeline</h2>
   <ol>
     <li><a href="/intake#intake.synthetic">Admit synthetic cases</a> (no customer data), or a list of case numbers. Nothing calls a model yet.</li>
-    <li>Check the queue on <a href="/system">System</a>: a worker takes every queued run, not only yours.</li>
-    <li><a href="/system#system.worker">Start a worker</a> with a small cap on queued runs. It calls the models for every run.</li>
+    <li>Check the queue on <a href="/system">System</a>: a worker takes whatever is queued, not only your runs.</li>
+    <li><a href="/system#system.worker">Start a worker</a> with a limit on the cases it runs. It calls the models for every one.</li>
     <li>Follow them on <a href="/cases">Cases</a>; each case shows its timeline and every stage's result.</li>
     <li>Stop the worker from its job page when they're done. It finishes the cases it holds first.</li>
   </ol>

@@ -173,9 +173,10 @@ counted under `NO_BASELINE` in the summary. `CFR_INTAKE_BASELINE=0` fetches case
 Intake is submit-only: it admits and enqueues. Workflows run in worker processes:
 
 ```bash
-.venv/bin/python -m cfr_v2.runtime                    # serve every lane until SIGTERM / Ctrl+C
-.venv/bin/python -m cfr_v2.runtime --lanes realtime   # one lane only
-.venv/bin/python -m cfr_v2.runtime --max-queued 10    # refuse to start if more than 10 jobs wait
+.venv/bin/python -m cfr_v2.runtime --max-cases 10     # run at most 10 queued cases, then stop
+.venv/bin/python -m cfr_v2.runtime --max-calls 500    # take no new case once 500 model calls are made
+.venv/bin/python -m cfr_v2.runtime --no-limit         # run everything until SIGTERM / Ctrl+C
+.venv/bin/python -m cfr_v2.runtime --max-cases 10 --max-queued 10   # and don't start if more than 10 wait
 ```
 
 Run as many workers as needed; any worker picks up jobs whose previous worker died.
@@ -188,8 +189,13 @@ placeholder for C05, so **starting a worker sends every queued case to the model
   to start (exit 2) while any belong to a release whose stage versions differ from the code's, or
   that was never pinned, or when more than `--max-queued` are waiting (LDR-0022). Jobs are left
   untouched. `--allow-incompatible` overrides the release check.
+- **A worker needs a limit:** `--max-cases`, `--max-calls`, or a deliberate `--no-limit`. At a limit it
+  finishes the cases it has and stops; the rest stay queued. Running cases can take the calls past
+  `--max-calls`. The limit is per worker, so two workers do twice as much.
 - **Check the queue before starting a worker,** and use `--max-queued` when testing: queued runs
   from earlier batches run too.
+- **A case is stopped at 100 model calls** (`CFR_CASE_MAX_MODEL_CALLS`), with a warning at 50
+  (`CFR_CASE_WARN_MODEL_CALLS`); 0 turns either off. A real case makes about 6, plus 3 per claim.
 
 Try the stages on a few cases first:
 

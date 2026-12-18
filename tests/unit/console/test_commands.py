@@ -298,7 +298,10 @@ def test_evaluation_review_and_system_commands(ctx, tmp_path):
     assert _args("evaluation.routing_score", {"workbook": book}, ctx, tmp_path)[:2] == ["score", "routing"]
     assert BY_ID["evaluation.routing_score"].page == "/evaluation/routing"
     assert _args("system.worker", {"max_queued": "25"}, ctx, tmp_path) == [
-        "--lanes", "batch,realtime", "--max-queued", "25", "--drain-timeout", "30",
+        "--lanes", "batch,realtime", "--max-cases", "10", "--max-queued", "25", "--drain-timeout", "30",
+    ]  # fmt: skip
+    assert _args("system.worker", {"max_cases": "3", "max_calls": "90"}, ctx, tmp_path)[2:6] == [
+        "--max-cases", "3", "--max-calls", "90",
     ]  # fmt: skip
     assert BY_ID["system.worker"].long_running
     assert _args("system.smoke", {"check": "embeddings-load"}, ctx, tmp_path) == ["--embeddings-load"]

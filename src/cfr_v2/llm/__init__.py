@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from .bridge import ModelLoop, close_model_loop, model_loop
+from .budget import BudgetTracker, case_budget
 from .client import (
     BudgetExhaustedError,
-    BudgetTracker,
-    GuardedModelClient,
     ModelBlockedError,
     ModelClient,
     ModelConfigError,
@@ -46,7 +45,6 @@ __all__ = [
     "GatewayEmbeddingClient",
     "GatewayModelClient",
     "GatewaySettings",
-    "GuardedModelClient",
     "Metered",
     "ModelBlockedError",
     "ModelClient",
@@ -63,6 +61,7 @@ __all__ = [
     "RateGate",
     "RetryableModelError",
     "UnredactedPayloadError",
+    "case_budget",
     "classify",
     "close_model_loop",
     "embed_allowing_blocks",
