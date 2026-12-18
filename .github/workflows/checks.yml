@@ -1,0 +1,52 @@
+# What every pull request must pass: lint, layout and the offline tests. No secrets, and no access to the
+# repository beyond reading it. The database tests need Postgres and RustFS, and are run locally.
+# The repository is public, so these logs are too: tests print counts and invented data only.
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONPATH: src
+
+jobs:
+  checks:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false # each says what it found
+      matrix:
+        include:
+          - name: lint
+            run: ruff check --output-format github src tests && ruff format --check src tests
+          - name: tests
+            run: pytest tests/unit tests/telemetry --ignore=tests/unit/console -rs
+          - name: console tests
+            run: pytest tests/unit/console -rs
+    steps:
+      # Actions are pinned to a commit: a tag can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.9.3"
+          enable-cache: true
+          cache-dependency-glob: requirements/ci.txt
+      - name: Install the locked packages
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python --require-hashes --only-binary :all: -r requirements/ci.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Run
+        run: ${{ matrix.run }}
