@@ -451,7 +451,7 @@ def test_procedures_search_reads_the_snapshots_store_in_postgres(lightrag_on, mo
     assert "Collections.pdf / Late fees" in printed and "How late fees" in printed
     assert cli.main(["search", "sha256:" + "e" * 64, "late fees"]) == 2  # no store: refused, no model call
     assert "no store cfr_procedures_eeeeeeeeeeee" in capsys.readouterr().err
-    monkeypatch.setenv("CFR_STORES_DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/cfr_stores")
+    monkeypatch.setenv("CFR_STORES_DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/cfr_stores?connect_timeout=2")
     assert cli.main(["search", ref, "late fees"]) == 2
     err = capsys.readouterr().err
     assert "can't read the stores database" in err and ":x@" not in err
