@@ -366,6 +366,7 @@ CFR_DB_DRIVER=psycopg2 .venv/bin/pytest tests/db   # same suite on psycopg2
 
 ```bash
 .venv/bin/ruff check src tests           # lint: no errors are expected
+.venv/bin/ruff format src tests          # layout: run it before committing
 ```
 
 A function over the complexity limit fails the lint (`pyproject.toml`). Split it rather than adding a
