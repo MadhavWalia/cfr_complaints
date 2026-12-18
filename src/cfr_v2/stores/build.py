@@ -40,6 +40,8 @@ from cfr_v2.llm import EmbeddingClient, ModelClient
 from cfr_v2.state import Database
 from cfr_v2.telemetry import get_logger, record_documents, record_stage, set_attributes, span
 
+from .engine import BUILD_PASSES, STUCK_BATCHES, GatewayLlm, clear_failed, open_store_rag, progress
+from .opening import snapshot_store
 from .records import StoreKind, StoreRecord, StoreRecords, StoreState, snapshot_store_name, store_fingerprint
 from .sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS, SECTION_SEPARATOR, cleaned
 
@@ -239,8 +241,6 @@ async def insert_procedures(
 ) -> Inserted:
     """Insert what isn't processed yet, in passes: failed documents are cleared and tried again.
     ``batch``: documents per insert, ``PROCEDURE_BATCH`` unless given."""
-    from .engine import BUILD_PASSES, progress
-
     ids = {d.doc_id for d in documents}
     ended = None
     for number in range(1, BUILD_PASSES + 1):
@@ -261,8 +261,6 @@ async def _insert_pass(
     rag: Any, documents: Sequence[StoreDocument], llm: Any, number: int, stop: threading.Event | None, size: int
 ) -> str | None:
     from lightrag.base import DocStatus
-
-    from .engine import STUCK_BATCHES, clear_failed, progress
 
     ids, names = {d.doc_id for d in documents}, file_names(documents)
     labels = {"kind": llm.kind, "store": llm.store}
@@ -392,8 +390,6 @@ async def build_store(
     concurrency: int = 16,
     stop: threading.Event | None = None,
 ) -> StoreReport:
-    from .engine import GatewayLlm, open_store_rag
-
     started = time.monotonic()
     records = StoreRecords(db)
     name = snapshot_store_name(kind, procedures_ref)
@@ -420,8 +416,6 @@ def plan_store_append(
     db: Database, from_ref: str, passages: Sequence[Any], kind: StoreKind = StoreKind.PROCEDURES
 ) -> tuple[AppendPlan, StoreRecord]:
     """What appending would change, against the earlier snapshot's store: nothing is written."""
-    from .procedures import snapshot_store
-
     records = StoreRecords(db)
     source = snapshot_store(records, kind, from_ref)
     documents, repeated = store_documents(passages)
@@ -442,9 +436,6 @@ async def append_store(
     stop: threading.Event | None = None,
 ) -> StoreReport:
     """``passages``: the later snapshot's. Copies the earlier store, then changes the difference."""
-    from .engine import GatewayLlm, open_store_rag
-    from .procedures import snapshot_store
-
     started = time.monotonic()
     records = StoreRecords(db)
     source = snapshot_store(records, kind, from_ref)

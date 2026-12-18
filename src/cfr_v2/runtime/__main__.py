@@ -146,7 +146,7 @@ def queue_is_runnable(
     from cfr_v2.registry import load_pinned
     from cfr_v2.state import Database
     from cfr_v2.stores import StoreKind, StoreRecords, stores_url
-    from cfr_v2.stores.procedures import procedure_store, snapshot_store
+    from cfr_v2.stores.opening import procedure_store, snapshot_store
 
     from .release_check import QUEUE_SQL, assess_queue, over_cap, queue_problems, store_problems
 

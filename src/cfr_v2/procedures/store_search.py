@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from typing import Any
 
 from cfr_v2.contracts import ProcedureHit, ProcedureSearchRequest, ProcedureSearchResult
+from cfr_v2.stores import StoreKind
 from cfr_v2.stores.engine import GatewayLlm, LightRagSearch
+from cfr_v2.stores.opening import open_snapshot_search
 
-from .search import Passage
+from .search import Passage, corpus_passages
 
 
 class LightRagProcedureSearch(LightRagSearch):
@@ -38,3 +41,16 @@ class LightRagProcedureSearch(LightRagSearch):
 
     def _result(self, *, blocked: bool, hits: tuple[ProcedureHit, ...]) -> ProcedureSearchResult:
         return ProcedureSearchResult(procedures_ref=self.procedures_ref, blocked=blocked, hits=hits)
+
+
+async def open_procedure_search(procedures_ref: str, stack: AsyncExitStack, **store: Any) -> LightRagProcedureSearch:
+    """``procedure.search`` over the snapshot's store, opened on ``stack`` after its checks. ``store`` is what
+    ``open_snapshot_search`` needs: ``artifacts``, ``db``, ``url``, ``embedder`` and ``client``."""
+    return await open_snapshot_search(
+        StoreKind.PROCEDURES,
+        procedures_ref,
+        stack,
+        read_passages=corpus_passages,
+        search=LightRagProcedureSearch,
+        **store,
+    )

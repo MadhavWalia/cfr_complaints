@@ -217,7 +217,9 @@ def test_opening_a_store_reads_its_snapshot_off_the_loop(monkeypatch):
     """8,200 articles read on the loop would hold up every model call of the process."""
     from contextlib import AsyncExitStack
 
-    from cfr_v2.stores import procedures as stores
+    from cfr_v2.chc.store_search import open_chc_search
+    from cfr_v2.procedures.store_search import open_procedure_search
+    from cfr_v2.stores import opening as stores
 
     seen = []
 
@@ -229,7 +231,7 @@ def test_opening_a_store_reads_its_snapshot_off_the_loop(monkeypatch):
 
     async def opening():
         async with AsyncExitStack() as stack:
-            for open_store in (stores.open_chc_search, stores.open_procedure_search):
+            for open_store in (open_chc_search, open_procedure_search):
                 with pytest.raises(stores.ProcedureStoreError, match="no store"):
                     await open_store(SNAPSHOT, stack, artifacts=None, db=_Db(), url="", embedder=None, client=None)
 
@@ -245,7 +247,7 @@ class _Db:
 
 def test_an_unreachable_stores_database_is_raised_and_a_wrong_store_is_failed(monkeypatch):
     from cfr_v2.retrieval import document_adapters
-    from cfr_v2.stores import procedures as stores
+    from cfr_v2.stores import opening as stores
 
     trouble = {}
 

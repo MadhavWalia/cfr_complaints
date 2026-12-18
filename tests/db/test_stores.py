@@ -470,7 +470,7 @@ def test_a_snapshots_store_is_built_a_document_per_procedure_and_resumes(lightra
     from cfr_v2.procedures import corpus_passages
     from cfr_v2.procedures.search import procedure_id
     from cfr_v2.stores.build import BuildRefusedError, build_store
-    from cfr_v2.stores.procedures import check_snapshot
+    from cfr_v2.stores.opening import check_snapshot
     from tests.unit.procedures.test_lightrag import _extraction
     from tests.unit.procedures.test_search import _corpus, _snapshot
 
@@ -513,8 +513,9 @@ def test_a_later_snapshot_is_appended_to_a_copy_changing_only_the_difference(lig
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
     from cfr_v2.procedures import corpus_passages
+    from cfr_v2.procedures.store_search import open_procedure_search
     from cfr_v2.stores.build import append_store, build_store, plan_store_append
-    from cfr_v2.stores.procedures import check_snapshot, open_procedure_search
+    from cfr_v2.stores.opening import check_snapshot
     from tests.unit.procedures.test_lightrag import _extraction
     from tests.unit.procedures.test_search import _corpus, _document, _snapshot
 
@@ -783,12 +784,13 @@ def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snap
 
     from cfr_v2.artifacts import InMemoryArtifactStore
     from cfr_v2.chc.search import article_id, chc_passages
+    from cfr_v2.chc.store_search import open_chc_search
     from cfr_v2.contracts import ChcSearchRequest, ReleaseManifest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
     from cfr_v2.stores import chc_store_name
     from cfr_v2.stores.build import append_store, build_store, plan_store_append
     from cfr_v2.stores.manage import StorePinnedError, delete_store, pinned_by
-    from cfr_v2.stores.procedures import ProcedureStoreError, check_snapshot, open_chc_search
+    from cfr_v2.stores.opening import ProcedureStoreError, check_snapshot
     from tests.unit.procedures.test_lightrag import _extraction
 
     artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
@@ -864,10 +866,10 @@ def test_a_chc_section_over_the_chunk_limit_is_cut_into_overlapping_windows_and_
     window goes back to the section."""
     from cfr_v2.artifacts import InMemoryArtifactStore
     from cfr_v2.chc.search import article_id, chc_passages
+    from cfr_v2.chc.store_search import open_chc_search
     from cfr_v2.contracts import ChcSearchRequest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
     from cfr_v2.stores.build import build_store
-    from cfr_v2.stores.procedures import open_chc_search
     from cfr_v2.stores.sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS
     from tests.unit.procedures.test_lightrag import _extraction
 

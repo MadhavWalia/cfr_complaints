@@ -804,7 +804,7 @@ def chc_store_problem(snapshot: str, env: Mapping[str, str]) -> str | None:
 def _store_problem(kind: str, snapshot: str, env: Mapping[str, str]) -> str | None:
     from cfr_v2.state import Database
     from cfr_v2.stores import StoreKind, StoreRecords, stores_url
-    from cfr_v2.stores.procedures import ProcedureStoreError, snapshot_store
+    from cfr_v2.stores.opening import ProcedureStoreError, snapshot_store
 
     db = Database(stores_url(env), max_connections=1)
     try:

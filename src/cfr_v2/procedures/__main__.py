@@ -352,10 +352,11 @@ def print_hits(result, *, show_text: bool) -> None:
 def run_search(args: argparse.Namespace) -> int:
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import model_loop
+    from cfr_v2.procedures.store_search import open_procedure_search
     from cfr_v2.state import Database
     from cfr_v2.stores import stores_url
     from cfr_v2.stores.engine import StoreMismatchError
-    from cfr_v2.stores.procedures import ProcedureStoreError, open_procedure_search
+    from cfr_v2.stores.opening import ProcedureStoreError
 
     request = ProcedureSearchRequest(query=_masker().mask(args.query), limit=args.limit, redacted=True)
     url = stores_url()

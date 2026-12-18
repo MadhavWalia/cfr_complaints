@@ -260,7 +260,7 @@ def run_build_command(args: argparse.Namespace, url: str) -> int:
 
     from .build import BuildRefusedError, append_store, build_store, plan_store_append
     from .engine import build_embedding_settings
-    from .procedures import ProcedureStoreError
+    from .opening import ProcedureStoreError
 
     artifacts = S3ArtifactStore(S3Settings.from_env())
     kind, passages = snapshot_passages(artifacts, args.snapshot)

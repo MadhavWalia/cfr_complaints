@@ -178,10 +178,10 @@ class FlakyEmbeddings(FakeEmbeddingClient):
 
 
 def test_a_build_stops_when_nothing_gets_through(tmp_path, monkeypatch, caplog):
-    from cfr_v2.stores import build, engine
+    from cfr_v2.stores import build
 
     monkeypatch.setattr(build, "PROCEDURE_BATCH", 1)
-    monkeypatch.setattr(engine, "STUCK_BATCHES", 2)
+    monkeypatch.setattr(build, "STUCK_BATCHES", 2)
     client, passages = FakeModelClient(responder=_extraction), _passages()
     stuck = asyncio.run(build_test_store(tmp_path, passages, FlakyEmbeddings(failures=10**6), client))
     assert stuck.ended == "stuck" and stuck.processed == 0

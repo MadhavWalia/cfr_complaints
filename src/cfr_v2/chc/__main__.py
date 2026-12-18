@@ -212,11 +212,12 @@ def print_hits(result, *, show_text: bool) -> None:
 def run_search(args: argparse.Namespace) -> int:
     from contextlib import AsyncExitStack
 
+    from cfr_v2.chc.store_search import open_chc_search
     from cfr_v2.contracts import ChcSearchRequest
     from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, model_loop
     from cfr_v2.state import Database
     from cfr_v2.stores import stores_url
-    from cfr_v2.stores.procedures import ProcedureStoreError, open_chc_search
+    from cfr_v2.stores.opening import ProcedureStoreError
 
     request = ChcSearchRequest(query=_masker().mask(args.query), limit=args.limit, redacted=True)
     url = stores_url()
