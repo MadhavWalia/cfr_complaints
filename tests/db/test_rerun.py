@@ -58,6 +58,9 @@ def test_a_run_re_run_from_selection_reuses_pass_1_and_2_and_runs_the_rest(runni
     assert _results(running.db, source) == before  # the source is untouched
     with running.db.transaction() as tx:
         run = CaseStateRepository(tx).case_run(item.rerun_id)
+        # the stage it starts at is recorded, so nothing shows it as still in C02 while C03 runs
+        history = CaseStateRepository(tx).state_history(item.rerun_id)
+        assert history == ["ADMITTED", "UNDERSTANDING", "SELECTING", "ROUTING", "PLANNING", FINAL_STATE]
         admitted = tx.scalar(
             "SELECT detail FROM case_run_event WHERE case_run_id = %(run)s AND state = 'ADMITTED'",
             {"run": item.rerun_id},

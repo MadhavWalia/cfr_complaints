@@ -12,8 +12,9 @@ import yaml
 
 REPO = Path(__file__).parents[2]
 ROOT = REPO / "docker/observability/grafana/provisioning"
-NAMES = ("cfr-overview", "cfr-pipeline")
-DASHBOARDS = {name: json.loads((ROOT / f"dashboards/{name}.json").read_text()) for name in NAMES}
+NAMES = ("cfr-overview", "cfr-pipeline")  # over telemetry
+EVERY = (*NAMES, "cfr-workers")  # and over the state database (LDR-0054)
+DASHBOARDS = {name: json.loads((ROOT / f"dashboards/{name}.json").read_text()) for name in EVERY}
 
 
 def _panels(name):
@@ -30,7 +31,7 @@ def test_every_panel_uses_a_provisioned_datasource(name):
     assert {t["datasource"]["uid"] for _, t in _targets(name)} == provisioned
 
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", EVERY)
 def test_ids_are_unique_and_panels_stay_on_the_grid_without_overlapping(name):
     panels = DASHBOARDS[name]["panels"]
     ids = [p["id"] for p in panels]
@@ -88,9 +89,10 @@ def test_the_queue_gauge_is_never_summed_across_processes():
             assert not re.search(r"sum[^(]*\(\{__name__=~\"cfr_queue_depth", expr), panel["title"]
 
 
-def test_the_two_dashboards_link_to_each_other():
-    assert DASHBOARDS["cfr-overview"]["links"][0]["url"] == f"/d/{DASHBOARDS['cfr-pipeline']['uid']}"
-    assert DASHBOARDS["cfr-pipeline"]["links"][0]["url"] == f"/d/{DASHBOARDS['cfr-overview']['uid']}"
+def test_the_dashboards_link_to_each_other():
+    uids = {name: f"/d/{DASHBOARDS[name]['uid']}" for name in EVERY}
+    for name in EVERY:
+        assert {link["url"] for link in DASHBOARDS[name]["links"]} == set(uids.values()) - {uids[name]}
 
 
 def test_store_panels_follow_the_kind_picker_and_the_store_picker_where_a_store_is_known():
@@ -104,3 +106,22 @@ def test_store_panels_follow_the_kind_picker_and_the_store_picker_where_a_store_
             assert follows, panel["title"]
         if "cfr_stores_documents" in query or 'name = "stores.build.' in query:
             assert "$kind" in query and "$store" in query, panel["title"]
+
+
+def test_the_workers_dashboard_reads_the_dashboard_views_only():
+    """Its login may read nothing else; tests/db/test_dashboard_views.py runs each query as that login."""
+    (source,) = yaml.safe_load((ROOT / "datasources/postgres.yaml").read_text())["datasources"]
+    assert source["user"] == "cfr_grafana"
+    for panel, target in _targets("cfr-workers"):
+        assert target["datasource"]["uid"] == panel["datasource"]["uid"] == source["uid"]
+        read = set(re.findall(r"dashboard\.(\w+)", target["rawSql"]))
+        assert read and read <= {"workers", "running", "attempts", "queue"}, panel["title"]
+
+
+def test_the_workers_dashboard_names_the_stages_as_the_console_does():
+    from cfr_v2.console.status import LINE
+
+    (running,) = [p for p in _panels("cfr-workers") if p["title"].startswith("Cases running now")]
+    (stage,) = [o for o in running["fieldConfig"]["overrides"] if o["matcher"]["options"] == "Stage"]
+    (mapping,) = next(p["value"] for p in stage["properties"] if p["id"] == "mappings")
+    assert {state: shown["text"] for state, shown in mapping["options"].items()} == dict(LINE)

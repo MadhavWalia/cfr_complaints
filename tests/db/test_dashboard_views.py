@@ -3,7 +3,10 @@ and the views say which workers are lost and what each running case is doing."""
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -145,3 +148,62 @@ def test_the_server_is_sent_a_verifier_never_the_password(db, monkeypatch):
         admin_execute(f'DROP ROLE IF EXISTS "{role}"')
     assert sent and not [s for s in sent if PASSWORD in s]
     assert any("SCRAM-SHA-256$4096:" in s for s in sent)
+
+
+PANELS = json.loads(
+    (Path(__file__).parents[2] / "docker/observability/grafana/provisioning/dashboards/cfr-workers.json").read_text()
+)["panels"]
+
+
+def _as_grafana_sends_it(sql: str) -> str:
+    """The macros the dashboard uses, expanded as Grafana's Postgres data source does, over the last day."""
+    sql = re.sub(r"\$__timeFilter\((\w+)\)", r"\1 BETWEEN now() - interval '1 day' AND now()", sql)
+    sql = re.sub(r"\$__timeGroupAlias\((\w+), '1h', 0\)", r'floor(extract(epoch from \1)/3600)*3600 AS "time"', sql)
+    assert "$__" not in sql, sql
+    return sql
+
+
+def _every_panel(grafana) -> dict[str, list[dict]]:
+    found = {}
+    for panel in PANELS:
+        if panel["type"] != "row":
+            with grafana.transaction() as tx:
+                found[panel["title"]] = tx.rows(_as_grafana_sends_it(panel["targets"][0]["rawSql"]))
+    return found
+
+
+def test_every_panel_of_the_workers_dashboard_runs_as_grafanas_login(db, grafana):
+    _seed(db)
+    with db.transaction() as tx:
+        workers.finished(tx, ClaimedJob("run-1", Lane.BATCH, 1, 3), "FAILED", "ValueError")
+        workers.claimed(tx, "alive", [ClaimedJob("run-1", Lane.BATCH, 2, 3, reclaimed=True)])
+    found = _every_panel(grafana)
+    assert found["Live workers"] == [{"workers": 1}] and found["Slots in use"] == [{"slots": "1 of 50"}]
+    assert found["Lost workers, last 24h"] == [{"lost": 1}] and found["Queued cases"] == [{"queued": 0}]
+    assert [(w["Worker"], w["Status"]) for w in found["Workers"]] == [("gone", "LOST"), ("alive", "RUNNING")]
+    (case,) = found["Cases running now, longest in a stage first"]
+    assert (case["Case run"], case["Stage"], case["Attempt"], case["Taken over"]) == ("run-1", "ROUTING", 2, "Yes")
+    (hour,) = found["Cases finished each hour"]
+    assert (hour["metric"], hour["cases"]) == ("FAILED", 1)
+    (history,) = found["History per worker"]
+    assert (history["Worker"], history["Succeeded"], history["Failed"]) == ("alive", 0, 1)
+    assert [(e["Error"], e["Then"], e["Times"]) for e in found["Errors"]] == [("ValueError", "Failed", 1)]
+    assert found["Time left at this pace"][0]["left_sec"] is not None
+
+
+def test_when_the_only_worker_dies_the_dashboard_says_so(db, grafana):
+    """Its cases stay RUNNING in the queue until another worker takes them: they're waiting, not running."""
+    _seed(db)
+    with db.transaction() as tx:
+        tx.execute("DELETE FROM worker WHERE worker_id = 'alive'")
+        tx.execute(
+            "UPDATE worker SET started_at = now() - interval '6 minutes', last_seen_at = now() - interval '1 minute'"
+        )
+        tx.execute("UPDATE workflow_job SET lease_owner = 'gone'")
+        tx.execute("UPDATE job_attempt SET worker_id = 'gone'")
+    found = _every_panel(grafana)
+    assert found["Live workers"] == [{"workers": 0}] and found["Queued cases"] == [{"queued": 1}]
+    assert found["Cases running now, longest in a stage first"] == []
+    assert found["Time left at this pace"] == [{"left_sec": -1}]  # shown as "No worker running"
+    (worker,) = found["Workers"]
+    assert worker["Status"] == "LOST" and round(worker["Up for"]) == 300  # until last seen, not until now

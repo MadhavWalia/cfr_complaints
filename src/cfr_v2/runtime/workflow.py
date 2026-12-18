@@ -143,7 +143,7 @@ def _execute(rt: Runtime, run_id: str) -> None:
     release = rt.retrieval.release(run["release_manifest_ref"]) if rt.retrieval is not None else None
     request_ref = run["request_ref"]
     upstream: list[str] = []
-    finished = False
+    finished = skipped = False
     for i, stage in enumerate(STAGES):
         last = i == len(STAGES) - 1
         input_hash = stage_input_hash(request_ref, stage.logical_task_id, tuple(upstream))
@@ -151,8 +151,13 @@ def _execute(rt: Runtime, run_id: str) -> None:
         if done is not None:
             upstream.append(done.output_artifact_refs[0])
             metrics.stage_outcomes.add(1, {"stage": stage.logical_task_id, "outcome": "skipped"})
+            skipped = True
             continue
 
+        if skipped:  # a re-run starts at this stage: the ones before it were copied, so never entered
+            with rt.db.transaction() as tx:
+                CaseStateRepository(tx).record_state(run_id, stage.state)
+            skipped = False
         started = time.perf_counter()
         with span(
             f"stage.{stage.logical_task_id}",
