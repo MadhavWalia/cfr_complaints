@@ -192,7 +192,7 @@ def document_adapters(
 
     def opener(open_store: Any) -> OpenSearch:
         async def open_search(snapshot: str, stack: AsyncExitStack) -> Any:
-            from cfr_v2.procedures.lightrag_engine import StoreMismatchError
+            from cfr_v2.stores.engine import StoreMismatchError
             from cfr_v2.stores.procedures import ProcedureStoreError, StoresUnreachableError
 
             try:

@@ -271,9 +271,9 @@ def print_summary(results: Sequence[Routed], metered: Metered, search_calls: int
 def run(args: argparse.Namespace) -> int:
     from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, GatewaySettings, model_loop
     from cfr_v2.llm.dspy_lm import gateway_lm
-    from cfr_v2.procedures.lightrag_engine import StoreMismatchError
     from cfr_v2.state import Database
     from cfr_v2.stores import stores_url
+    from cfr_v2.stores.engine import StoreMismatchError
     from cfr_v2.stores.procedures import ProcedureStoreError, open_procedure_search
 
     catalog = VerticalCatalog.load(args.verticals)

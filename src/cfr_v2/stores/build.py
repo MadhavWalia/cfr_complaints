@@ -37,11 +37,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cfr_v2.llm import EmbeddingClient, ModelClient
-from cfr_v2.procedures.sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS, SECTION_SEPARATOR, cleaned
 from cfr_v2.state import Database
 from cfr_v2.telemetry import get_logger, record_documents, record_stage, set_attributes, span
 
 from .records import StoreKind, StoreRecord, StoreRecords, StoreState, snapshot_store_name, store_fingerprint
+from .sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS, SECTION_SEPARATOR, cleaned
 
 logger = get_logger(__name__)
 
@@ -239,16 +239,16 @@ async def insert_procedures(
 ) -> Inserted:
     """Insert what isn't processed yet, in passes: failed documents are cleared and tried again.
     ``batch``: documents per insert, ``PROCEDURE_BATCH`` unless given."""
-    from cfr_v2.procedures.lightrag_engine import BUILD_PASSES, _progress
+    from .engine import BUILD_PASSES, progress
 
     ids = {d.doc_id for d in documents}
     ended = None
     for number in range(1, BUILD_PASSES + 1):
         ended = await _insert_pass(rag, documents, llm, number, stop, batch or PROCEDURE_BATCH)
-        state = await _progress(rag, ids)
+        state = await progress(rag, ids)
         if ended or not state.failed:
             break
-    state = await _progress(rag, ids)
+    state = await progress(rag, ids)
     refused = 0 if ended else len(documents) - state.processed - len(state.failed) - state.queued
     if refused:
         logger.error(
@@ -262,14 +262,14 @@ async def _insert_pass(
 ) -> str | None:
     from lightrag.base import DocStatus
 
-    from cfr_v2.procedures.lightrag_engine import STUCK_BATCHES, _clear_failed, _progress
+    from .engine import STUCK_BATCHES, clear_failed, progress
 
     ids, names = {d.doc_id for d in documents}, file_names(documents)
     labels = {"kind": llm.kind, "store": llm.store}
     # A trace per batch (LDR-0051): a whole build would be thousands of spans, unseen until it ended
     with span("stores.build.recover", new_trace=True, pass_no=number, **labels):
         started = time.monotonic()
-        cleared = await _clear_failed(rag)  # LightRAG rebuilds what they touched in the graph: model calls
+        cleared = await clear_failed(rag)  # LightRAG rebuilds what they touched in the graph: model calls
         if cleared:
             llm.stage("clear", time.monotonic() - started)
         started = time.monotonic()
@@ -277,7 +277,7 @@ async def _insert_pass(
         llm.stage("drain", time.monotonic() - started)
     known = await rag.doc_status.get_docs_by_statuses(list(DocStatus))
     waiting = [d for d in documents if d.doc_id not in known]
-    state = await _progress(rag, ids)
+    state = await progress(rag, ids)
     logger.info(
         "stores: pass %d: %d documents processed, %d to insert, %d failed",
         number,
@@ -299,7 +299,7 @@ async def _insert_pass(
                 ids=[d.doc_id for d in batch],
                 file_paths=[names[d.doc_id] for d in batch],
             )
-            state = await _progress(rag, ids)
+            state = await progress(rag, ids)
             set_attributes(
                 batch_span,
                 processed=state.processed,
@@ -392,7 +392,7 @@ async def build_store(
     concurrency: int = 16,
     stop: threading.Event | None = None,
 ) -> StoreReport:
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, open_store_rag
+    from .engine import GatewayLlm, open_store_rag
 
     started = time.monotonic()
     records = StoreRecords(db)
@@ -442,8 +442,7 @@ async def append_store(
     stop: threading.Event | None = None,
 ) -> StoreReport:
     """``passages``: the later snapshot's. Copies the earlier store, then changes the difference."""
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, open_store_rag
-
+    from .engine import GatewayLlm, open_store_rag
     from .procedures import snapshot_store
 
     started = time.monotonic()

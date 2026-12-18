@@ -267,7 +267,8 @@ def test_a_real_search_error_is_never_read_as_nothing_found(tmp_path):
     pytest.importorskip("lightrag")
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
     from cfr_v2.llm.client import ModelRateLimitedError
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch
+    from cfr_v2.procedures.store_search import LightRagProcedureSearch
+    from cfr_v2.stores.engine import GatewayLlm
     from tests.unit.procedures.test_lightrag import _extraction, _passages, build_test_store, open_test_rag
 
     passages, embedder, client = _passages(), FakeEmbeddingClient(), FakeModelClient(responder=_extraction)

@@ -96,8 +96,10 @@ async def open_procedure_search(
     client: Any,
 ) -> Any:
     """``procedure.search`` over the snapshot's store, opened on ``stack`` after its checks."""
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch, open_store_rag
     from cfr_v2.procedures.search import corpus_passages
+    from cfr_v2.procedures.store_search import LightRagProcedureSearch
+
+    from .engine import GatewayLlm, open_store_rag
 
     def read() -> tuple[StoreRecord, Sequence[Any], SnapshotCheck]:  # off the loop every model call shares
         record = procedure_store(StoreRecords(db), procedures_ref)
@@ -133,7 +135,8 @@ async def open_chc_search(
 ) -> Any:
     """A search of the CHC snapshot's store (LDR-0050), opened on ``stack`` after the same checks."""
     from cfr_v2.chc.search import LightRagChcSearch, chc_passages
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, open_store_rag
+
+    from .engine import GatewayLlm, open_store_rag
 
     def read() -> tuple[StoreRecord, Sequence[Any], SnapshotCheck]:  # off the loop every model call shares
         record = snapshot_store(StoreRecords(db), StoreKind.CHC, chc_ref)

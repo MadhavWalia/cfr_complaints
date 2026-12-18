@@ -19,8 +19,9 @@ from cfr_v2.contracts import (
     ProcedureSection,
 )
 from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient, ModelBlockedError, UnredactedPayloadError
-from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch
 from cfr_v2.procedures.search import Passage, passage_id
+from cfr_v2.procedures.store_search import LightRagProcedureSearch
+from cfr_v2.stores.engine import GatewayLlm
 
 REF = "sha256:" + "0" * 64
 
@@ -88,7 +89,7 @@ async def open_test_rag(workdir, embedder, llm, *, concurrency=2, query_only=Fal
     """What ``open_store_rag`` opens, minus Postgres: LightRAG's default storages in ``workdir``, so
     these tests need no database (the stores' own tests are tests/db/test_stores.py)."""
     pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import _opened
+    from cfr_v2.stores.engine import _opened
 
     async with _opened(workdir, embedder, llm, concurrency=concurrency, query_only=query_only, storage={}) as rag:
         yield rag
@@ -177,11 +178,10 @@ class FlakyEmbeddings(FakeEmbeddingClient):
 
 
 def test_a_build_stops_when_nothing_gets_through(tmp_path, monkeypatch, caplog):
-    from cfr_v2.procedures import lightrag_engine
-    from cfr_v2.stores import build
+    from cfr_v2.stores import build, engine
 
     monkeypatch.setattr(build, "PROCEDURE_BATCH", 1)
-    monkeypatch.setattr(lightrag_engine, "STUCK_BATCHES", 2)
+    monkeypatch.setattr(engine, "STUCK_BATCHES", 2)
     client, passages = FakeModelClient(responder=_extraction), _passages()
     stuck = asyncio.run(build_test_store(tmp_path, passages, FlakyEmbeddings(failures=10**6), client))
     assert stuck.ended == "stuck" and stuck.processed == 0
@@ -314,7 +314,7 @@ def test_a_blocked_keyword_call_is_reported_too(tmp_path):
 
 def test_lightrags_logs_keep_their_place_but_lose_any_quoted_text():
     pytest.importorskip("lightrag")
-    from cfr_v2.procedures.lightrag_engine import NoTextInLightRagLogs
+    from cfr_v2.stores.engine import NoTextInLightRagLogs
 
     def logged(message, *args):
         record = logging.LogRecord("lightrag", logging.ERROR, "operate.py", 4952, message, args, None)
@@ -347,7 +347,7 @@ def test_lightrags_logs_keep_their_place_but_lose_any_quoted_text():
     ],
 )
 def test_failure_reasons_are_fixed_words(error, reason):
-    from cfr_v2.procedures.lightrag_engine import _reason
+    from cfr_v2.stores.engine import _reason
 
     assert _reason(error) == reason
 
@@ -355,7 +355,7 @@ def test_failure_reasons_are_fixed_words(error, reason):
 def test_tracing_flushes_is_safe_without_the_private_method():
     from types import SimpleNamespace
 
-    from cfr_v2.procedures.lightrag_engine import _trace_flushes
+    from cfr_v2.stores.engine import _trace_flushes
 
     _trace_flushes(SimpleNamespace(), GatewayLlm(FakeModelClient()))
 
@@ -363,7 +363,7 @@ def test_tracing_flushes_is_safe_without_the_private_method():
 def test_lightrag_outlasts_the_gateway_clients_own_retries():
     from cfr_v2.llm import GatewaySettings
     from cfr_v2.llm.embeddings import EmbeddingSettings
-    from cfr_v2.procedures.lightrag_engine import EMBEDDING_TIMEOUT_SEC, LLM_TIMEOUT_SEC, build_embedding_settings
+    from cfr_v2.stores.engine import EMBEDDING_TIMEOUT_SEC, LLM_TIMEOUT_SEC, build_embedding_settings
 
     assert EMBEDDING_TIMEOUT_SEC >= build_embedding_settings(EmbeddingSettings()).call_deadline_sec
     assert LLM_TIMEOUT_SEC >= GatewaySettings().call_deadline_sec
@@ -371,7 +371,7 @@ def test_lightrag_outlasts_the_gateway_clients_own_retries():
 
 def test_a_build_embeds_fewer_at_once_and_waits_longer_unless_told_to_be_stricter():
     from cfr_v2.llm.embeddings import EmbeddingSettings
-    from cfr_v2.procedures.lightrag_engine import build_embedding_settings
+    from cfr_v2.stores.engine import build_embedding_settings
 
     default = build_embedding_settings(EmbeddingSettings())
     assert (default.max_concurrency, default.call_deadline_sec) == (3, 1800)
@@ -393,7 +393,7 @@ def test_closing_lightrag_stops_its_call_workers(tmp_path):
 def test_stopping_workers_survives_a_shutdown_that_fails(caplog):
     from types import SimpleNamespace
 
-    from cfr_v2.procedures.lightrag_engine import _stop_workers
+    from cfr_v2.stores.engine import _stop_workers
 
     async def broken():
         raise RuntimeError("no")
@@ -428,7 +428,7 @@ def test_importing_lightrag_leaves_logging_as_it_was():
 
     code = (
         "import logging\n"
-        "from cfr_v2.procedures.lightrag_engine import _import_lightrag\n"
+        "from cfr_v2.stores.engine import _import_lightrag\n"
         "_import_lightrag()\n"
         "root = logging.getLogger()\n"
         "print(len(root.handlers), root.level)\n"

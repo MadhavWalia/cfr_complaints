@@ -114,7 +114,7 @@ async def copy_from_ailn(
     """Copy AILN's ``workspace`` into the store ``target`` in the stores database at ``url``."""
     import time
 
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, open_store_rag
+    from .engine import GatewayLlm, open_store_rag
 
     started = time.monotonic()
     check_name(target)

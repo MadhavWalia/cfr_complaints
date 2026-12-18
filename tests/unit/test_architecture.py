@@ -48,11 +48,9 @@ KNOWN_PRIVATE_IMPORTS = {
     "cfr_v2.optimize.runner -> cfr_v2.llm.dspy_lm._ADAPTER",
     "cfr_v2.optimize.runner -> cfr_v2.llm.dspy_lm._model_error",
     "cfr_v2.optimize.session -> cfr_v2.llm.dspy_lm._model_error",
-    "cfr_v2.stores.build -> cfr_v2.procedures.lightrag_engine._clear_failed",
-    "cfr_v2.stores.build -> cfr_v2.procedures.lightrag_engine._progress",
 }
 # Packages that import each other while loading: which one is imported first decides whether it works.
-KNOWN_CYCLES = {frozenset({"procedures", "stores"})}
+KNOWN_CYCLES: set[frozenset[str]] = set()
 
 
 @dataclass(frozen=True)

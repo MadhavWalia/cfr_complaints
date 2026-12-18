@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from cfr_v2.contracts import ChcArticle, ChcHit, ChcSearchRequest, ChcSearchResult, ChcSection
-from cfr_v2.procedures.lightrag_engine import LightRagSearch
+from cfr_v2.stores.engine import LightRagSearch
 
 from .snapshot import load_article, load_chc_snapshot
 

@@ -73,7 +73,7 @@ def test_a_call_outside_a_case_has_no_limit(loop, client):
 
 def test_lightrags_own_calls_are_not_the_cases(loop, client):
     """Its call workers keep the context of the case that started them, so they would all count there."""
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm
+    from cfr_v2.stores.engine import GatewayLlm
 
     with case_budget(_tracker(1)) as budget:
         assert [loop.run(GatewayLlm(client)("a prompt")) for _ in range(3)] == ["x"] * 3

@@ -7,7 +7,7 @@ import hashlib
 
 from cfr_v2.contracts import ExtractionQuality, ProcedureDocument, ProcedureSection
 from cfr_v2.procedures.search import Passage, passage_id, procedure_id
-from cfr_v2.procedures.sections import Match, SectionMatcher
+from cfr_v2.stores.sections import Match, SectionMatcher
 
 
 def _document(name: str, sections: list[tuple[str, str]]) -> ProcedureDocument:
