@@ -15,7 +15,7 @@ from .spike.conftest import make_request, run_id, wait_for_state
 
 pytestmark = pytest.mark.db
 
-TABLES = ("task_attempt", "task_execution", "step_checkpoint", "case_run_event", "workflow_job",
+TABLES = ("task_attempt", "task_execution", "step_checkpoint", "case_run_event", "workflow_job", "job_attempt",
           "case_run_retirement", "admission", "case_run")  # fmt: skip
 
 

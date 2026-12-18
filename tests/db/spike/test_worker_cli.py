@@ -75,6 +75,13 @@ def test_worker_cli_runs_queued_jobs_and_stops_on_sigterm(runtime_settings, s3_s
         proc.send_signal(signal.SIGTERM)
         out, _ = proc.communicate(timeout=30)
     assert proc.returncode == 0, out.decode()
+    db = Database(runtime_settings.state_database_url, max_connections=1)
+    try:
+        with db.transaction() as tx:  # stopped on SIGTERM, and its claim recorded (LDR-0054)
+            assert tx.all("SELECT state, busy, lanes FROM worker") == [("STOPPED", 0, "batch")]
+            assert tx.all("SELECT outcome FROM job_attempt") == [("SUCCEEDED",)]
+    finally:
+        db.close()
 
 
 def test_worker_cli_refuses_to_start_on_runs_of_an_older_release(runtime_settings, s3_settings, store):

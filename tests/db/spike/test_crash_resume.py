@@ -52,6 +52,7 @@ def test_killed_worker_resumes_without_duplicate_commits(tmp_path, runtime_setti
     )
     try:
         wait_for_state(runtime_settings.state_database_url, [rid], FINAL_STATE, timeout=60)
+        _wait_for_closed_attempts(runtime_settings.state_database_url, rid)  # the helper exits without draining
     finally:
         stop_worker(second)
         second.wait(timeout=10)
@@ -65,6 +66,16 @@ def test_killed_worker_resumes_without_duplicate_commits(tmp_path, runtime_setti
         for st in STAGES:
             assert repo.task_attempts(rid, st.logical_task_id) == ["COMMITTED"], st.logical_task_id
         trace_context = s.scalar("SELECT trace_context FROM workflow_job WHERE case_run_id = %(r)s", {"r": rid})
+        # The workers dashboard's view: the killed worker's attempt was lost, the recovery worker's
+        # reclaimed and finished. The killed worker's row still says RUNNING: only its stale heartbeat
+        # shows it's gone (LDR-0054). The test helper exits without stopping, so its row says RUNNING too.
+        attempts = s.all(
+            "SELECT attempt, worker_id = 'recovery-worker', reclaimed, outcome FROM job_attempt"
+            " WHERE case_run_id = %(r)s ORDER BY attempt",
+            {"r": rid},
+        )
+        assert [tuple(a) for a in attempts] == [(1, False, False, "LOST"), (2, True, True, "SUCCEEDED")]
+        assert s.scalar("SELECT count(*) FROM worker WHERE state = 'RUNNING' AND worker_id <> 'recovery-worker'") == 1
     db.close()
 
     # 3. One trace across both processes: the killed worker's admit span is the parent of
@@ -83,3 +94,18 @@ def test_killed_worker_resumes_without_duplicate_commits(tmp_path, runtime_setti
 
 def _spans(path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def _wait_for_closed_attempts(url: str, rid: str, timeout: float = 20.0) -> None:
+    import time
+
+    db = Database(url, max_connections=1)
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with db.transaction() as s:
+                if not s.scalar("SELECT count(*) FROM job_attempt WHERE case_run_id = %(r)s AND outcome IS NULL", {"r": rid}):
+                    return
+            time.sleep(0.05)
+    finally:
+        db.close()

@@ -1,0 +1,21 @@
+# The state database, for the workers dashboard (LDR-0054). Grafana logs in as cfr_grafana, which reads the
+# dashboard views and nothing else: create it once with python -m cfr_v2.state.dashboard_login, giving it
+# the same CFR_GRAFANA_DB_PASSWORD. Never the cfr login: this Grafana makes every visitor an admin.
+apiVersion: 1
+
+datasources:
+  - name: State database
+    type: grafana-postgresql-datasource
+    uid: cfr-state
+    url: postgres:5432
+    user: cfr_grafana
+    secureJsonData:
+      password: $CFR_GRAFANA_DB_PASSWORD
+    jsonData:
+      database: cfr_state
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: false
+      maxOpenConns: 4
+      maxIdleConns: 2
+      connMaxLifetime: 14400

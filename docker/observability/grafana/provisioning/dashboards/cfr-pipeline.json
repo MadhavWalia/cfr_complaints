@@ -25,6 +25,12 @@
       "type": "link",
       "url": "/d/cfr-overview",
       "icon": "dashboard"
+    },
+    {
+      "title": "CFR workers",
+      "type": "link",
+      "url": "/d/cfr-workers",
+      "icon": "dashboard"
     }
   ],
   "description": "Case runs through C02, C03, C04 and C05: progress, stages, model calls and cost, routing, workers (LDR-0031).",

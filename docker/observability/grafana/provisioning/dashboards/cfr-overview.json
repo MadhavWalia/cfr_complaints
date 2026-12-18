@@ -83,6 +83,12 @@
       "type": "link",
       "url": "/d/cfr-pipeline",
       "icon": "dashboard"
+    },
+    {
+      "title": "CFR workers",
+      "type": "link",
+      "url": "/d/cfr-workers",
+      "icon": "dashboard"
     }
   ],
   "panels": [

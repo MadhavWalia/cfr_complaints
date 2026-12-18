@@ -14,7 +14,7 @@ services:
       POSTGRES_PASSWORD: cfr
       POSTGRES_DB: postgres
     ports:
-      - "${CFR_PG_PORT:-5432}:5432"
+      - "127.0.0.1:${CFR_PG_PORT:-5432}:5432"   # this machine only: the dev passwords are in this file
     volumes:
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
       - pg-data:/var/lib/postgresql/data
@@ -37,8 +37,8 @@ services:
       RUSTFS_ACCESS_KEY: cfr-dev
       RUSTFS_SECRET_KEY: cfr-dev-secret
     ports:
-      - "${CFR_S3_PORT:-9000}:9000"   # S3 API
-      - "${CFR_S3_CONSOLE_PORT:-9001}:9001"   # web console
+      - "127.0.0.1:${CFR_S3_PORT:-9000}:9000"   # S3 API, this machine only
+      - "127.0.0.1:${CFR_S3_CONSOLE_PORT:-9001}:9001"   # web console, this machine only
     volumes:
       - rustfs-data:/data
     security_opt:
@@ -129,10 +129,15 @@ services:
     ports:
       - "3000:3000"
     environment:
-      # Dev-only: no login, everyone is an admin.
+      # Dev-only: no login, everyone a Viewer (LDR-0054). A Viewer can't add data sources, so nobody can
+      # connect to Postgres as cfr through Grafana; viewers_can_edit gives them Explore, which the
+      # console's trace and log links open. Dashboards come from the files in provisioning/.
       - GF_AUTH_ANONYMOUS_ENABLED=true
-      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+      - GF_USERS_VIEWERS_CAN_EDIT=true
       - GF_AUTH_DISABLE_LOGIN_FORM=true
+      # Grafana's read-only login to the state database (python -m cfr_v2.state.dashboard_login sets it).
+      - CFR_GRAFANA_DB_PASSWORD=${CFR_GRAFANA_DB_PASSWORD:-cfr-grafana-dev-only}
     volumes:
       - ./docker/observability/grafana/provisioning:/etc/grafana/provisioning:ro
     depends_on:
