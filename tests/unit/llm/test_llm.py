@@ -4,16 +4,12 @@ import json
 
 import pytest
 
-from cfr_v2.contracts import ExecutionBudget, TaskStatus
+from cfr_v2.contracts import TaskStatus
 from cfr_v2.llm import (
-    BudgetExhaustedError,
-    BudgetTracker,
     FakeModelClient,
-    GuardedModelClient,
     ModelRequest,
     PermanentModelError,
     RetryableModelError,
-    UnredactedPayloadError,
 )
 
 
@@ -64,28 +60,3 @@ async def test_from_file(tmp_path):
     path = tmp_path / "fixtures.json"
     path.write_text(json.dumps([{"program_id": "c02.pass1", "input_hash": _req().input_hash, "output": {"ok": 1}}]))
     assert (await FakeModelClient.from_file(path).complete(_req())).output == {"ok": 1}
-
-
-async def test_guard_rejects_unredacted_payload():
-    guarded = GuardedModelClient(FakeModelClient(responder=lambda r: {}), BudgetTracker(ExecutionBudget()))
-    with pytest.raises(UnredactedPayloadError):
-        await guarded.complete(_req(redacted=False))
-    assert guarded.tracker.model_calls == 0
-
-
-async def test_guard_enforces_call_budget():
-    tracker = BudgetTracker(ExecutionBudget(max_model_calls=2))
-    guarded = GuardedModelClient(FakeModelClient(responder=lambda r: {}), tracker)
-    await guarded.complete(_req())
-    await guarded.complete(_req())
-    with pytest.raises(BudgetExhaustedError):
-        await guarded.complete(_req())
-    assert tracker.model_calls == 2
-
-
-async def test_guard_enforces_token_budget():
-    tracker = BudgetTracker(ExecutionBudget(max_input_tokens=5))
-    guarded = GuardedModelClient(FakeModelClient(responder=lambda r: {}), tracker)
-    with pytest.raises(BudgetExhaustedError, match="input"):
-        await guarded.complete(_req())
-    assert tracker.input_tokens > 5

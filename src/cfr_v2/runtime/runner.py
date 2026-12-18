@@ -73,6 +73,8 @@ class LaneWorker:
         while not self._stop.is_set():
             with self._lock:
                 free = self.concurrency - len(self._inflight)
+            if self.rt.limit is not None:
+                free = self.rt.limit.reserve(free)
             claimed: list[jobs.ClaimedJob] = []
             if free > 0:
                 try:
@@ -85,6 +87,8 @@ class LaneWorker:
                     logger.exception("runner: claim failed on lane %s", self.lane.value)
                 with self._lock:
                     self._inflight.update(j.case_run_id for j in claimed)
+                if self.rt.limit is not None:  # after they are in flight: "reached" then means they are counted
+                    self.rt.limit.settle(free, [j.case_run_id for j in claimed])
                 for job in claimed:
                     self._jobs.put(job)
             if claimed and len(claimed) == free:
@@ -123,6 +127,9 @@ class Runner:
             worker.start()
         if self.lanes:
             self._heartbeat.start()
+
+    def idle(self) -> bool:
+        return not any(worker.inflight() for worker in self.lanes.values())
 
     def wake(self, lane: Lane) -> None:
         worker = self.lanes.get(lane)

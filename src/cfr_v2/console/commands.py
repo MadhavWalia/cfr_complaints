@@ -1580,14 +1580,30 @@ CATALOGUE: tuple[Command, ...] = (
         id="system.worker",
         area="system",
         title="Worker",
-        effect="Runs queued case runs through the stages until stopped; every run calls the models. It refuses "
-        "to start when more runs are queued than the cap, or when a queued release doesn't match this code. "
-        "Stop lets it finish the cases it holds.",
+        effect="Runs queued case runs through the stages, up to the limits below, then stops; every run calls the "
+        "models. At a limit it finishes the cases it holds, and the rest stay queued. It refuses to start when "
+        "more runs are queued than the cap, or when a queued release doesn't match this code.",
         module="cfr_v2.runtime",
         fields=(
             Field(
+                "max_cases",
+                "Run at most this many cases",
+                "int",
+                required=True,
+                default=10,
+                minimum=1,
+                help="Then it stops.",
+            ),
+            Field(
+                "max_calls",
+                "Take no new case after this many model calls",
+                "int",
+                minimum=1,
+                help="A case makes about 6, plus 3 per claim. Running cases finish, so it can go over.",
+            ),
+            Field(
                 "max_queued",
-                "At most this many queued",
+                "Don't start if more than this are queued",
                 "int",
                 required=True,
                 default=10,
@@ -1608,13 +1624,16 @@ CATALOGUE: tuple[Command, ...] = (
         args=lambda v, folder: [
             "--lanes",
             v["lanes"],
+            "--max-cases",
+            str(v["max_cases"]),
+            *_opt("--max-calls", v["max_calls"]),
             "--max-queued",
             str(v["max_queued"]),
             "--drain-timeout",
             f"{v['drain_timeout']:g}",
             *_flag(v["allow_incompatible"], "--allow-incompatible"),
         ],
-        job_title=lambda v: f"Worker · at most {v['max_queued']} queued",
+        job_title=lambda v: f"Worker · at most {v['max_cases']} cases",
         long_running=True,
         action="Start the worker",
         tags=("calls gpt-5", "writes the database", "long-running"),

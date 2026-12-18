@@ -1,8 +1,12 @@
 """Worker process: run case-run jobs from the Postgres queue until stopped.
 
-    python -m cfr_v2.runtime                      # serve every lane
-    python -m cfr_v2.runtime --lanes realtime     # one lane only
-    python -m cfr_v2.runtime --max-queued 10      # refuse to start if more than 10 jobs wait
+    python -m cfr_v2.runtime --max-cases 10       # run at most 10 queued cases, then stop
+    python -m cfr_v2.runtime --max-calls 500      # take no new case once 500 model calls are made
+    python -m cfr_v2.runtime --no-limit           # run everything queued, and whatever arrives
+    python -m cfr_v2.runtime --max-cases 10 --max-queued 10   # and don't start if more than 10 wait
+
+Every queued case calls the models, so a limit must be given, or ``--no-limit`` (LDR-0056). At a limit
+the worker finishes the cases it has and stops; nothing fails, and the rest stay queued.
 
 Before starting, it lists the queued jobs by release and refuses to start while any belong to a
 release whose stage versions differ from this code's (LDR-0022), or when more are queued than
@@ -26,12 +30,14 @@ from cfr_v2.contracts import AuthorizationContext, Lane
 from cfr_v2.telemetry import get_logger, init_telemetry, shutdown_telemetry
 
 from .app import start_runtime, stop_runtime
+from .context import Runtime
+from .limits import WorkLimit
 from .plan_exec import Retrieval
 from .settings import RuntimeSettings
 from .stages import StageHandler, default_handlers
 
 if TYPE_CHECKING:
-    from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient
+    from cfr_v2.llm import GatewayEmbeddingClient, Metered
 
 logger = get_logger("cfr_v2.runtime.worker")  # not __name__: run as -m, that is "__main__", outside cfr_v2's logging
 _ROUTING_READER = AuthorizationContext(principal="c04.routing", purpose="release manifest")
@@ -39,18 +45,18 @@ _RETRIEVAL_READER = AuthorizationContext(principal="c07.retrieval", purpose="rel
 _MANIFEST_READER = AuthorizationContext(principal="worker", purpose="queued releases")
 
 
-def gateway_clients() -> tuple[GatewayModelClient, GatewayEmbeddingClient]:
+def gateway_clients() -> tuple[Metered, GatewayEmbeddingClient]:
     """The worker's one client of each kind: its limits and its 429 cooldown cover the whole process
-    (LDR-0013), so routing and retrieval must share them."""
-    from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, GatewaySettings
+    (LDR-0013), so routing and retrieval must share them. The chat client counts its calls, for ``--max-calls``."""
+    from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, GatewaySettings, Metered
 
-    return GatewayModelClient(GatewaySettings.from_env()), GatewayEmbeddingClient()
+    return Metered(GatewayModelClient(GatewaySettings.from_env())), GatewayEmbeddingClient()
 
 
 def stage_handlers(
     store: S3ArtifactStore,
     on_stop: list[Callable[[], None]] | None = None,
-    clients: tuple[GatewayModelClient, GatewayEmbeddingClient] | None = None,
+    clients: tuple[Metered, GatewayEmbeddingClient] | None = None,
 ) -> dict[str, StageHandler]:
     """Real components where they exist (C02 Pass 1 and Pass 2, C03, C04, C05), placeholders for the rest.
 
@@ -77,7 +83,7 @@ def stage_handlers(
     from . import context
 
     client, embedder = clients or gateway_clients()
-    lm = gateway_lm(client, client.settings.model_id)
+    lm = gateway_lm(client, client.inner.settings.model_id)
     taxonomies = PinnedTaxonomies(store, db=lambda: context.current().db)  # the pool opens with the runtime
     open_search = store_opener(store, stores_url(), embedder, client)
     routing = PinnedRouting(
@@ -107,7 +113,7 @@ def stage_handlers(
 def plan_retrieval(
     store: S3ArtifactStore,
     on_stop: list[Callable[[], None]],
-    clients: tuple[GatewayModelClient, GatewayEmbeddingClient],
+    clients: tuple[Metered, GatewayEmbeddingClient],
 ) -> Retrieval:
     """What runs the plans of releases that have retrieval (C07): the document services' adapters, over
     the stores those releases pin, each opened on first use. No other service is connected yet."""
@@ -190,12 +196,39 @@ def queue_is_runnable(
     return runnable
 
 
+def wait_for_stop(stop: threading.Event, runtime: Runtime, *, poll_sec: float = 0.5) -> None:
+    """Until told to stop, or the limit is reached and the cases taken have finished."""
+    announced = False
+    while not stop.wait(poll_sec):
+        why = runtime.limit.reached() if runtime.limit is not None else None
+        if why and not announced:
+            logger.info("worker: limit reached: %s. Finishing the cases it has; the rest stay queued", why)
+            announced = True
+        if why and runtime.runner.idle():
+            return
+
+
+def _at_least_one(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("at least 1")
+    return number
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m cfr_v2.runtime", description=__doc__.splitlines()[0])
     parser.add_argument(
         "--lanes", default="batch,realtime", help="comma-separated lanes to serve (default: batch,realtime)"
     )
     parser.add_argument("--drain-timeout", type=float, default=30.0, help="seconds to wait for running jobs on stop")
+    parser.add_argument("--max-cases", type=_at_least_one, metavar="N", help="run at most this many cases, then stop")
+    parser.add_argument(
+        "--max-calls",
+        type=_at_least_one,
+        metavar="N",
+        help="take no new case once this many model calls are made, then stop; running cases finish, so it can go over",
+    )
+    parser.add_argument("--no-limit", action="store_true", help="run everything queued, and whatever arrives")
     parser.add_argument(
         "--max-queued",
         type=int,
@@ -213,6 +246,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
     if not lanes:
         parser.error("at least one lane is required")
+    limited = args.max_cases is not None or args.max_calls is not None
+    if limited == args.no_limit:
+        parser.error("give --max-cases or --max-calls (every queued case calls the models), or --no-limit, not both")
 
     init_telemetry(service_name="cfr-v2-worker")  # ee_config resolves its file, as for redaction
     stop = threading.Event()
@@ -226,15 +262,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     on_stop: list[Callable[[], None]] = []
     clients = gateway_clients()
-    start_runtime(
+    limit = None
+    if limited:
+        limit = WorkLimit(max_cases=args.max_cases, max_calls=args.max_calls, calls=lambda: clients[0].sent)
+    runtime = start_runtime(
         settings,
         store,
         handlers=stage_handlers(store, on_stop, clients),
         listen_lanes=lanes,
         retrieval=plan_retrieval(store, on_stop, clients),
+        limit=limit,
     )
     try:
-        stop.wait()
+        wait_for_stop(stop, runtime)
         logger.info("worker: stopping (drain timeout %.0fs)", args.drain_timeout)
     finally:
         stop_runtime(workflow_completion_timeout_sec=args.drain_timeout, closing=on_stop)
