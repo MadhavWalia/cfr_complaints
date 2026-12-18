@@ -35,7 +35,7 @@ from cfr_v2.telemetry import (
     span,
 )
 
-from . import jobs, metrics
+from . import jobs, metrics, workers
 from .context import Runtime
 from .outputs import described, register_described
 from .plan_exec import PlanNotRunnableError, execute_plan
@@ -72,8 +72,10 @@ def run_job(rt: Runtime, job: jobs.ClaimedJob) -> str:
         reclaimed=job.reclaimed,
         queue_wait_sec=round(job.queue_wait_sec, 3),
     ) as attempt_span:
-        outcome = _settle(rt, job, attempt_span)
+        outcome, error_type = _settle(rt, job, attempt_span)
         set_attributes(attempt_span, outcome=outcome)
+    if outcome != "RETRY":  # a retry is recorded before its job is requeued
+        _record_attempt(rt, job, outcome, error_type)
     if outcome == "RETRY":
         metrics.job_retries.add(1, {"lane": lane})
     else:
@@ -81,22 +83,32 @@ def run_job(rt: Runtime, job: jobs.ClaimedJob) -> str:
     return outcome
 
 
-def _settle(rt: Runtime, job: jobs.ClaimedJob, attempt_span: object) -> str:
+def _record_attempt(rt: Runtime, job: jobs.ClaimedJob, outcome: str, error_type: str | None) -> None:
+    """How this attempt ended, for the workers dashboard (LDR-0054); best-effort."""
+    try:
+        with rt.db.transaction() as tx:
+            workers.finished(tx, job, outcome, error_type)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping never changes how a job ends
+        logger.warning("workflow: attempt of %s not recorded (%s)", job.case_run_id, type(exc).__name__)
+
+
+def _settle(rt: Runtime, job: jobs.ClaimedJob, attempt_span: object) -> tuple[str, str | None]:
+    """The outcome, and the error's class name or code when there was one."""
     run_id = job.case_run_id
     if job.attempt > job.max_attempts:
         _fail(rt, run_id, "MAX_ATTEMPTS_EXCEEDED")
         set_attributes(attempt_span, error_type="MAX_ATTEMPTS_EXCEEDED")
-        return "FAILED"
+        return "FAILED", "MAX_ATTEMPTS_EXCEEDED"
     try:
         _execute(rt, run_id)
-        return "SUCCEEDED"
+        return "SUCCEEDED", None
     except StageFailedError as exc:
         cause = type(exc.__cause__).__name__ if exc.__cause__ else "StageFailedError"
         logger.warning("workflow: %s failed permanently in %s (%s)", run_id, exc, cause)
         mark_error(attempt_span, exc.__cause__ or exc)
         set_attributes(attempt_span, error_type=cause)
         _fail(rt, run_id, cause)
-        return "FAILED"
+        return "FAILED", cause
     except Exception as exc:  # infrastructure (DB, S3); the whole run is retried
         error = type(exc).__name__
         mark_error(attempt_span, exc)
@@ -104,13 +116,15 @@ def _settle(rt: Runtime, job: jobs.ClaimedJob, attempt_span: object) -> str:
         if job.attempt >= job.max_attempts:
             logger.exception("workflow: %s failed after %d attempts", run_id, job.attempt)
             _fail(rt, run_id, error)
-            return "FAILED"
+            return "FAILED", error
         delay = rt.settings.retry_backoff_sec * 2 ** (job.attempt - 1)
         delay = max(delay, getattr(exc, "retry_after_sec", None) or 0.0)  # e.g. a gateway cooldown
         logger.warning("workflow: %s attempt %d failed (%s); retrying in %.1fs", run_id, job.attempt, error, delay)
+        # Before requeueing: once queued, another claim would take this attempt for a lost one.
+        _record_attempt(rt, job, "RETRY", error)
         with rt.db.transaction() as tx:
             jobs.retry_later(tx, run_id, owner=rt.settings.executor_id, delay_sec=delay, error=error)
-        return "RETRY"
+        return "RETRY", error
 
 
 def _execute(rt: Runtime, run_id: str) -> None:
