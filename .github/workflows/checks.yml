@@ -1,5 +1,7 @@
-# What every pull request must pass: lint, layout and the offline tests. No secrets, and no access to the
-# repository beyond reading it. The database tests need Postgres and RustFS, and are run locally.
+# What every pull request must pass: lint, layout, the offline tests and the database tests, on the Postgres
+# and RustFS of docker-compose.yml. No secrets, and no access to the repository beyond reading it: the
+# passwords those two use are the development ones in that file. The throughput tests are left out, as they
+# measure the machine they run on.
 # The repository is public, so these logs are too: tests print counts and invented data only.
 name: checks
 
@@ -17,6 +19,7 @@ concurrency:
 
 env:
   PYTHONPATH: src
+  CFR_TEST_NO_SKIPS: "1" # tests/db: a service that isn't there fails the job rather than skipping its tests
 
 jobs:
   checks:
@@ -33,6 +36,16 @@ jobs:
             run: pytest tests/unit tests/telemetry --ignore=tests/unit/console -rs
           - name: console tests
             run: pytest tests/unit/console -rs
+          - name: database tests (worker)
+            services: true
+            run: >-
+              pytest -rs tests/db/spike tests/db/intake tests/db/test_workers.py tests/db/test_telemetry.py
+              tests/db/test_limits.py --ignore=tests/db/spike/test_throughput.py
+          - name: database tests (stores and the rest) # everything the other doesn't name, so nothing is missed
+            services: true
+            run: >-
+              pytest -rs tests/db --ignore=tests/db/spike --ignore=tests/db/intake
+              --ignore=tests/db/test_workers.py --ignore=tests/db/test_telemetry.py --ignore=tests/db/test_limits.py
     steps:
       # Actions are pinned to a commit: a tag can be moved to other code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,5 +61,17 @@ jobs:
           uv venv --python 3.12 .venv
           uv pip install --python .venv/bin/python --require-hashes --only-binary :all: -r requirements/ci.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Start Postgres and RustFS
+        if: matrix.services
+        # Postgres is "healthy" during its first-run setup too, on its socket only: wait for it on TCP, with
+        # the last thing that setup makes.
+        run: |
+          docker compose up -d --wait --quiet-pull postgres rustfs
+          ready() { docker compose exec -T postgres psql -h 127.0.0.1 -U cfr -d cfr_stores -qtAc "SELECT extname FROM pg_extension WHERE extname = 'vector'" 2>/dev/null; }
+          for _ in $(seq 60); do [ "$(ready)" = vector ] && exit 0; sleep 1; done
+          docker compose logs postgres; exit 1
       - name: Run
         run: ${{ matrix.run }}
+      - name: What the services logged
+        if: failure() && matrix.services
+        run: docker compose logs --tail 80 postgres rustfs

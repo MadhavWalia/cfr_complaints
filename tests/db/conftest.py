@@ -25,6 +25,19 @@ from cfr_v2.state import Database, autocommit_connection, run_migrations
 ADMIN_URL = os.environ.get("CFR_TEST_ADMIN_DATABASE_URL", "postgresql://cfr:cfr@localhost:5432/postgres")
 
 
+# Without Postgres or RustFS these tests skip, so a run that tested nothing looks like one that passed. Set
+# this where they must really run: a skip is then a failure.
+NO_SKIPS = os.environ.get("CFR_TEST_NO_SKIPS") == "1"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = (yield).get_result()
+    if NO_SKIPS and report.skipped and not hasattr(report, "wasxfail"):
+        reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else report.longrepr
+        report.outcome, report.longrepr = "failed", f"{reason} (CFR_TEST_NO_SKIPS is set)"
+
+
 def _url_for(db_name: str) -> str:
     parts = urlsplit(ADMIN_URL)
     return urlunsplit(parts._replace(path=f"/{db_name}"))
