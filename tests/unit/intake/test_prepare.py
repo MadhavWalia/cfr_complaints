@@ -13,14 +13,10 @@ from cfr_v2.contracts import (
     Lane,
     RedactionMap,
 )
-from cfr_v2.intake import (
-    INGESTION_REVISION,
-    PII_TOKEN,
-    ProfanityFilter,
-    RedactionRejectedError,
-    prepare_case,
-)
-from cfr_v2.intake.fakes import RegexMasker, synthetic_names, synthetic_row
+from cfr_v2.intake import INGESTION_REVISION, prepare_case
+from cfr_v2.intake.fakes import synthetic_names, synthetic_row
+from cfr_v2.redaction import PII_TOKEN, ProfanityFilter, RedactionRejectedError
+from cfr_v2.redaction.fakes import RegexMasker
 
 NOW = datetime(2026, 10, 29, tzinfo=timezone.utc)
 READ_ALL = AuthorizationContext(

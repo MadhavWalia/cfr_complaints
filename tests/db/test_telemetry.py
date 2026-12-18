@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 
 from cfr_v2.contracts import Lane
-from cfr_v2.intake import IntakeCoordinator, ProfanityFilter
-from cfr_v2.intake.fakes import RegexMasker, synthetic_names, synthetic_rows
+from cfr_v2.intake import IntakeCoordinator
+from cfr_v2.intake.fakes import synthetic_names, synthetic_rows
+from cfr_v2.redaction import ProfanityFilter
+from cfr_v2.redaction.fakes import RegexMasker
 from cfr_v2.registry import DEFAULT_REGISTRY_DIR, ReleaseRegistry
 from cfr_v2.runtime import FINAL_STATE, STAGES, StageInput, StageOutput, submit
 from cfr_v2.runtime import metrics as runtime_metrics

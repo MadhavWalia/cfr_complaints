@@ -18,13 +18,14 @@ from cfr_v2.contracts import (
     Classification,
     IngestionRequest,
 )
-from cfr_v2.intake import PII_TOKEN, IntakeCoordinator, IntakeOutcome, ProfanityFilter
+from cfr_v2.intake import IntakeCoordinator, IntakeOutcome
 from cfr_v2.intake.fakes import (
-    RegexMasker,
     synthetic_names,
     synthetic_row,
     synthetic_rows,
 )
+from cfr_v2.redaction import PII_TOKEN, ProfanityFilter
+from cfr_v2.redaction.fakes import RegexMasker
 from cfr_v2.registry import DEFAULT_REGISTRY_DIR, ReleaseRegistry, load_pinned
 from cfr_v2.runtime import FINAL_STATE
 from cfr_v2.state import CaseStateRepository

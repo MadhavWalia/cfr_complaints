@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from cfr_v2.intake.redaction import REDACTION_VERSION, Masker, ProfanityFilter, RedactionRejectedError, redact
+from cfr_v2.redaction import Masker, ProfanityFilter, RedactionRejectedError, redact, redaction_version
 
 from .articles import Article, ArticleSection
 
@@ -30,10 +30,6 @@ class RedactedArticle:
     @property
     def pii_masked(self) -> int:
         return sum(s.pii_masked for s in self.sections)
-
-
-def redaction_version(masker: Masker) -> str:
-    return f"{REDACTION_VERSION}+{masker.version}"
 
 
 def redact_article(article: Article, masker: Masker) -> RedactedArticle:

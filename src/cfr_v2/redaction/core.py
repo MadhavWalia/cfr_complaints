@@ -19,8 +19,6 @@ from typing import Any, Protocol
 from cfr_v2.contracts import RedactionMap, RedactionSpan, sha256_hex
 from cfr_v2.telemetry import get_logger
 
-from .source import InvalidSourceRowError
-
 logger = get_logger(__name__)
 
 PII_TOKEN = "⟦PII⟧"
@@ -30,8 +28,12 @@ PII, PROFANITY = "PII", "PROFANITY"
 _TOKENS = {PII: PII_TOKEN, PROFANITY: PROFANITY_TOKEN}
 
 
-class RedactionRejectedError(InvalidSourceRowError):
-    pass
+class RedactionRejectedError(ValueError):
+    """The text can't be redacted, so it must not be kept; ``reason`` is a fixed word, safe to store."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class AlignmentError(ValueError):
@@ -44,6 +46,11 @@ class Masker(Protocol):
     version: str
 
     def mask(self, text: str) -> str: ...
+
+
+def redaction_version(masker: Masker) -> str:
+    """Stored with every redacted text: our alignment's version and the masker's."""
+    return f"{REDACTION_VERSION}+{masker.version}"
 
 
 class EEUtilsMasker:
@@ -178,6 +185,6 @@ def redact(original: str, *, interaction_id: str, masker: Masker, profanity: Pro
             original_sha256=sha256_hex(original.encode("utf-8")),
             redacted_sha256=sha256_hex(text.encode("utf-8")),
             spans=tuple(spans),
-            redaction_version=f"{REDACTION_VERSION}+{masker.version}",
+            redaction_version=redaction_version(masker),
         ),
     )

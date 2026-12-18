@@ -55,7 +55,7 @@ def print_report(report: ArticleReport) -> None:
 
 
 def _masker():
-    from cfr_v2.intake.redaction import EEUtilsMasker
+    from cfr_v2.redaction import EEUtilsMasker
 
     return EEUtilsMasker()
 

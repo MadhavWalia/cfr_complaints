@@ -11,8 +11,8 @@ from cfr_v2.artifacts import InMemoryArtifactStore
 from cfr_v2.chc import __main__ as cli
 from cfr_v2.chc.snapshot import FolderArticles, GivenArticles, build_chc_snapshot, load_article, load_chc_snapshot
 from cfr_v2.contracts import Classification
-from cfr_v2.intake.fakes import RegexMasker
-from cfr_v2.intake.redaction import PII_TOKEN
+from cfr_v2.redaction import PII_TOKEN
+from cfr_v2.redaction.fakes import RegexMasker
 
 
 def article(title, url, *texts):

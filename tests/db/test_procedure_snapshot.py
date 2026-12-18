@@ -6,8 +6,8 @@ import pytest
 
 from cfr_v2.artifacts import register
 from cfr_v2.contracts import AuthorizationContext, Classification, ProcedureDocument
-from cfr_v2.intake.fakes import RegexMasker
 from cfr_v2.procedures import ManualPdfSource, build_snapshot, corpus_passages, load_snapshot
+from cfr_v2.redaction.fakes import RegexMasker
 from cfr_v2.state import CaseStateRepository
 from tests.unit.procedures.procedure_pdfs import _page, _pdf
 

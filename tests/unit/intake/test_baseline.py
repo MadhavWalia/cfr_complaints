@@ -24,13 +24,14 @@ from cfr_v2.intake import (
     BASELINE_QUERY_VERSION,
     SOURCE_COLUMNS,
     BaselineStatus,
-    ProfanityFilter,
     case_query_sql,
     parse_baseline,
     prepare_case,
 )
-from cfr_v2.intake.fakes import OBSERVED_AT, RegexMasker, synthetic_names, synthetic_row
+from cfr_v2.intake.fakes import OBSERVED_AT, synthetic_names, synthetic_row
 from cfr_v2.intake.source import baseline_columns, source_record_bytes
+from cfr_v2.redaction import ProfanityFilter
+from cfr_v2.redaction.fakes import RegexMasker
 
 NOW = datetime(2026, 11, 1, tzinfo=UTC)
 READ_ALL = AuthorizationContext(

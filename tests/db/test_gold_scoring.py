@@ -8,10 +8,12 @@ from pathlib import Path
 import pytest
 from openpyxl import load_workbook
 
-from cfr_v2.intake import IntakeCoordinator, ProfanityFilter
-from cfr_v2.intake.fakes import RegexMasker, synthetic_names, synthetic_rows
+from cfr_v2.intake import IntakeCoordinator
+from cfr_v2.intake.fakes import synthetic_names, synthetic_rows
 from cfr_v2.llm import FakeModelClient
 from cfr_v2.llm.dspy_lm import gateway_lm
+from cfr_v2.redaction import ProfanityFilter
+from cfr_v2.redaction.fakes import RegexMasker
 from cfr_v2.registry import DEFAULT_REGISTRY_DIR, ReleaseRegistry
 from cfr_v2.registry.evidence_sources import PinnedTaxonomies
 from cfr_v2.runtime import FINAL_STATE

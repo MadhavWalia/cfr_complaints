@@ -20,9 +20,10 @@ src/cfr_v2/
   llm/          P5  model client: gateway (safechain), rate limits, retries, budgets, fake; DSPy engine
   telemetry/    P6  OpenTelemetry / ee-logging facade (from V1), attribute allowlist, dev OTLP export
   runtime/      P6  durable runner on a Postgres job queue: lanes, leases, submit
+  redaction/    masking personal data, with offsets: for case transcripts, procedures and help-center articles
   results/      reading a run's stage results, INTERNAL only: for the console and the evaluation exports
   registry/     P4  release manifests: load, pin, resolve; evidence source taxonomy (YAML + workbook)
-  intake/       C01 BigQuery case source, normalization, redaction, admission
+  intake/       C01 BigQuery case source, normalization, admission
   understanding/ C02 (DSPy): Pass 1 allegations, requests, agent statements; Pass 2 claims, accounts, evidence needs
   selection/    C03 (DSPy): the customer's main complaint (primary claim), bound to the claim-set hash
   procedures/   Operating procedure PDFs: inspect, extract, redact, snapshot; LightRAG store and procedure.search

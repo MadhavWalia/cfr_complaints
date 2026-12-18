@@ -28,17 +28,13 @@ from cfr_v2.contracts import (
     canonical_json,
     ref_from_sha256,
 )
-from cfr_v2.intake.redaction import REDACTION_VERSION, Masker, ProfanityFilter, redact
+from cfr_v2.redaction import Masker, ProfanityFilter, redact, redaction_version
 
 from .extract import EXTRACTOR_VERSION, ExtractedDocument, date_from_file_name, extract_pdf, procedure_key
 from .sources import ProcedureSource, SourceDocument
 
 _READER = AuthorizationContext(principal="procedures.snapshot", purpose="reuse earlier extraction")
 _NO_WORDS = ProfanityFilter()  # reference documents: a word list would only remove terms they need
-
-
-def redaction_version(masker: Masker) -> str:
-    return f"{REDACTION_VERSION}+{masker.version}"
 
 
 def name_from_file(file_name: str) -> str:

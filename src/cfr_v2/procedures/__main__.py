@@ -237,7 +237,7 @@ def _source(args: argparse.Namespace) -> ProcedureSource:
 
 
 def _masker():
-    from cfr_v2.intake.redaction import EEUtilsMasker
+    from cfr_v2.redaction import EEUtilsMasker
 
     return EEUtilsMasker()
 
