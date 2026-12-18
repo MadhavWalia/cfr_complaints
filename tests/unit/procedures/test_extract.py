@@ -8,7 +8,6 @@ import pytest
 
 from cfr_v2.procedures import extract_pdf, inspect_pdf
 from cfr_v2.procedures.extract import (
-    MAX_SECTION_CHARS,
     MIN_SECTION_CHARS,
     OPENING_TITLE,
     date_from_file_name,
@@ -17,6 +16,7 @@ from cfr_v2.procedures.extract import (
     front_name,
     procedure_key,
 )
+from cfr_v2.stores.sections import MAX_SECTION_CHARS
 from tests.unit.procedures.procedure_pdfs import _page, _pdf, grid, text_at
 
 FOOTER = "Internal Use Only"

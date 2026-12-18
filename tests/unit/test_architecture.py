@@ -13,7 +13,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -51,6 +51,9 @@ KNOWN_PRIVATE_IMPORTS = {
 }
 # Packages that import each other while loading: which one is imported first decides whether it works.
 KNOWN_CYCLES: set[frozenset[str]] = set()
+# And counting the imports inside functions too, but not those of commands, which wire things together:
+# putting an import in a function hides a loop, it doesn't undo it. ``runtime/rerun.py`` reads intake's settings.
+KNOWN_HIDDEN_CYCLES = {frozenset({"intake", "runtime"})}
 
 
 @dataclass(frozen=True)
@@ -219,6 +222,10 @@ def package_cycles(imports: Iterable[Import]) -> set[frozenset[str]]:
     return {frozenset(b for b in reach[a] if a in reach.get(b, set())) for a in reach if a in reach[a]}
 
 
+def hidden_cycles(imports: Iterable[Import], commands: set[str]) -> set[frozenset[str]]:
+    return package_cycles(replace(i, at_load=True) for i in imports if i.source not in commands)
+
+
 def _check(found: set, known: set) -> None:
     assert not found - known, f"new: {sorted(map(str, found - known))}"
     assert not known - found, f"fixed, remove from the known list: {sorted(map(str, known - found))}"
@@ -270,6 +277,18 @@ def test_searching_procedures_doesnt_load_the_worker():
 
 def test_packages_do_not_import_each_other_while_loading():
     _check(package_cycles(IMPORTS), KNOWN_CYCLES)
+
+
+def test_packages_do_not_import_each_other_from_inside_functions():
+    _check(hidden_cycles(IMPORTS, {name for name in FILES if name.endswith(".__main__")}), KNOWN_HIDDEN_CYCLES)
+
+
+def test_the_console_checks_stores_without_the_engine():
+    """It does on every page load; the engine brings numpy and the model clients."""
+    code = "import sys, cfr_v2.stores, cfr_v2.stores.opening, cfr_v2.stores.manage; print(*sorted(sys.modules))"
+    env = os.environ | {"PYTHONPATH": str(SRC)}
+    loaded = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert not {"numpy", "cfr_v2.llm", "cfr_v2.stores.engine"} & set(loaded.split())
 
 
 # The checks themselves, on code that breaks each rule
@@ -329,6 +348,13 @@ def test_stage_rules_catch_a_violation_but_leave_commands_and_shared_data():
     )
     assert not stage_runtime_imports(_imports(handler, allowed), set())
     assert not stage_to_stage_imports(_imports(handler, allowed), set())
+
+
+def test_a_loop_through_a_function_is_seen_but_not_one_through_a_command():
+    there = _imports("cfr_v2.state.x", "from cfr_v2.runtime import start")
+    back = _imports("cfr_v2.runtime.x", "def f():\n    from cfr_v2.state.db import Database")
+    assert hidden_cycles(there + back, set()) == {frozenset({"state", "runtime"})}
+    assert not hidden_cycles(there + back, {"cfr_v2.runtime.x"})
 
 
 def test_a_store_read_is_seen():

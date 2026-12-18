@@ -30,9 +30,9 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from cfr_v2.contracts import ProcedureDocument, ProcedureStatus
+from cfr_v2.stores.sections import MAX_SECTION_CHARS
 
 from .corpus import SnapshotResult, build_snapshot, load_snapshot
-from .extract import MAX_SECTION_CHARS
 from .inspect import FRONT_LABELS, DocumentReport, inspect_pdf
 from .sources import (
     ChosenPdfSource,
