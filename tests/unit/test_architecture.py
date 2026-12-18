@@ -27,6 +27,13 @@ FOUNDATIONS = {
     "registry": {"contracts", "telemetry", "state", "artifacts", "xlsx"},
 }
 
+# C02-C07, which the worker runs. A stage is a function of its input: it takes the stage interface from
+# the runtime and nothing else, and gets other stages' results as artifacts. Commands may wire stages
+# together. Intake isn't one: it submits runs.
+STAGES = {"understanding", "selection", "routing", "planning", "verification", "retrieval"}
+STAGE_INTERFACE = "cfr_v2.runtime.stages"
+SHARED_BY_STAGES = {"cfr_v2.routing.verticals"}  # reference data: the vertical definitions
+
 # The console shows what the pipeline does: the pipeline must run, and be tested, without it.
 KNOWN_CONSOLE_IMPORTS = {
     "cfr_v2.evaluation.pass2 -> cfr_v2.console.cases",
@@ -109,13 +116,26 @@ def imports_of(source: str, code: str, modules: set[str], *, is_package: bool = 
                 yield Import(source, target, name, at_load)
 
 
+FILES = {module_name(path): path for path in sorted((SRC / ROOT).rglob("*.py"))}
+
+
+def is_command(code: str) -> bool:
+    """Run with ``python -m``: it has a main guard."""
+    return any(
+        isinstance(n, ast.If) and "__name__" in ast.dump(n.test) and "__main__" in ast.dump(n.test)
+        for n in ast.parse(code).body
+    )
+
+
+COMMANDS = {name for name, path in FILES.items() if is_command(path.read_text(encoding="utf-8"))}
+
+
 def _read_all() -> list[Import]:
-    files = {module_name(path): path for path in sorted((SRC / ROOT).rglob("*.py"))}
     return [
         found
-        for name, path in files.items()
+        for name, path in FILES.items()
         for found in imports_of(
-            name, path.read_text(encoding="utf-8"), set(files), is_package=path.name == "__init__.py"
+            name, path.read_text(encoding="utf-8"), set(FILES), is_package=path.name == "__init__.py"
         )
     ]
 
@@ -147,6 +167,28 @@ def private_imports(imports: Iterable[Import]) -> set[str]:
         if private and i.packages[0] != i.packages[1]:
             found.add(f"{i.source} -> {path}")
     return found
+
+
+def stage_runtime_imports(imports: Iterable[Import], commands: set[str]) -> set[str]:
+    return {
+        str(i)
+        for i in imports
+        if i.packages[0] in STAGES
+        and i.packages[1] == "runtime"
+        and i.target != STAGE_INTERFACE
+        and i.source not in commands
+    }
+
+
+def stage_to_stage_imports(imports: Iterable[Import], commands: set[str]) -> set[str]:
+    return {
+        str(i)
+        for i in imports
+        if set(i.packages) <= STAGES
+        and i.packages[0] != i.packages[1]
+        and i.target not in SHARED_BY_STAGES
+        and i.source not in commands
+    }
 
 
 def package_cycles(imports: Iterable[Import]) -> set[frozenset[str]]:
@@ -190,6 +232,19 @@ def test_no_package_imports_another_packages_private_names():
     _check(private_imports(IMPORTS), KNOWN_PRIVATE_IMPORTS)
 
 
+def test_stages_take_only_the_stage_interface_from_the_runtime():
+    assert not stage_runtime_imports(IMPORTS, COMMANDS)
+
+
+def test_stages_do_not_import_each_other():
+    assert not stage_to_stage_imports(IMPORTS, COMMANDS)
+
+
+def test_every_package_with_a_stage_handler_is_listed():
+    handlers = {i.packages[0] for i in IMPORTS if i.target == STAGE_INTERFACE and i.name == "StageHandler"}
+    assert handlers - {"runtime"} <= STAGES
+
+
 def test_packages_do_not_import_each_other_while_loading():
     _check(package_cycles(IMPORTS), KNOWN_CYCLES)
 
@@ -204,7 +259,8 @@ def _imports(source: str, code: str) -> list[Import]:
 
 def test_the_source_was_read():
     assert len(IMPORTS) > 500
-    assert set(FOUNDATIONS) <= {package(module_name(p)) for p in (SRC / ROOT).rglob("*.py")}
+    assert set(FOUNDATIONS) <= (packages := {package(name) for name in FILES})
+    assert STAGES <= packages
 
 
 def test_every_way_of_importing_is_seen():
@@ -233,6 +289,28 @@ def test_each_rule_catches_a_violation():
     assert command_imports(_imports("cfr_v2.intake.x", "from cfr_v2.routing.__main__ import Metered"))
     assert private_imports(_imports("cfr_v2.intake.x", "from cfr_v2.state.db import _connect"))
     assert private_imports(_imports("cfr_v2.intake.x", "from cfr_v2.telemetry._state import meter"))
+
+
+def test_stage_rules_catch_a_violation_but_leave_commands_and_shared_data():
+    handler, command = "cfr_v2.selection.handler", "cfr_v2.selection.score"
+    for code in ("from cfr_v2.runtime import start_runtime", "from cfr_v2.runtime.settings import RuntimeSettings"):
+        assert stage_runtime_imports(_imports(handler, code), {command}), code
+        assert not stage_runtime_imports(_imports(command, code), {command}), code
+    for code in ("from cfr_v2.routing import make_routing_handler", "from ..routing.handler import PinnedRouting"):
+        assert stage_to_stage_imports(_imports(handler, code), {command}), code
+        assert not stage_to_stage_imports(_imports(command, code), {command}), code
+    allowed = (
+        "from cfr_v2.runtime.stages import StageInput\n"
+        "from cfr_v2.routing.verticals import VerticalCatalog\n"
+        "from .selector import select"
+    )
+    assert not stage_runtime_imports(_imports(handler, allowed), set())
+    assert not stage_to_stage_imports(_imports(handler, allowed), set())
+
+
+def test_commands_are_known_by_their_main_guard():
+    assert is_command('def main(): ...\nif __name__ == "__main__":\n    main()')
+    assert not is_command("def main(): ...")
 
 
 def test_rules_leave_a_package_free_inside_itself():
