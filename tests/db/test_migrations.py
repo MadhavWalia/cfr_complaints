@@ -42,7 +42,7 @@ def test_all_migrations_applied(db):
     assert (
         applied_versions(db)
         == [m.version for m in available_migrations()]
-        == ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"]
+        == ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"]
     )
 
 
