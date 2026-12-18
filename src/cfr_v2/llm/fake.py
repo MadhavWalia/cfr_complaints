@@ -23,6 +23,7 @@ class FakeModelClient:
 
     Records every request so tests can assert on what was sent. Fixture values
     that are ``ModelError`` subclasses or instances are raised instead of returned.
+    A request without an ``output_schema`` is answered as the gateway does, ``{"text": ...}``.
     """
 
     def __init__(
@@ -59,6 +60,8 @@ class FakeModelClient:
         if isinstance(answer, ModelError):
             raise answer
         output = dict(answer)
+        if request.output_schema is None and not (output.keys() == {"text"} and isinstance(output["text"], str)):
+            raise TypeError(f"{request.program_id} asked for text: a client answers it with {{'text': ...}} only")
         prompt_chars = (
             len(request.instructions)
             + len(json.dumps(request.inputs, sort_keys=True))
@@ -86,7 +89,7 @@ class FakeEmbeddingClient:
 
     def _vector(self, text: str) -> list[float]:
         vector = [0.0] * self.dimensions
-        for word in re.findall(r"[a-z0-9]+", text.lower()):
+        for word in re.findall(r"[a-z0-9]+", text.lower()) or [text]:  # no model gives a zero vector
             vector[int(hashlib.sha256(word.encode()).hexdigest(), 16) % self.dimensions] += 1.0
         norm = math.sqrt(sum(v * v for v in vector)) or 1.0
         return [v / norm for v in vector]

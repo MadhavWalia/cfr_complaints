@@ -26,6 +26,7 @@ def _req(text="customer says card declined", redacted=True, program="c02.pass1")
         instructions="Extract allegations.",
         inputs={"transcript": text},
         redacted=redacted,
+        output_schema={"type": "object"},
     )
 
 
