@@ -17,6 +17,7 @@ from typing import Any
 from cfr_v2 import runtime
 from cfr_v2.artifacts import ArtifactStore
 from cfr_v2.contracts import Lane, ReleaseManifest, canonical_hash, sha256_hex
+from cfr_v2.redaction import Masker, ProfanityFilter, RedactionRejectedError
 from cfr_v2.registry import pin_manifest
 from cfr_v2.telemetry import (
     attach,
@@ -31,7 +32,6 @@ from cfr_v2.telemetry import (
 
 from .baseline import BaselineStatus
 from .prepare import admission_key, prepare_case
-from .redaction import Masker, ProfanityFilter
 from .source import InvalidSourceRowError, source_record_bytes
 
 logger = get_logger(__name__)
@@ -157,7 +157,7 @@ class IntakeCoordinator:
                     "baseline": prepared.baseline.value,
                 },
             )
-        except InvalidSourceRowError as exc:
+        except (InvalidSourceRowError, RedactionRejectedError) as exc:
             runtime.reject(key, reason=exc.reason, request_hash=_row_hash(row, exc.reason))
             logger.warning("intake: case %s rejected (%s)", case_no, exc.reason)
             return RowResult(case_no, IntakeOutcome.REJECTED, reason=exc.reason)

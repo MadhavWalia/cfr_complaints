@@ -19,6 +19,7 @@ from datetime import date
 from pathlib import Path
 
 from cfr_v2.artifacts import S3ArtifactStore, S3Settings
+from cfr_v2.redaction import EEUtilsMasker, Masker, ProfanityFilter
 from cfr_v2.registry import ReleaseRegistry
 from cfr_v2.registry.evidence_services import load_services
 from cfr_v2.runtime import RuntimeSettings, start_runtime, stop_runtime
@@ -27,7 +28,6 @@ from cfr_v2.telemetry import get_logger, init_telemetry, shutdown_telemetry
 
 from .bigquery import BigQueryCaseSource, BigQuerySettings
 from .coordinator import IntakeCoordinator
-from .redaction import EEUtilsMasker, Masker, ProfanityFilter
 from .settings import IntakeSettings
 from .source import CaseSource, RecordsCaseSource, case_query_sql, read_case_numbers
 
@@ -101,7 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     masker: Masker
     source: CaseSource
     if args.synthetic is not None:
-        from .fakes import RegexMasker, synthetic_names, synthetic_rows
+        from cfr_v2.redaction.fakes import RegexMasker
+
+        from .fakes import synthetic_names, synthetic_rows
 
         rows = synthetic_rows(args.synthetic, seed=args.seed, baseline=settings.baseline)
         masker, source = RegexMasker(synthetic_names()), RecordsCaseSource(rows)

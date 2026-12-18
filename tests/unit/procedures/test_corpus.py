@@ -16,7 +16,6 @@ from cfr_v2.contracts import (
     VersionFlag,
     canonical_json,
 )
-from cfr_v2.intake.fakes import RegexMasker
 from cfr_v2.procedures import (
     ConfluenceSettings,
     ConfluenceSource,
@@ -28,6 +27,7 @@ from cfr_v2.procedures import (
 )
 from cfr_v2.procedures import __main__ as cli
 from cfr_v2.procedures.sources import ChosenPdfSource
+from cfr_v2.redaction.fakes import RegexMasker
 from tests.unit.procedures.procedure_pdfs import _page, _pdf
 
 NAME = "Avery Lindqvist"

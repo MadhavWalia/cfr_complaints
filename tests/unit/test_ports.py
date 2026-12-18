@@ -20,7 +20,7 @@ CONTRACTS = {
     "CaseSource": "tests/contracts/intake.py",
     "EmbeddingClient": "tests/contracts/model_clients.py",
     "EvidenceAdapter": "tests/unit/retrieval/contract.py",
-    "Masker": "tests/contracts/intake.py",
+    "Masker": "tests/contracts/masker.py",
     "ModelClient": "tests/contracts/model_clients.py",
 }
 WITHOUT = {

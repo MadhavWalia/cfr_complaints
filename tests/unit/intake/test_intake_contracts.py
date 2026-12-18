@@ -1,34 +1,17 @@
-"""The offline masker and case source do what the enterprise ones do."""
+"""The in-memory case source does what the BigQuery one does."""
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
 from cfr_v2.intake import BigQueryCaseSource
-from cfr_v2.intake.fakes import RegexMasker
 from cfr_v2.intake.source import RecordsCaseSource
-from tests.contracts.intake import CaseSourceContract, MaskerContract
+from tests.contracts.intake import CaseSourceContract
 
 ROWS = ({"case_no": "C-1", "msg_tx2": "hi"}, {"case_no": "C-2", "msg_tx2": "hello"})
-
-
-class TestRegexMasker(MaskerContract):
-    @pytest.fixture
-    def implementation(self):
-        return RegexMasker()
-
-
-@pytest.mark.skipif(importlib.util.find_spec("ee_utils") is None, reason="ee_utils is enterprise only")
-class TestEEUtilsMasker(MaskerContract):
-    @pytest.fixture
-    def implementation(self):
-        from cfr_v2.intake.redaction import EEUtilsMasker
-
-        return EEUtilsMasker()
 
 
 class TestRecords(CaseSourceContract):

@@ -1,4 +1,4 @@
-"""Offline stand-ins for C01: a regex masker and synthetic rows of the combined case query.
+"""Offline stand-ins for C01: synthetic rows of the combined case query.
 
 All values are invented (``example.com`` addresses, 555 phone numbers, made-up
 names). Nothing here is derived from real case data.
@@ -7,31 +7,10 @@ from __future__ import annotations
 
 import json
 import random
-import re
-from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .redaction import PII_TOKEN
 from .source import BASELINE_OBSERVED_AT_COLUMN, SOURCE_COLUMNS
-
-_EMAIL = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-_PHONE = r"\b\d{3}[-. ]\d{3}[-. ]\d{4}\b"
-_CARD = r"\b\d{4}[ -]?\d{6}[ -]?\d{5}\b|\b\d{15,16}\b"
-
-
-class RegexMasker:
-    """Mimics ``ee_utils`` masking mode: emails, phone and card numbers, and listed names."""
-
-    version = "regex-fake-1"
-
-    def __init__(self, names: Iterable[str] = ()) -> None:
-        alternatives = [_EMAIL, _PHONE, _CARD] + [rf"\b{re.escape(n)}\b" for n in sorted(names, key=len, reverse=True)]
-        self._pattern = re.compile("|".join(f"(?:{a})" for a in alternatives))
-
-    def mask(self, text: str) -> str:
-        return self._pattern.sub(PII_TOKEN, text)
-
 
 FIRST_NAMES = ("Avery", "Jordan", "Riley", "Morgan", "Casey", "Quinn", "Rowan", "Sage")
 LAST_NAMES = ("Lindqvist", "Okafor", "Marchetti", "Tanaka", "Delacroix", "Brennan")

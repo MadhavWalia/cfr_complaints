@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from cfr_v2.intake import (
+from cfr_v2.intake.fakes import synthetic_names, synthetic_row
+from cfr_v2.intake.normalize import normalize_transcript
+from cfr_v2.redaction import (
     PII_TOKEN,
     PROFANITY_TOKEN,
     AlignmentError,
@@ -11,8 +13,7 @@ from cfr_v2.intake import (
     align_masked,
     redact,
 )
-from cfr_v2.intake.fakes import RegexMasker, synthetic_names, synthetic_row
-from cfr_v2.intake.normalize import normalize_transcript
+from cfr_v2.redaction.fakes import RegexMasker
 
 T = PII_TOKEN
 NO_PROFANITY = ProfanityFilter()

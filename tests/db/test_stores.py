@@ -718,7 +718,7 @@ def _chc_snapshot(artifacts, folder, articles):
     import json
 
     from cfr_v2.chc.snapshot import FolderArticles, build_chc_snapshot
-    from cfr_v2.intake.fakes import RegexMasker
+    from cfr_v2.redaction.fakes import RegexMasker
 
     for path, (title, url, sections) in articles.items():
         target = folder / path

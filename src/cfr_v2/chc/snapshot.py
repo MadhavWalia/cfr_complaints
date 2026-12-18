@@ -29,7 +29,7 @@ from cfr_v2.contracts import (
     Classification,
     canonical_json,
 )
-from cfr_v2.intake.redaction import Masker, RedactionRejectedError
+from cfr_v2.redaction import Masker, RedactionRejectedError
 
 from .articles import READER_VERSION, NotAnArticleError, article_files, parse_article
 from .redact import redact_article, redaction_version

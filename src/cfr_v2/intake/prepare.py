@@ -21,11 +21,11 @@ from cfr_v2.contracts import (
     TranscriptInteraction,
     canonical_json,
 )
+from cfr_v2.redaction import Masker, ProfanityFilter, redact
 from cfr_v2.state import case_id_for
 
 from .baseline import BaselineStatus, parse_baseline
 from .normalize import NORMALIZATION_VERSION, normalize_transcript
-from .redaction import Masker, ProfanityFilter, redact
 from .source import (
     BASELINE_QUERY_VERSION,
     LINKAGE_QUALITY_COLUMN,

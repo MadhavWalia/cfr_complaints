@@ -19,10 +19,12 @@ from cfr_v2.contracts import (
     RequestType,
     StatementKind,
 )
-from cfr_v2.intake import ProfanityFilter, prepare_case
-from cfr_v2.intake.fakes import RegexMasker, synthetic_names, synthetic_row
+from cfr_v2.intake import prepare_case
+from cfr_v2.intake.fakes import synthetic_names, synthetic_row
 from cfr_v2.llm import FakeModelClient, ModelLoop
 from cfr_v2.llm.dspy_lm import gateway_lm
+from cfr_v2.redaction import ProfanityFilter
+from cfr_v2.redaction.fakes import RegexMasker
 from cfr_v2.runtime.stages import STAGES, StageInput
 from cfr_v2.understanding import (
     PASS1_VERSION,

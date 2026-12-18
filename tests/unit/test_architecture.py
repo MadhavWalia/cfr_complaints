@@ -8,6 +8,9 @@ failure: move the shared code to a package both sides may import.
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
+import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -24,6 +27,7 @@ FOUNDATIONS = {
     "case_numbers": set(),
     "state": {"contracts", "telemetry"},
     "llm": {"contracts", "telemetry"},
+    "redaction": {"contracts", "telemetry"},
     "artifacts": {"contracts", "telemetry", "state"},
     "registry": {"contracts", "telemetry", "state", "artifacts", "xlsx"},
     "results": {"contracts", "telemetry", "state", "artifacts"},
@@ -256,6 +260,14 @@ def test_stages_do_not_import_each_other():
 def test_every_package_with_a_stage_handler_is_listed():
     handlers = {i.packages[0] for i in IMPORTS if i.target == STAGE_INTERFACE and i.name == "StageHandler"}
     assert handlers - {"runtime"} <= STAGES
+
+
+def test_searching_procedures_doesnt_load_the_worker():
+    """It did, through redaction when that was part of intake."""
+    code = "import sys, cfr_v2.chc.search, cfr_v2.stores.build; print(*sorted(sys.modules))"
+    env = os.environ | {"PYTHONPATH": str(SRC)}
+    loaded = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert not {"cfr_v2.runtime", "cfr_v2.intake"} & set(loaded.split())
 
 
 def test_packages_do_not_import_each_other_while_loading():

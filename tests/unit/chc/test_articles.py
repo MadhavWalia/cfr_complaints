@@ -9,9 +9,9 @@ from cfr_v2.chc import __main__ as cli
 from cfr_v2.chc.articles import NotAnArticleError, flatten_blocks, read_article, read_articles
 from cfr_v2.chc.inspect import inspect_articles
 from cfr_v2.chc.redact import redact_article
-from cfr_v2.intake.fakes import RegexMasker
-from cfr_v2.intake.redaction import PII_TOKEN
 from cfr_v2.procedures.extract import MAX_SECTION_CHARS
+from cfr_v2.redaction import PII_TOKEN
+from cfr_v2.redaction.fakes import RegexMasker
 
 FEES = {
     "title": "Waiving a late fee",
