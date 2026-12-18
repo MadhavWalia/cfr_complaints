@@ -372,5 +372,12 @@ CFR_DB_DRIVER=psycopg2 .venv/bin/pytest tests/db   # same suite on psycopg2
 A function over the complexity limit fails the lint (`pyproject.toml`). Split it rather than adding a
 `noqa: C901`; those in the code are from before the limit.
 
+Every pull request runs the lint, the layout check, the offline tests and the database tests on GitHub
+(`.github/workflows/checks.yml`), with the package versions locked in `requirements/ci.txt`. The throughput
+tests (`tests/db/spike/test_throughput.py`) are not among them, as they measure the machine.
+
+`CFR_TEST_NO_SKIPS=1` makes a database test that would skip fail instead, so a run without Postgres or
+RustFS can't pass for a full one.
+
 Unit tests block outbound network; `db` tests may reach `localhost` only;
 `integration` tests are unrestricted and opt-in.
