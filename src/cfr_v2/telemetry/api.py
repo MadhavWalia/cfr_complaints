@@ -411,6 +411,23 @@ def record_documents(*, processed: int, failed: int, queued: int, kind: str, sto
 
 
 @functools.cache
+def _retrieval_counter() -> Any:
+    return get_meter("cfr.retrieval").create_counter(
+        "cfr.retrieval.points", description="Verification points asked of each evidence service, by outcome"
+    )
+
+
+def record_retrieval(service: str, *, found: int, unanswered: int) -> None:
+    """One retrieval's points: those its service found something for, and the rest (C07)."""
+    try:
+        for outcome, count in (("found", found), ("unanswered", unanswered)):
+            if count:
+                _retrieval_counter().add(count, {"service": service, "outcome": outcome})
+    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+        pass
+
+
+@functools.cache
 def _retry_counter() -> Any:
     return get_meter("cfr.llm").create_counter(
         "cfr.llm.retries", description="Model and embedding attempts that failed and were tried again"

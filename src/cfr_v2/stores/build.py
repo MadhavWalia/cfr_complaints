@@ -31,6 +31,7 @@ import hashlib
 import importlib.metadata
 import threading
 import time
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -210,10 +211,23 @@ class Inserted:
     model_calls: int
     blocked_calls: int
     ended: str | None = None  # "stuck" or "asked" when it stopped early
+    refused: int = 0  # never taken in, and not failed either: LightRAG found them duplicates
 
     @property
     def complete(self) -> bool:
         return self.ended is None and not self.failed and self.processed == self.documents
+
+
+def file_names(documents: Sequence[StoreDocument]) -> dict[str, str]:
+    """Each document's name for LightRAG, by document id. It keeps only a path's last part and refuses
+    a second document with the same one, so articles whose URLs end alike get their id in front."""
+    from lightrag.utils_pipeline import normalize_document_file_path
+
+    last_part = {d.doc_id: normalize_document_file_path(d.name) for d in documents}
+    shared = {name for name, count in Counter(last_part.values()).items() if count > 1}
+    return {
+        d.doc_id: f"{d.doc_id} {last_part[d.doc_id]}" if last_part[d.doc_id] in shared else d.name for d in documents
+    }
 
 
 async def insert_procedures(
@@ -235,7 +249,12 @@ async def insert_procedures(
         if ended or not state.failed:
             break
     state = await _progress(rag, ids)
-    return Inserted(len(documents), state.processed, state.failed, llm.calls, llm.blocked, ended)
+    refused = 0 if ended else len(documents) - state.processed - len(state.failed) - state.queued
+    if refused:
+        logger.error(
+            "stores: LightRAG refused %d documents as duplicates of others; running again won't add them", refused
+        )
+    return Inserted(len(documents), state.processed, state.failed, llm.calls, llm.blocked, ended, refused)
 
 
 async def _insert_pass(
@@ -245,7 +264,7 @@ async def _insert_pass(
 
     from cfr_v2.procedures.lightrag_engine import STUCK_BATCHES, _clear_failed, _progress
 
-    ids = {d.doc_id for d in documents}
+    ids, names = {d.doc_id for d in documents}, file_names(documents)
     labels = {"kind": llm.kind, "store": llm.store}
     # A trace per batch (LDR-0051): a whole build would be thousands of spans, unseen until it ended
     with span("stores.build.recover", new_trace=True, pass_no=number, **labels):
@@ -278,7 +297,7 @@ async def _insert_pass(
                 split_by_character=SECTION_SEPARATOR,
                 split_by_character_only=False,  # a section over CHUNK_TOKENS is cut, not its document failed
                 ids=[d.doc_id for d in batch],
-                file_paths=[d.name for d in batch],
+                file_paths=[names[d.doc_id] for d in batch],
             )
             state = await _progress(rag, ids)
             set_attributes(

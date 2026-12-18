@@ -9,6 +9,9 @@ Durability comes from what is already committed, not from replaying history:
 - a stage's result, its next coarse state and, for the last stage, the job's
   completion commit in one transaction.
 
+A run whose release has retrieval (C07) goes on from its plan: ``plan_exec`` runs the plan's retrieval
+nodes in the same job and completes it (LDR-0053).
+
 Stage handlers stay plain functions with no knowledge of the runner.
 
 Each attempt is a ``case_run.attempt`` span parented on the trace context stored
@@ -19,8 +22,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from cfr_v2.artifacts import StoredArtifact, register
-from cfr_v2.contracts import ArtifactMetadata, Classification, TaskResult, TaskStatus, canonical_hash
+from cfr_v2.contracts import Classification, TaskResult, TaskStatus, canonical_hash
 from cfr_v2.llm import ModelError
 from cfr_v2.state import CaseStateRepository
 from cfr_v2.telemetry import (
@@ -35,12 +37,14 @@ from cfr_v2.telemetry import (
 
 from . import jobs, metrics
 from .context import Runtime
-from .stages import FINAL_STATE, STAGES, PermanentStageError, Stage, StageInput
+from .outputs import described, register_described
+from .plan_exec import PlanNotRunnableError, execute_plan
+from .stages import FINAL_STATE, RETRIEVAL, STAGES, PermanentStageError, Stage, StageInput
 
 logger = get_logger(__name__)
 
 WORKFLOW_NAME = "case_intake_workflow"
-PLAN_REVISION = 0  # fixed until C05 plan revisions (Phase F)
+PLAN_REVISION = 0  # the stages'; a plan's nodes commit under the plan's own revision
 
 
 class StageFailedError(RuntimeError):
@@ -122,6 +126,7 @@ def _execute(rt: Runtime, run_id: str) -> None:
         saved = jobs.checkpoints(tx, run_id)
         repo.record_state(run_id, STAGES[0].state)
 
+    release = rt.retrieval.release(run["release_manifest_ref"]) if rt.retrieval is not None else None
     request_ref = run["request_ref"]
     upstream: list[str] = []
     finished = False
@@ -153,7 +158,7 @@ def _execute(rt: Runtime, run_id: str) -> None:
                 next_state = FINAL_STATE if last else STAGES[i + 1].state
                 with span("commit", stage=stage.logical_task_id), rt.db.transaction() as tx:
                     outcome = _commit(CaseStateRepository(tx), run_id, stage, input_hash, stored, next_state)
-                    if last:
+                    if last and release is None:
                         jobs.finish(tx, run_id, status="SUCCEEDED")
             except Exception:
                 metrics.stage_outcomes.add(1, {"stage": stage.logical_task_id, "outcome": "failed"})
@@ -165,7 +170,16 @@ def _execute(rt: Runtime, run_id: str) -> None:
         finished = finished or last
         upstream.append(stored["ref"])
 
-    if not finished:  # every stage was already committed (resumed after the final commit)
+    if release is not None:
+        try:
+            execute_plan(rt, run_id, upstream[-1], release)
+        except PlanNotRunnableError as exc:
+            raise StageFailedError(RETRIEVAL.logical_task_id) from exc
+        except ModelError as exc:  # raised only when the model itself can't be used, or for a later retry
+            if exc.task_status is TaskStatus.FAILED_PERMANENT:
+                raise StageFailedError(RETRIEVAL.logical_task_id) from exc
+            raise
+    elif not finished:  # every stage was already committed (resumed after the final commit)
         with rt.db.transaction() as tx:
             CaseStateRepository(tx).record_state(run_id, FINAL_STATE)
             jobs.finish(tx, run_id, status="SUCCEEDED")
@@ -209,34 +223,21 @@ def _produce(
                 time.sleep(settings.step_backoff_sec * 2 ** (attempt - 1))
                 continue
             set_attributes(produce_span, attempt=attempt)
-            return {
-                "ref": stored.metadata.ref,
-                "bucket": stored.bucket,
-                "key": stored.key,
-                "media_type": stored.metadata.media_type,
-                "classification": stored.metadata.classification.value,
-                "size_bytes": stored.metadata.size_bytes,
-            }
+            return described(stored)
     raise AssertionError("unreachable")
 
 
 def _commit(
     repo: CaseStateRepository, run_id: str, stage: Stage, input_hash: str, stored: dict[str, Any], next_state: str
 ) -> str:
-    meta = ArtifactMetadata(
-        ref=stored["ref"],
-        media_type=stored["media_type"],
-        classification=Classification(stored["classification"]),
-        size_bytes=stored["size_bytes"],
-    )
-    register(repo, StoredArtifact(meta, stored["bucket"], stored["key"]))
+    ref = register_described(repo, stored)
     commit = repo.commit_task_result(
         case_run_id=run_id,
         logical_task_id=stage.logical_task_id,
         plan_revision=PLAN_REVISION,
         program_version=stage.program_version,
         input_hash=input_hash,
-        result=TaskResult(task_id=stage.logical_task_id, status=TaskStatus.SUCCEEDED, output_artifact_refs=(meta.ref,)),
+        result=TaskResult(task_id=stage.logical_task_id, status=TaskStatus.SUCCEEDED, output_artifact_refs=(ref,)),
     )
     repo.record_state(run_id, next_state)
     return commit.outcome.value

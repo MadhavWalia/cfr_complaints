@@ -306,11 +306,12 @@ def run_build_command(args: argparse.Namespace, url: str) -> int:
             f"{inserted.processed} of {inserted.documents} {'articles' if kind is StoreKind.CHC else 'procedures'}"
             f" processed, {len(inserted.failed)} failed;"
             f" {inserted.model_calls} model calls, {inserted.blocked_calls} blocked"
+            + (f"; {inserted.refused} refused as duplicates of others" if inserted.refused else "")
         )
-    print(
-        f"{report.store}: {report.state} in {report.seconds}s"
-        + ("" if report.state == "complete" else "; run again to resume")
+    again = (
+        "; running it again won't add them" if inserted is not None and inserted.refused else "; run again to resume"
     )
+    print(f"{report.store}: {report.state} in {report.seconds}s" + ("" if report.state == "complete" else again))
     return 0 if report.state == "complete" else 1
 
 

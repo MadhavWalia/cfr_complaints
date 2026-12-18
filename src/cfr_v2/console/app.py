@@ -490,6 +490,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
                 "transcript": cases.TRANSCRIPT,
                 "baseline": cases.BASELINE,
                 "failed_at": cases.FAILED_AT,
+                "evidence": cases.EVIDENCE,
                 "primary": cases.PRIMARY,
                 "grounding": cases.GROUNDING,
                 "account": cases.ACCOUNTS,
@@ -596,6 +597,10 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
                 except Exception as exc:  # noqa: BLE001 - the rest of the case still shows
                     logger.warning("console: baseline unreadable: %s", type(exc).__name__)
                     baseline = cases.Withheld(f"Can't read it from the artifact store ({type(exc).__name__}).")
+        index = results.get("c07.retrieval")
+        found: dict[str, Any] = {}  # read only for a run with an index: reading it showed the store works
+        if isinstance(index, dict):
+            found = cases.read_evidence(database(), artifact_store(), run, index)
         return page(
             request,
             "case.html",
@@ -607,6 +612,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             baseline=baseline,
             customer=cases.customer_data(pass2, baseline) if isinstance(pass2, dict) else None,
             plan=cases.plan_view(results),
+            evidence=cases.evidence_view(results, found),
             trace_url=cases.trace_url(settings.grafana_url, run),
             logs_url=cases.logs_url(settings.grafana_url, run),
         )
@@ -618,7 +624,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             data = cases.read_result(database(), artifact_store(), run, ref)
         except cases.NotShown:
             raise HTTPException(status_code=404, detail="Not a stage result of this case run.") from None
-        stage = next(s.task for s in run.stages if ref in s.refs)
+        stage = next(s.task for s in (*run.stages, *run.nodes) if ref in s.refs)
         name = f"{run.row.case_no}-{stage}.json"
         return Response(
             data, media_type="application/json", headers={"Content-Disposition": f'attachment; filename="{name}"'}
@@ -648,6 +654,8 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
         values = {f.name: v for f in commands.NEW_RELEASE if (v := f.initial(form_context)) is not None}
         if query.get("snapshot"):  # from a finished build: "make a release with this snapshot"
             values["procedure_snapshot"] = query["snapshot"]
+        if query.get("chc_snapshot"):
+            values["chc_snapshot"] = query["chc_snapshot"]
         by_id = {r.release_id: r for r in found}
         written = by_id.get(query.get("written", ""))
         base = by_id.get(query.get("base", ""))

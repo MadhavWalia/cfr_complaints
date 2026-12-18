@@ -526,3 +526,26 @@ def test_a_cases_searches_share_one_embedding_call_and_find_what_each_alone_find
     together, shared, alone = asyncio.run(run())
     assert shared == (0, 1, 0)  # no keyword call of LightRAG's own; one embedding call; nothing missed
     assert [r.hits for r in together] == [r.hits for r in alone] and together[0].hits
+
+
+def test_a_query_whose_keywords_the_model_does_not_write_is_still_searched(tmp_path):
+    """LightRAG gives up without searching when a long query gets no keywords, which would read as
+    "nothing found" although the section is there."""
+    passages, embedder = _passages(), FakeEmbeddingClient()
+
+    def no_keywords(request):
+        if "high_level_keywords" in request.instructions + request.messages[-1].content:
+            return {"text": "{}"}
+        return _extraction(request)
+
+    async def run():
+        client = FakeModelClient(responder=no_keywords)
+        await build_test_store(tmp_path, passages, embedder, client)
+        llm = GatewayLlm(client)
+        async with open_test_rag(tmp_path, embedder, llm, query_only=True) as rag:
+            search = LightRagProcedureSearch(rag, REF, passages, llm)
+            query = "late fees are waived when the customer has already agreed a payment plan"
+            return await search.search(ProcedureSearchRequest(query=query, redacted=True))
+
+    found = asyncio.run(run())
+    assert not found.blocked and "Late fees" in {h.section_title for h in found.hits}

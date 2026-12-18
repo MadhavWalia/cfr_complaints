@@ -4,11 +4,23 @@ from __future__ import annotations
 from .app import RunHandle, WorkflowFailedError, reject, start_runtime, stop_runtime, submit
 from .context import Runtime, current
 from .settings import RuntimeSettings
-from .stages import FINAL_STATE, STAGES, Stage, StageHandler, StageInput, StageOutput, default_handlers
+from .stages import (
+    FINAL_STATE,
+    FINISHED_STATES,
+    RETRIEVAL,
+    STAGES,
+    Stage,
+    StageHandler,
+    StageInput,
+    StageOutput,
+    default_handlers,
+)
 from .workflow import WORKFLOW_NAME, StageFailedError, run_job, stage_input_hash
 
 __all__ = [
     "FINAL_STATE",
+    "FINISHED_STATES",
+    "RETRIEVAL",
     "STAGES",
     "WORKFLOW_NAME",
     "RunHandle",

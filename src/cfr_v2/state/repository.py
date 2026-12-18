@@ -39,6 +39,8 @@ CASE_RUN_STATES = (
     "ROUTING",
     "PLANNING",
     "PLAN_READY",
+    "RETRIEVING",
+    "EVIDENCE_READY",
     "FAILED",
     "CANCELLED",
 )

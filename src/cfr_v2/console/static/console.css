@@ -539,10 +539,11 @@ tr.lit td:first-child > span::after, tr.lit td:first-child > time::after {
 .bar.empty .seg { background: var(--graphic-track); flex-grow: 1 !important; }
 /* DLS Multi-Step Tracker, horizontal: a numbered node per stage on one connecting line, the
    stage's name under it and its count in Medium Heading. A stage holding case runs has a solid
-   Bright Blue node; an empty one an outlined node; the last stage's node is Success. Vertical on
-   phones, as the DLS reflows tabs and trackers. */
-.line { --node: 1.75rem; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
-.line li { position: relative; display: grid; align-content: start; gap: var(--s1); padding-right: var(--s3); min-width: 0; }
+   Bright Blue node; an empty one an outlined node; the last stage's node is Success. Vertical
+   when narrow, as the DLS reflows tabs and trackers. One row however many stages there are; the stages share
+   its three rows, so the counts line up when a name wraps. */
+.line { --node: 1.75rem; list-style: none; margin: 0; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: repeat(3, auto); }
+.line li { position: relative; display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; gap: var(--s1); padding-right: var(--s3); min-width: 0; }
 .line li:not(:last-child)::after { content: ""; position: absolute; top: calc(var(--node) / 2 - 1px); left: calc(var(--node) + var(--s2)); right: var(--s2); height: 2px; border-radius: 1px; background: var(--border-regular); }
 .line .node { display: inline-grid; place-items: center; width: var(--node); height: var(--node); margin-bottom: var(--s2); border-radius: 50%; border: 2px solid var(--border-emphasis); background: var(--surface-foreground); font: 600 0.875rem/1 var(--sans); color: var(--text-subtle); }
 .line .has .node { border-color: var(--graphic-brand); background: var(--graphic-brand); color: var(--on-primary); }
@@ -550,6 +551,21 @@ tr.lit td:first-child > span::after, tr.lit td:first-child > time::after {
 .line .label { font-size: 0.875rem; line-height: 1.375rem; color: var(--text-subtle); }
 .line .n { font-size: 1.5rem; line-height: 2rem; font-weight: 500; letter-spacing: -0.01em; color: var(--text-emphasis); width: fit-content; }
 .line a.n:hover { color: var(--text-link); text-decoration: underline; text-underline-offset: 0.25rem; }
+/* By the panel's width, not the window's: smaller names while the longest word still fits its column,
+   then the vertical tracker. */
+#pipeline-status { container-type: inline-size; }
+@container (max-width: 860px) {
+  .line .label { font-size: 0.75rem; line-height: 1.125rem; }
+  .line li { padding-right: var(--s1); }
+}
+@container (max-width: 720px) {
+  .line .label { font-size: 0.875rem; line-height: 1.375rem; }
+  .line { grid-auto-flow: row; grid-template: none / 1fr; row-gap: 0; }
+  .line li { grid-row: auto; grid-template-rows: none; grid-template-columns: var(--node) minmax(0, 1fr) auto; align-items: center; column-gap: var(--s3); padding: 0 0 var(--s4); }
+  .line li:not(:last-child)::after { top: calc(var(--node) + 0.25rem); bottom: 0.25rem; left: calc(var(--node) / 2 - 1px); right: auto; width: 2px; height: auto; }
+  .line .node { margin: 0; }
+  .line .n { font-size: 1.25rem; line-height: 1.75rem; }
+}
 
 .queue { margin-top: var(--s5); padding-top: var(--s4); border-top: 1px solid var(--border-subtle); display: grid; gap: var(--s3); }
 .queue.alone { margin-top: 0; padding-top: 0; border-top: 0; }
@@ -657,7 +673,7 @@ pre.log::selection { background: var(--selection-bg); color: var(--selection-tex
 .stage h4 { display: flex; align-items: baseline; gap: var(--s1); font-size: 1rem; font-weight: 600; color: var(--text-emphasis); margin-bottom: var(--s3); }
 .stage > h4 + * { margin-top: 0; }
 .stage > p.muted, .stage > .tags { margin-top: var(--s3); }
-.stage > .tags + .items { margin-top: var(--s3); }
+.stage > .tags + .items, .stage > p.muted + .items { margin-top: var(--s3); }
 .items > li > details + .tags { margin-top: var(--s2); }
 .count { font-weight: 400; margin-left: var(--s1); color: var(--text-subtle); }
 .items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s4); }
@@ -686,6 +702,11 @@ pre.log::selection { background: var(--selection-bg); color: var(--selection-tex
 .point-fold[open] .point-preview { display: none; }
 .point-body { display: grid; gap: var(--s1); padding: 0 0 var(--s3); }
 .point-body > p { margin: 0; }
+/* C07: a claim's retrievals, each its service and what came back, then its points as accordions with
+   their passages, best first. */
+.retrieval { margin-top: var(--s3); }
+.passages { margin: var(--s2) 0 0; padding-left: var(--s5); display: grid; gap: var(--s3); }
+.passages p { margin: 0; overflow-wrap: anywhere; }
 .route { margin-top: var(--s2); }
 .vertical { font-weight: 600; color: var(--text-emphasis); }
 .why { margin-top: var(--s1); color: var(--text-subtle); max-width: var(--measure); }
@@ -832,11 +853,6 @@ tr.chosen td:first-child a { color: var(--text-brand-alt); }
   h1 { font-size: 1.5rem; line-height: 2rem; }
   h2 { font-size: 1.25rem; line-height: 1.75rem; }
   .panel { padding: var(--s4); }
-  .line { grid-template-columns: 1fr; row-gap: 0; }
-  .line li { grid-template-columns: var(--node) minmax(0, 1fr) auto; align-items: center; column-gap: var(--s3); padding: 0 0 var(--s4); }
-  .line li:not(:last-child)::after { top: calc(var(--node) + 0.25rem); bottom: 0.25rem; left: calc(var(--node) / 2 - 1px); right: auto; width: 2px; height: auto; }
-  .line .node { margin: 0; }
-  .line .n { font-size: 1.25rem; line-height: 1.75rem; }
 }
 @media (max-width: 799px) {
   .attention li { grid-template-columns: 1fr; gap: var(--s1); }

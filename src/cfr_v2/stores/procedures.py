@@ -18,6 +18,7 @@ articles, ``a-<16 hex>`` each.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -30,6 +31,10 @@ from .records import StoreKind, StoreRecord, StoreRecords, snapshot_store_name
 
 class ProcedureStoreError(RuntimeError):
     """The snapshot's store is missing, unfinished, or doesn't hold the snapshot."""
+
+
+class StoresUnreachableError(ProcedureStoreError):
+    """The stores database itself can't be read: an outage, not a store that is wrong."""
 
 
 @dataclass(frozen=True)
@@ -94,12 +99,15 @@ async def open_procedure_search(
     from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch, open_store_rag
     from cfr_v2.procedures.search import corpus_passages
 
-    try:
+    def read() -> tuple[StoreRecord, Sequence[Any], SnapshotCheck]:  # off the loop every model call shares
         record = procedure_store(StoreRecords(db), procedures_ref)
         passages = corpus_passages(artifacts, procedures_ref)
-        check = check_snapshot(db, record, passages)
+        return record, passages, check_snapshot(db, record, passages)
+
+    try:
+        record, passages, check = await asyncio.to_thread(read)
     except db.driver.Error as exc:
-        raise ProcedureStoreError(
+        raise StoresUnreachableError(
             f"can't read the stores database ({type(exc).__name__}): is it running, and set up"
             " (python -m cfr_v2.stores setup)?"
         ) from None
@@ -127,12 +135,15 @@ async def open_chc_search(
     from cfr_v2.chc.search import LightRagChcSearch, chc_passages
     from cfr_v2.procedures.lightrag_engine import GatewayLlm, open_store_rag
 
-    try:
+    def read() -> tuple[StoreRecord, Sequence[Any], SnapshotCheck]:  # off the loop every model call shares
         record = snapshot_store(StoreRecords(db), StoreKind.CHC, chc_ref)
         passages = chc_passages(artifacts, chc_ref)
-        check = check_snapshot(db, record, passages)
+        return record, passages, check_snapshot(db, record, passages)
+
+    try:
+        record, passages, check = await asyncio.to_thread(read)
     except db.driver.Error as exc:
-        raise ProcedureStoreError(
+        raise StoresUnreachableError(
             f"can't read the stores database ({type(exc).__name__}): is it running, and set up"
             " (python -m cfr_v2.stores setup)?"
         ) from None

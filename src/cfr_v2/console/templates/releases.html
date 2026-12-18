@@ -54,6 +54,8 @@
     <div><dt>Evidence sources</dt><dd class="mono">{{ m.evidence_sources or "—" }}</dd></div>
     <div><dt>Knowledge document</dt><dd>{{ fields.copy(m.routing_verticals) if m.routing_verticals else "—" }}</dd></div>
     <div><dt>Procedure snapshot</dt><dd>{{ fields.copy(m.procedure_snapshot) if m.procedure_snapshot else "—" }}</dd></div>
+    <div><dt>CHC snapshot</dt><dd>{{ fields.copy(m.chc_snapshot) if m.chc_snapshot else "—" }}</dd></div>
+    <div><dt>Evidence services</dt><dd class="mono">{{ m.evidence_services or "—" }}</dd></div>
     <div><dt>This file's ref</dt><dd class="mono ref">{{ m.ref }}</dd></div>
   </dl>
   {% endif %}
@@ -82,7 +84,7 @@
 
 <section class="section new-release" id="new-release" aria-labelledby="new-release-h">
   <h2 id="new-release-h">New release</h2>
-  <p class="muted lede-sm">Copies a release's file and changes only its id and its routing inputs: the procedure snapshot and the knowledge document. Stage versions follow the code. The file is written to <span class="mono">registry/releases/</span> for you to review and commit; nothing is pinned until a case is admitted under it.</p>
+  <p class="muted lede-sm">Copies a release's file and changes only its id and its pins: the procedure and CHC snapshots, and the knowledge document. Stage versions follow the code. The file is written to <span class="mono">registry/releases/</span> for you to review and commit; nothing is pinned until a case is admitted under it.</p>
   <form method="post" action="/releases/new" class="form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}

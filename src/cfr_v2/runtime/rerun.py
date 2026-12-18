@@ -36,7 +36,7 @@ from typing import Any
 
 from cfr_v2.telemetry import current_traceparent, get_logger, link_to_current, set_attributes, span
 
-from .stages import FINAL_STATE, STAGES, Stage
+from .stages import FINISHED_STATES, STAGES, Stage
 from .workflow import stage_input_hash
 
 logger = get_logger(__name__)
@@ -188,7 +188,7 @@ def plan(
     for run_id, result in results:
         by_run.setdefault(run_id, []).append(result)
     stage_id = STAGES[start].logical_task_id
-    allowed = {FINAL_STATE, "FAILED"} if include_failed else {FINAL_STATE}
+    allowed = {*FINISHED_STATES, "FAILED"} if include_failed else set(FINISHED_STATES)
     planned = []
     for s in sources:
         if s.retired:
@@ -198,7 +198,7 @@ def plan(
             planned.append(Planned(s, "skipped", "queued or running"))
             continue
         if s.state not in allowed:
-            label = "failed" if s.state == "FAILED" else f"not Plan ready ({(s.state or 'no state').lower()})"
+            label = "failed" if s.state == "FAILED" else f"not finished ({(s.state or 'no state').lower()})"
             planned.append(Planned(s, "skipped", label))
             continue
         if s.case_run_id in existing:
@@ -327,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     from cfr_v2.artifacts import S3ArtifactStore, S3Settings
     from cfr_v2.intake.settings import IntakeSettings
     from cfr_v2.registry import ReleaseRegistry, pin_manifest
+    from cfr_v2.registry.evidence_services import load_services
     from cfr_v2.state import Database
     from cfr_v2.telemetry import init_telemetry, shutdown_telemetry
 
@@ -336,7 +337,8 @@ def main(argv: list[str] | None = None) -> int:
     intake = IntakeSettings.from_env()
     manifest = ReleaseRegistry(intake.registry_dir).load(intake.release_id)
     try:
-        require_compatible(manifest)  # the worker would refuse its runs
+        # the worker would refuse its runs
+        require_compatible(manifest, load_services=lambda v: load_services(v, intake.registry_dir))
     except IncompatibleReleaseError as exc:
         parser.exit(2, f"error: {exc}. Set CFR_RELEASE_ID to the current release\n")
 

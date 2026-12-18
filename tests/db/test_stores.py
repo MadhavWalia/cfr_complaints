@@ -901,3 +901,90 @@ def test_a_chc_section_over_the_chunk_limit_is_cut_into_overlapping_windows_and_
         assert [(h.article_title, h.section_title) for h in hits] == [("Codes", "Table")]  # windows are one hit
     finally:
         db.close()
+
+
+def test_the_chc_adapter_answers_a_request_from_the_pinned_snapshots_store(lightrag_on, tmp_path):
+    """C07 end to end on Postgres: the release's chc_snapshot names the store, each point is searched,
+    and its passages cite the article. A release pinning a snapshot with no store is told apart."""
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.chc.search import chc_passages
+    from cfr_v2.contracts import EvidenceResultStatus, RequestPoint, SearchSpec
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.retrieval import document_adapters, run_retrieval
+    from cfr_v2.stores.build import build_store
+    from tests.unit.procedures.test_lightrag import _extraction
+    from tests.unit.retrieval.contract import context, request_for
+
+    artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
+    client = FakeModelClient(responder=_extraction)
+    ref = _chc_snapshot(artifacts, tmp_path / "articles", {"Fees/late.json": LATE, "Fees/annual.json": ANNUAL})
+    search = SearchSpec(
+        query="annual fee credits retention", low_level_keywords=("annual fee",), high_level_keywords=("fees",)
+    )
+    request = request_for("documents.chc", (RequestPoint(point_id="v1", question="q?", search=search),))
+    db = Database(lightrag_on, max_connections=3)
+
+    async def ask(adapters):
+        try:
+            found = await run_retrieval(adapters["documents.chc"], request, context(chc_snapshot=ref))
+            absent = await run_retrieval(adapters["documents.chc"], request, context())
+            return found, absent
+        finally:
+            for adapter in adapters.values():
+                await adapter.close()
+
+    try:
+        common = {"db": db, "url": lightrag_on, "embedder": embedder, "client": client}
+        asyncio.run(build_store(ref, chc_passages(artifacts, ref), kind=StoreKind.CHC, **common))
+        found, absent = asyncio.run(ask(document_adapters(artifacts, **common)))
+    finally:
+        db.close()
+    assert found.status is EvidenceResultStatus.ANSWERED
+    cited = {(p.document, p.section, p.url, p.snapshot) for p in found.passages}
+    assert ("Annual fees", "Retention", ANNUAL[1], ref) in cited
+    assert (absent.status, absent.error_code) == (EvidenceResultStatus.FAILED, "STORE_UNAVAILABLE")
+
+
+def test_articles_whose_urls_end_alike_all_go_in(lightrag_on, tmp_path, monkeypatch, caplog):
+    """LightRAG takes a file path's last part for its name and refuses a second document with it, so
+    /fees/overview and /travel/overview were one document: 24 of 8,200 articles never went in, and the
+    store could never be complete (2026-12-17). A store left that way completes when built again."""
+    from cfr_v2.artifacts import InMemoryArtifactStore
+    from cfr_v2.chc.search import chc_passages
+    from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
+    from cfr_v2.stores import build
+    from cfr_v2.stores.build import build_store
+    from tests.unit.procedures.test_lightrag import _extraction
+
+    artifacts = InMemoryArtifactStore(max_bytes=10**8)
+    ref = _chc_snapshot(
+        artifacts,
+        tmp_path / "articles",
+        {
+            f"{area}/overview.json": (
+                f"{area} overview",
+                f"https://help.example.com/{area.lower()}/overview",
+                [("About", f"What an agent says about {area.lower()}")],
+            )
+            for area in ("Fees", "Travel", "Rewards")
+        },
+    )
+    db = Database(lightrag_on, max_connections=3)
+    try:
+        common = {"db": db, "url": lightrag_on, "embedder": FakeEmbeddingClient(), "kind": StoreKind.CHC}
+        client = FakeModelClient(responder=_extraction)
+        with monkeypatch.context() as before:  # as it was built before: each article under its URL
+            before.setattr(build, "file_names", lambda documents: {d.doc_id: d.name for d in documents})
+            stuck = asyncio.run(build_store(ref, chc_passages(artifacts, ref), client=client, **common))
+        assert (stuck.inserted.processed, stuck.inserted.refused, stuck.state) == (1, 2, StoreState.BUILDING)
+        assert "refused 2 documents as duplicates" in caplog.text  # it was silent
+        built = asyncio.run(build_store(ref, chc_passages(artifacts, ref), client=client, **common))
+        assert (built.inserted.processed, built.inserted.refused, built.state) == (3, 0, StoreState.COMPLETE)
+        with db.transaction() as tx:
+            rows = tx.all(
+                "SELECT status, count(*) FROM lightrag_doc_status WHERE workspace = %(w)s GROUP BY 1",
+                {"w": built.store},
+            )
+        assert rows == [("processed", 3)]  # no duplicate records left behind either
+    finally:
+        db.close()

@@ -22,6 +22,8 @@ LINE = (
     ("ROUTING", "C04 routing"),
     ("PLANNING", "C05 planning"),
     ("PLAN_READY", "Plan ready"),
+    ("RETRIEVING", "C07 retrieval"),
+    ("EVIDENCE_READY", "Evidence ready"),
 )
 
 # Each run's latest state, under one release (the current one, by default: LDR-0029) or all.

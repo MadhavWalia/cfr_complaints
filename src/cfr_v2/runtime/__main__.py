@@ -19,21 +19,39 @@ import argparse
 import signal
 import threading
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from cfr_v2.artifacts import S3ArtifactStore, S3Settings
 from cfr_v2.contracts import AuthorizationContext, Lane
 from cfr_v2.telemetry import get_logger, init_telemetry, shutdown_telemetry
 
 from .app import start_runtime, stop_runtime
+from .plan_exec import Retrieval
 from .settings import RuntimeSettings
 from .stages import StageHandler, default_handlers
 
+if TYPE_CHECKING:
+    from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient
+
 logger = get_logger("cfr_v2.runtime.worker")  # not __name__: run as -m, that is "__main__", outside cfr_v2's logging
 _ROUTING_READER = AuthorizationContext(principal="c04.routing", purpose="release manifest")
+_RETRIEVAL_READER = AuthorizationContext(principal="c07.retrieval", purpose="release manifest")
 _MANIFEST_READER = AuthorizationContext(principal="worker", purpose="queued releases")
 
 
-def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | None = None) -> dict[str, StageHandler]:
+def gateway_clients() -> tuple[GatewayModelClient, GatewayEmbeddingClient]:
+    """The worker's one client of each kind: its limits and its 429 cooldown cover the whole process
+    (LDR-0013), so routing and retrieval must share them."""
+    from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, GatewaySettings
+
+    return GatewayModelClient(GatewaySettings.from_env()), GatewayEmbeddingClient()
+
+
+def stage_handlers(
+    store: S3ArtifactStore,
+    on_stop: list[Callable[[], None]] | None = None,
+    clients: tuple[GatewayModelClient, GatewayEmbeddingClient] | None = None,
+) -> dict[str, StageHandler]:
     """Real components where they exist (C02 Pass 1 and Pass 2, C03, C04, C05), placeholders for the rest.
 
     Pass 2's evidence source taxonomy is the one the run's pinned release manifest names
@@ -45,7 +63,6 @@ def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | N
     snapshot routing searched; it plans against the same services registry (flow.md). ``on_stop``
     gets what must be closed when the worker stops.
     """
-    from cfr_v2.llm import GatewayEmbeddingClient, GatewayModelClient, GatewaySettings
     from cfr_v2.llm.dspy_lm import gateway_lm
     from cfr_v2.planning import PinnedServices, make_planning_handler
     from cfr_v2.registry import load_pinned
@@ -59,11 +76,10 @@ def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | N
 
     from . import context
 
-    settings = GatewaySettings.from_env()
-    client = GatewayModelClient(settings)
-    lm = gateway_lm(client, settings.model_id)
+    client, embedder = clients or gateway_clients()
+    lm = gateway_lm(client, client.settings.model_id)
     taxonomies = PinnedTaxonomies(store, db=lambda: context.current().db)  # the pool opens with the runtime
-    open_search = store_opener(store, stores_url(), GatewayEmbeddingClient(), client)
+    open_search = store_opener(store, stores_url(), embedder, client)
     routing = PinnedRouting(
         store,
         lambda ref: load_pinned(ref, store=store, db=context.current().db, authorization=_ROUTING_READER),
@@ -88,14 +104,43 @@ def stage_handlers(store: S3ArtifactStore, on_stop: list[Callable[[], None]] | N
     }
 
 
+def plan_retrieval(
+    store: S3ArtifactStore,
+    on_stop: list[Callable[[], None]],
+    clients: tuple[GatewayModelClient, GatewayEmbeddingClient],
+) -> Retrieval:
+    """What runs the plans of releases that have retrieval (C07): the document services' adapters, over
+    the stores those releases pin, each opened on first use. No other service is connected yet."""
+    from cfr_v2.llm import model_loop
+    from cfr_v2.registry import load_pinned
+    from cfr_v2.retrieval import RetrievalSettings, document_adapters
+    from cfr_v2.state import Database
+    from cfr_v2.stores import stores_url
+
+    from . import context
+
+    settings = RetrievalSettings.from_env()
+    url = stores_url()
+    stores = Database(url, max_connections=2)
+    client, embedder = clients
+    adapters = document_adapters(store, stores, url, embedder, client, settings)
+    on_stop += [lambda adapter=a: model_loop().run(adapter.close()) for a in adapters.values()]
+    on_stop.append(stores.close)
+    return Retrieval(
+        lambda ref: load_pinned(ref, store=store, db=context.current().db, authorization=_RETRIEVAL_READER),
+        adapters,
+        settings,
+    )
+
+
 def queue_is_runnable(
     settings: RuntimeSettings, store: S3ArtifactStore, *, max_queued: int | None, allow_incompatible: bool
 ) -> bool:
     """What is queued, by release, before any of it runs (LDR-0022). False: don't start."""
     from cfr_v2.registry import load_pinned
     from cfr_v2.state import Database
-    from cfr_v2.stores import StoreRecords, stores_url
-    from cfr_v2.stores.procedures import procedure_store
+    from cfr_v2.stores import StoreKind, StoreRecords, stores_url
+    from cfr_v2.stores.procedures import procedure_store, snapshot_store
 
     from .release_check import QUEUE_SQL, assess_queue, over_cap, queue_problems, store_problems
 
@@ -110,7 +155,10 @@ def queue_is_runnable(
 
         releases = assess_queue(rows, resolve)
         problems = queue_problems(releases) + store_problems(
-            releases, resolve, lambda snapshot: procedure_store(StoreRecords(stores), snapshot)
+            releases,
+            resolve,
+            lambda snapshot: procedure_store(StoreRecords(stores), snapshot),
+            lambda snapshot: snapshot_store(StoreRecords(stores), StoreKind.CHC, snapshot),
         )
     finally:
         db.close()
@@ -177,17 +225,19 @@ def main(argv: list[str] | None = None) -> int:
         shutdown_telemetry()
         return 2
     on_stop: list[Callable[[], None]] = []
-    start_runtime(settings, store, handlers=stage_handlers(store, on_stop), listen_lanes=lanes)
+    clients = gateway_clients()
+    start_runtime(
+        settings,
+        store,
+        handlers=stage_handlers(store, on_stop, clients),
+        listen_lanes=lanes,
+        retrieval=plan_retrieval(store, on_stop, clients),
+    )
     try:
         stop.wait()
         logger.info("worker: stopping (drain timeout %.0fs)", args.drain_timeout)
     finally:
-        stop_runtime(workflow_completion_timeout_sec=args.drain_timeout)
-        for close in on_stop:  # after the runtime: no stage is using them any more
-            try:
-                close()
-            except Exception as exc:  # noqa: BLE001 - stopping goes on; the error type is logged
-                logger.warning("worker: could not close %s: %s", close, type(exc).__name__)
+        stop_runtime(workflow_completion_timeout_sec=args.drain_timeout, closing=on_stop)
         shutdown_telemetry()
     return 0
 

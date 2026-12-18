@@ -6,6 +6,7 @@ store) and botocore's standard retry mode handles throttling and 5xx.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -93,27 +94,36 @@ def make_client(settings: S3Settings, credentials: S3Credentials) -> Any:
 
 
 class ReconnectingClient:
-    """V1 pattern: rebuild the client and retry when the connection drops."""
+    """V1 pattern: rebuild the client and retry when the connection drops. Safe to share by threads."""
 
     def __init__(self, factory: Callable[[], Any], *, sleep: Callable[[float], None] = time.sleep) -> None:
         self._factory = factory
         self._sleep = sleep
         self._client: Any = None
+        self._lock = threading.Lock()
 
     @property
     def client(self) -> Any:
-        if self._client is None:
-            self._client = self._factory()
-        return self._client
+        with self._lock:
+            if self._client is None:
+                self._client = self._factory()
+            return self._client
+
+    def _drop(self, broken: Any) -> None:
+        """Forget ``broken``, unless another thread has already replaced it."""
+        with self._lock:
+            if self._client is broken:
+                self._client = None
 
     def call(self, operation: str, **kwargs: Any) -> Any:
         for attempt in range(1, MAX_RECONNECTS + 1):
+            client = self.client
             try:
-                return getattr(self.client, operation)(**kwargs)
+                return getattr(client, operation)(**kwargs)
             except (ConnectionClosedError, EndpointConnectionError) as exc:
                 logger.warning("s3_connection_error op=%s attempt=%d/%d error=%s", operation, attempt, MAX_RECONNECTS, exc)
                 if attempt == MAX_RECONNECTS:
                     raise
                 self._sleep(RECONNECT_DELAY_SECONDS * attempt)
-                self._client = None
+                self._drop(client)
         raise AssertionError("unreachable")  # pragma: no cover

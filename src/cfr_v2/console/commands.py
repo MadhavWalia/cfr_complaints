@@ -73,6 +73,7 @@ class Field:
     when: tuple[str, ...] = ()  # shown only while the form's mode field has one of these values
     count: str | None = None  # a lines field: the live count's noun, e.g. "case number"
     per_line: bool = False  # a lines field whose values hold spaces (file names): one per line, as typed
+    clearable: bool = False  # submitted empty it means none, not the default
 
     @property
     def stepper(self) -> bool:
@@ -110,6 +111,8 @@ class Field:
                 raise FormError(f"{self.label}: choose at least one file.")
             return uploads
         text = "" if raw is None else str(raw).strip()
+        if not text and raw is not None and self.clearable:
+            return None
         if not text:
             text = "" if (initial := self.initial(ctx)) is None else str(initial)
         if not text:
@@ -667,6 +670,12 @@ REVIEWED = (
         "one row per verification point, with its question, sources, services and sections, and one per claim",
         "Useful points",
     ),
+    (
+        "retrieval",
+        "Retrieval (C07)",
+        "one row per verification point and store searched, with the query and the passages it found",
+        "Relevant hits",
+    ),
 )
 WHICH = (("all", "All cases"), ("sample", "Random sample"), ("chosen", "Chosen cases"))
 CASES_MIN, CASES_MAX = 10, 500
@@ -921,11 +930,12 @@ def _store_commands(kind: SnapshotKind, *, suffix: str, search_module: str, hit:
     known = snapshots_of(kind)
     noun, one = kind.noun, kind.noun.removesuffix("s")
     build_id, append_id, search_id = f"stores.build{suffix}", f"stores.append{suffix}", f"stores.search{suffix}"
-    pinnable = kind is PROCEDURE_SNAPSHOTS  # a release pins chc_snapshot only with C07
+    procedures = kind is PROCEDURE_SNAPSHOTS
+    pin = "snapshot" if procedures else kind.pin  # what the release form is told to fill in
     release = (
         Next(
             "Make a release with this snapshot",
-            page=lambda job: f"/releases?{urlencode({'snapshot': (job.form or {}).get('snapshot', '')})}#new-release",
+            page=lambda job: f"/releases?{urlencode({pin: (job.form or {}).get('snapshot', '')})}#new-release",
             when=lambda job: job.status.value == "done" and "--plan" not in job.argv,
         ),
     )
@@ -948,20 +958,14 @@ def _store_commands(kind: SnapshotKind, *, suffix: str, search_module: str, hit:
         summarize=_printed(rf"^(\d+ of \d+ {noun} processed, \d+ failed)"),
         action="Build",
         next=(
-            *(
-                (
-                    Next(
-                        "Make a release with this snapshot",
-                        page=lambda job: f"/releases?{urlencode({'snapshot': _ref_after(job, 'build')})}#new-release",
-                    ),
-                )
-                if pinnable
-                else ()
+            Next(
+                "Make a release with this snapshot",
+                page=lambda job: f"/releases?{urlencode({pin: _ref_after(job, 'build')})}#new-release",
             ),
             Next("Try a search", search_id, lambda job: {"snapshot": _ref_after(job, "build")}),
         ),
         tags=("calls gpt-5", "long-running"),
-        estimate=_build_estimate if pinnable else None,
+        estimate=_build_estimate if procedures else None,
     )
     append = Command(
         id=append_id,
@@ -1013,7 +1017,7 @@ def _store_commands(kind: SnapshotKind, *, suffix: str, search_module: str, hit:
                 lambda job: {"snapshot": (job.form or {}).get("snapshot", "")},
                 when=lambda job: job.status.value == "done" and "--plan" not in job.argv,
             ),
-            *(release if pinnable else ()),
+            *release,
         ),
         tags=("calls gpt-5", "long-running"),
         estimate=_append_estimate_of(append_id, noun),
@@ -1023,7 +1027,7 @@ def _store_commands(kind: SnapshotKind, *, suffix: str, search_module: str, hit:
         area="stores",
         group=kind.key,
         title="Try a search",
-        effect=f"Searches a snapshot's store as {'the router' if pinnable else 'C07 will'} (one gpt-5 call for "
+        effect=f"Searches a snapshot's store as {'the router does' if procedures else 'C07 does'} (one gpt-5 call for "
         f"keywords), and prints each hit's {hit}, and the passages if asked. {KEEP_LOCAL}",
         module=search_module,
         fields=(
@@ -1920,6 +1924,15 @@ NEW_RELEASE: tuple[Field, ...] = (
         default=_current_pin("procedure_snapshot"),
         choices=known_snapshots,
         help="The worker searches its LightRAG store, so build that first.",
+    ),
+    Field(
+        "chc_snapshot",
+        "CHC snapshot",
+        "ref",
+        default=_current_pin("chc_snapshot"),
+        clearable=True,
+        choices=known_chc_snapshots,
+        help="What C07 searches for servicing guidance. Build its store first. Needed by a release that runs C07.",
     ),
     Field(
         "routing_verticals",

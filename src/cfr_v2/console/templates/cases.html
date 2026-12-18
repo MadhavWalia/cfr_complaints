@@ -70,6 +70,7 @@
       <fieldset>
         <legend>Problems</legend>
         {{ select("failed_at", "Failed at", choices.failed_at, filters.failed_at) }}
+        {{ select("evidence", "Evidence (C07)", choices.evidence, filters.evidence) }}
         {{ select("retired", "Retired runs", choices.retired, filters.retired, any="Hidden") }}
       </fieldset>
     </div>

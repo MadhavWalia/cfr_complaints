@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from cfr_v2.artifacts import ArtifactStore, StoredArtifact, register
@@ -13,6 +13,7 @@ from cfr_v2.state import CaseStateRepository, Database, require_current_schema
 from cfr_v2.telemetry import current_traceparent, get_logger, link_to_current, set_attributes, span
 
 from . import context, jobs, metrics
+from .plan_exec import Retrieval
 from .runner import Runner
 from .settings import RuntimeSettings
 from .stages import FINAL_STATE, StageHandler, default_handlers
@@ -40,13 +41,15 @@ class RunHandle:
         return None if found is None else found[0]
 
     def get_result(self, *, timeout: float = 120.0, poll_sec: float = 0.05) -> str:
-        """Block until the run finishes; ``FINAL_STATE`` or ``WorkflowFailedError``."""
+        """Block until the run finishes; the state it ended in (one of ``FINISHED_STATES``) or
+        ``WorkflowFailedError``."""
         deadline = time.monotonic() + timeout
         while True:
             with self.db.transaction() as tx:
                 found = jobs.job_status(tx, self.case_run_id)
+                state = CaseStateRepository(tx).current_state(self.case_run_id)
             if found is not None and found[0] == "SUCCEEDED":
-                return FINAL_STATE
+                return state or FINAL_STATE
             if found is not None and found[0] == "FAILED":
                 raise WorkflowFailedError(found[1] or "FAILED")
             if time.monotonic() > deadline:
@@ -60,11 +63,13 @@ def start_runtime(
     *,
     handlers: Mapping[str, StageHandler] | None = None,
     listen_lanes: Sequence[Lane] | None = None,
+    retrieval: Retrieval | None = None,
 ) -> context.Runtime:
     """Open the database pool and start this process's lane workers.
 
     ``listen_lanes`` limits which lanes this process executes; ``()`` makes a
     submit-only process (e.g. an intake service). ``None`` serves every lane.
+    ``retrieval`` runs the plans of releases that have it (LDR-0053); without it every run ends at PLAN_READY.
     Jobs left by dead processes are picked up automatically once their leases expire.
     Raises ``SchemaOutOfDateError`` if the database is missing migrations.
     """
@@ -88,7 +93,9 @@ def start_runtime(
     except Exception:
         db.close()
         raise
-    runtime = context.Runtime(settings=settings, db=db, store=store, handlers=handlers or default_handlers())
+    runtime = context.Runtime(
+        settings=settings, db=db, store=store, handlers=handlers or default_handlers(), retrieval=retrieval
+    )
     context.install(runtime)
     runtime.runner = Runner(runtime, lanes)
     runtime.runner.start()
@@ -103,14 +110,21 @@ def start_runtime(
     return runtime
 
 
-def stop_runtime(*, workflow_completion_timeout_sec: float = 0) -> None:
+def stop_runtime(*, workflow_completion_timeout_sec: float = 0, closing: Sequence[Callable[[], None]] = ()) -> None:
     """Stop the lanes (waiting up to the timeout for running jobs) and close the pool.
 
-    Jobs still running are handed back so another process can take them at once.
+    Jobs still running are handed back so another process can take them at once. ``closing``: what the
+    stages opened, closed once the lanes have stopped and while the model loop still runs, as the
+    stores' connections belong to it. One that fails doesn't keep the rest open.
     """
     rt = context.current()
     if rt.runner is not None:
         rt.runner.stop(workflow_completion_timeout_sec)
+    for close in closing:
+        try:
+            close()
+        except Exception as exc:  # noqa: BLE001 - stopping goes on; the error type is logged
+            logger.warning("runtime: could not close %s: %s", close, type(exc).__name__)
     close_model_loop()
     rt.db.close()
     context.install(None)

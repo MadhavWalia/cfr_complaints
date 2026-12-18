@@ -13,7 +13,7 @@ import pytest
 
 from cfr_v2.intake.settings import IntakeSettings
 from cfr_v2.registry import ReleaseRegistry, pin_manifest
-from cfr_v2.runtime import FINAL_STATE, start_runtime, stop_runtime, submit
+from cfr_v2.runtime import start_runtime, stop_runtime, submit
 from cfr_v2.runtime.__main__ import main
 from cfr_v2.state import Database
 
@@ -24,29 +24,33 @@ pytestmark = pytest.mark.db
 
 @pytest.fixture
 def stores_url(admin_available):
-    """A stores database where the default release's procedure store reads as imported: the worker
-    checks it before starting (LDR-0049). The case never routes, so the store itself isn't needed."""
-    from cfr_v2.stores import StoreKind, StoreRecord, StoreRecords, StoreState, procedures_store_name, setup
+    """A stores database where the default release's procedure and CHC stores read as complete: the worker
+    checks them before starting (LDR-0049, C07). The case has no claims, so neither store is searched."""
+    from cfr_v2.stores import StoreKind, StoreRecord, StoreRecords, StoreState, setup, snapshot_store_name
 
     from ..conftest import _url_for, admin_execute
 
     name = f"cfr_stores_test_{uuid.uuid4().hex[:8]}"
     url = _url_for(name)
     setup(url)
-    snapshot = ReleaseRegistry(REPO_ROOT / "registry").load(IntakeSettings().release_id).procedure_snapshot
+    release = ReleaseRegistry(REPO_ROOT / "registry").load(IntakeSettings().release_id)
     db = Database(url, max_connections=1)
     try:
-        StoreRecords(db).create(
-            StoreRecord(
-                name=procedures_store_name(snapshot),
-                kind=StoreKind.PROCEDURES,
-                holds=snapshot,
-                embedding_model="text-embedding-3-large",
-                embedding_dimensions=3072,
-                lightrag_version="1.5.7",
-                state=StoreState.COMPLETE,
+        for kind, snapshot in (
+            (StoreKind.PROCEDURES, release.procedure_snapshot),
+            (StoreKind.CHC, release.chc_snapshot),
+        ):
+            StoreRecords(db).create(
+                StoreRecord(
+                    name=snapshot_store_name(kind, snapshot),
+                    kind=kind,
+                    holds=snapshot,
+                    embedding_model="text-embedding-3-large",
+                    embedding_dimensions=3072,
+                    lightrag_version="1.5.7",
+                    state=StoreState.COMPLETE,
+                )
             )
-        )
     finally:
         db.close()
     yield url
@@ -66,7 +70,7 @@ def test_worker_cli_runs_queued_jobs_and_stops_on_sigterm(runtime_settings, s3_s
 
     proc = _worker(runtime_settings, s3_settings, stores_url=stores_url)
     try:
-        wait_for_state(runtime_settings.state_database_url, [run_id("cli-1")], FINAL_STATE, timeout=60)
+        wait_for_state(runtime_settings.state_database_url, [run_id("cli-1")], "EVIDENCE_READY", timeout=60)
     finally:
         proc.send_signal(signal.SIGTERM)
         out, _ = proc.communicate(timeout=30)

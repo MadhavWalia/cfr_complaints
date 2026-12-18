@@ -29,7 +29,21 @@ STAGES: tuple[Stage, ...] = (
     Stage("PLANNING", "c05.verification", "verify-2"),  # LDR-0052: draft, then review
     Stage("PLANNING", "c05.planning", "plan-2"),  # LDR-0052: the case conduct branch, warnings
 )
-FINAL_STATE = "PLAN_READY"
+FINAL_STATE = "PLAN_READY"  # after STAGES; where a run ends whose release has no retrieval
+
+
+@dataclass(frozen=True)
+class RetrievalStage:
+    state: str
+    done_state: str
+    logical_task_id: str
+    program_version: str
+
+
+# C07, after the plan (LDR-0053): its nodes are tasks of their own, so it isn't one of STAGES. A run
+# gets it only if its release lists the program (phase K on); the others end at FINAL_STATE.
+RETRIEVAL = RetrievalStage("RETRIEVING", "EVIDENCE_READY", "c07.retrieval", "retrieve-1")
+FINISHED_STATES = (FINAL_STATE, RETRIEVAL.done_state)
 
 
 @dataclass(frozen=True)

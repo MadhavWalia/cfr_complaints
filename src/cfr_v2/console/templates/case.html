@@ -198,6 +198,21 @@
       {% if plan.injected %}<p class="muted">Added by the controller: {% for i in plan.injected %}<span class="mono">{{ i }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
       {% if plan.warnings %}<p class="muted">Warnings: {% for w in plan.warnings %}{{ w }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
       {% endif %}
+      {% if stage.task == "c07.retrieval" and evidence %}
+      <p class="tags">{{ evidence.searched }} search{{ "" if evidence.searched == 1 else "es" }}, {{ evidence.found }} found something{% if evidence.unread %}, without {{ evidence.unread }} retrieval{{ "" if evidence.unread == 1 else "s" }} that can't be shown{% endif %}{% if evidence.needs_review %} · <span class="badge caution">Needs review</span>{% endif %}</p>
+      {% if evidence.needs_review %}<p class="muted">A retrieval failed or was blocked, so for its points "nothing found" may not be true.</p>{% endif %}
+      <ul class="items">{% for claim_id, retrievals in evidence.branches %}<li>
+        <p>{% if claim_id %}{{ claim_text(claim_id) }}{% else %}The requests and agent statements no vertical reviews.{% endif %}</p>
+        {% for r in retrievals %}
+        <div class="retrieval">
+          <p class="tags"><span class="mono">{{ r.service }}</span> <span class="badge{{ " caution" if r.status == "FAILED" else " information" if r.status in ("ANSWERED", "PARTIAL") else "" }}">{{ r.said }}</span>{% if r.status != "NOT_AVAILABLE" and not r.problem %} <a href="/cases/{{ run.row.case_run_id }}/results/{{ r.ref }}" download aria-label="Download the JSON of {{ r.node_id }}">JSON</a>{% endif %}</p>
+          {% if r.problem %}<p class="muted">{{ r.problem }}</p>{% endif %}
+          {% if r.points %}<ul class="points">{% for p in r.points %}<li><details class="point-fold"><summary><span class="point-title"><span class="mono">{{ p.point_id }}</span> <span class="muted">·</span> {% if p.passages %}{{ p.passages | length }} passage{{ "" if p.passages | length == 1 else "s" }}{% elif p.blocked %}Blocked by the gateway{% elif r.status == "FAILED" %}Not searched{% else %}Nothing found{% endif %}</span><span class="point-preview" aria-hidden="true">{{ p.question }}</span></summary>
+          <div class="point-body"><p>{{ p.question }}</p>{% if p.passages %}<ol class="passages">{% for x in p.passages %}<li><p>{% if x.url %}<a href="{{ x.url }}" target="_blank" rel="noopener noreferrer">{{ x.cited }}</a>{% else %}{{ x.cited }}{% endif %}</p><p class="muted">{{ x.excerpt }}</p></li>{% endfor %}</ol>{% endif %}</div></details></li>{% endfor %}</ul>{% endif %}
+        </div>
+        {% endfor %}
+      </li>{% endfor %}</ul>
+      {% endif %}
       <details class="raw">{{ show("JSON") }}
         <pre class="log">{{ data | tojson(indent=2) }}</pre>
         <p><a href="/cases/{{ run.row.case_run_id }}/results/{{ stage.refs[0] }}" download>Download the JSON</a></p>

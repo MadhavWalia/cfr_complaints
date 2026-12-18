@@ -17,7 +17,7 @@ local.**
 snapshot listing them, and prints its ref; with ``--previous``, unchanged files aren't redacted again.
 ``add`` makes a new snapshot of an earlier one's articles plus the files given (same URL: replaced).
 Both need the artifact store and the state database, as procedure snapshots do. ``search`` tries a
-query against the snapshot's store (``python -m cfr_v2.stores build``), as C07 will: one gpt-5 call
+query against the snapshot's store (``python -m cfr_v2.stores build``), as C07 does: one gpt-5 call
 for keywords. **With --text it prints article text: keep it local.**
 """
 

@@ -21,13 +21,13 @@ def registry(tmp_path):
 
 
 def test_a_new_release_copies_another_and_changes_only_its_routing_pins(registry):
-    base = ReleaseRegistry(registry).load("cfr-v2-phase-j")
-    path = write_release(registry, "cfr-v2-phase-j", "cfr-v2-phase-k", {"procedure_snapshot": SNAPSHOT})
-    new = ReleaseRegistry(registry).load("cfr-v2-phase-k")
-    assert path == registry / "releases" / "cfr-v2-phase-k.yaml"
-    assert new.release_id == "cfr-v2-phase-k" and new.procedure_snapshot == SNAPSHOT
+    base = ReleaseRegistry(registry).load("cfr-v2-phase-k")
+    path = write_release(registry, "cfr-v2-phase-k", "cfr-v2-phase-l", {"procedure_snapshot": SNAPSHOT})
+    new = ReleaseRegistry(registry).load("cfr-v2-phase-l")
+    assert path == registry / "releases" / "cfr-v2-phase-l.yaml"
+    assert new.release_id == "cfr-v2-phase-l" and new.procedure_snapshot == SNAPSHOT
     assert new.programs == base.programs and new.routing_verticals == base.routing_verticals
-    source = (registry / "releases" / "cfr-v2-phase-j.yaml").read_text()
+    source = (registry / "releases" / "cfr-v2-phase-k.yaml").read_text()
     comments = [line for line in source.splitlines() if line.startswith("#")]
     assert comments and all(line in path.read_text() for line in comments)  # comments kept
 
@@ -35,11 +35,11 @@ def test_a_new_release_copies_another_and_changes_only_its_routing_pins(registry
 @pytest.mark.parametrize(
     ("base", "new", "pins", "message"),
     [
-        ("cfr-v2-phase-j", "cfr-v2-phase-d", {}, "already exists"),
-        ("cfr-v2-phase-j", "Phase F", {}, "lower-case letters"),
-        ("cfr-v2-phase-j", "../x", {}, "lower-case letters"),
-        ("nope", "cfr-v2-phase-k", {}, "no release nope"),
-        ("cfr-v2-phase-j", "cfr-v2-phase-k", {"procedure_snapshot": "sha256:abc"}, "a full ref"),
+        ("cfr-v2-phase-k", "cfr-v2-phase-d", {}, "already exists"),
+        ("cfr-v2-phase-k", "Phase F", {}, "lower-case letters"),
+        ("cfr-v2-phase-k", "../x", {}, "lower-case letters"),
+        ("nope", "cfr-v2-phase-l", {}, "no release nope"),
+        ("cfr-v2-phase-k", "cfr-v2-phase-l", {"procedure_snapshot": "sha256:abc"}, "a full ref"),
     ],
 )
 def test_a_new_release_is_refused_rather_than_written_wrong(registry, base, new, pins, message):
@@ -54,3 +54,11 @@ def test_a_file_that_would_not_load_is_removed(registry):
     with pytest.raises(ReleaseFileError, match="wouldn't load"):
         write_release(registry, "broken", "broken-2", {})
     assert not (registry / "releases" / "broken-2.yaml").exists()
+
+
+def test_a_pin_given_as_none_is_left_out_and_one_not_given_stays(registry):
+    write_release(registry, "cfr-v2-phase-k", "without", {"chc_snapshot": None})
+    write_release(registry, "cfr-v2-phase-k", "kept", {})
+    load = ReleaseRegistry(registry).load
+    assert load("without").chc_snapshot is None
+    assert load("kept").chc_snapshot == load("cfr-v2-phase-k").chc_snapshot
