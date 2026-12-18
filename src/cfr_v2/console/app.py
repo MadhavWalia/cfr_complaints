@@ -111,7 +111,7 @@ def _log_tail(path: Path) -> tuple[str, int]:
     return data.decode("utf-8", errors="replace"), size
 
 
-def create_app(settings: ConsoleSettings) -> FastAPI:
+def create_app(settings: ConsoleSettings) -> FastAPI:  # noqa: C901
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield

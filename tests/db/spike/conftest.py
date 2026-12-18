@@ -10,7 +10,7 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cfr_v2.artifacts import S3Settings
@@ -24,7 +24,7 @@ def make_request(case: str, *, lane: Lane = Lane.BATCH, rev: int = 0) -> Ingesti
         key=AdmissionKey(source_system="icare", source_case_id=case, ingestion_revision=rev),
         transcript_ref=None,
         lane=lane,
-        received_at=datetime(2026, 10, 29, tzinfo=timezone.utc),
+        received_at=datetime(2026, 10, 29, tzinfo=UTC),
     )
 
 

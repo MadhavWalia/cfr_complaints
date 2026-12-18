@@ -96,7 +96,7 @@ class Field:
             return getlist(self.name) if getlist else form.get(self.name) or []
         return form.get(self.name)
 
-    def parse(self, raw: Any, ctx: Context) -> Any:
+    def parse(self, raw: Any, ctx: Context) -> Any:  # noqa: C901
         """The submitted value, checked and converted; the default (or None) when left empty."""
         if self.kind == "check":
             return raw in ("on", "true", "1", True)

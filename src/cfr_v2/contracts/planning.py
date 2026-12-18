@@ -76,7 +76,7 @@ class TaskEdge(Contract):
     downstream: str = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _no_self_loop(self) -> "TaskEdge":
+    def _no_self_loop(self) -> TaskEdge:
         if self.upstream == self.downstream:
             raise ValueError("self-loop edge")
         return self
@@ -102,7 +102,7 @@ class ExecutionPlan(Contract):
     runnable_retrievals: int = Field(ge=0)  # RETRIEVAL tasks that can run now; shown in the console
 
     @model_validator(mode="after")
-    def _well_formed_dag(self) -> "ExecutionPlan":
+    def _well_formed_dag(self) -> ExecutionPlan:
         ids = [n.node_id for n in self.nodes]
         if len(ids) != len(set(ids)):
             raise ValueError("node ids must be unique")
@@ -153,7 +153,7 @@ class PlanRevision(Contract):
     cancelled_node_ids: tuple[str, ...] = ()
 
     @model_validator(mode="after")
-    def _lineage(self) -> "PlanRevision":
+    def _lineage(self) -> PlanRevision:
         if (self.trigger is PlanRevisionTrigger.INITIAL) != (self.previous_revision is None):
             raise ValueError("only the INITIAL revision has no predecessor")
         if self.previous_revision is not None and self.previous_revision >= self.revision:
@@ -196,7 +196,7 @@ class PlanValidationReport(Contract):
     injected_node_ids: tuple[str, ...] = ()
 
     @model_validator(mode="after")
-    def _valid_has_no_issues(self) -> "PlanValidationReport":
+    def _valid_has_no_issues(self) -> PlanValidationReport:
         if self.valid and self.issues:
             raise ValueError("a valid report carries no issues")
         if not self.valid and not self.issues:

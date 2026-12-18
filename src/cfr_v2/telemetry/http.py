@@ -4,7 +4,7 @@ import asyncio
 import os
 import re
 import time
-from typing import Any, Optional
+from typing import Any
 
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
@@ -26,7 +26,7 @@ _HTTPX_CAPTURE_ENV_DEFAULTS: dict[str, str] = {
 }
 
 
-def _httpx_header_size(headers: Any) -> Optional[int]:
+def _httpx_header_size(headers: Any) -> int | None:
     if headers is None:
         return None
     try:
@@ -332,7 +332,7 @@ def _instrument_httpx() -> None:
             "Legacy httpx OpenTelemetry instrumentation package not installed; "
             "continuing with custom httpx2 instrumentation."
         )
-    except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
+    except Exception as exc:  # pragma: no cover - defensive
         get_logger("cfr_v2.telemetry").warning(
             "Could not instrument legacy httpx: %s", exc
         )

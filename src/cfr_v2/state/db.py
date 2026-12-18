@@ -174,7 +174,7 @@ class Database:
         except BaseException:
             try:
                 conn.rollback()
-            except Exception:  # connection already unusable
+            except Exception:  # noqa: BLE001 - connection already unusable; the first error is raised
                 discard = True
             raise
         finally:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import atexit
 import logging
 import os
-from typing import Any, Optional
+from typing import Any
 
 from . import _state, dev
 from .api import get_logger
@@ -11,7 +11,7 @@ from .http import _close_httpx2_clients, _instrument_httpx, _uninstrument_httpx
 from .logging import _detach_otel_log_handlers, _rewire_registered_file_loggers
 
 
-def init_telemetry(config_path: Optional[str] = None, *, service_name: str = "cfr-v2") -> Any:
+def init_telemetry(config_path: str | None = None, *, service_name: str = "cfr-v2") -> Any:
     """Start telemetry once per process; never raises.
 
     With ee-logging: exporters from the ``elf:`` section of the ee-config file.
@@ -41,7 +41,7 @@ def init_telemetry(config_path: Optional[str] = None, *, service_name: str = "cf
         get_logger("cfr_v2.telemetry").info(
             "Telemetry initialised (service=%s)", cfg.elf.service_name
         )
-    except Exception as exc:  # noqa: BLE001 - telemetry must never break the pipeline
+    except Exception as exc:  # telemetry must never break the pipeline
         _state.enabled = False
         logging.basicConfig(
             level=logging.INFO,
@@ -79,7 +79,7 @@ def shutdown_telemetry() -> None:
             continue
         try:
             shutdown()
-        except Exception:  # noqa: BLE001 - shutdown is best-effort  # pragma: no cover
+        except Exception:  # pragma: no cover - shutdown is best-effort
             pass
     _state.enabled = False
     _state.dev_exporter = False

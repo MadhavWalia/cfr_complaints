@@ -364,5 +364,12 @@ Span attributes are allowlisted
 CFR_DB_DRIVER=psycopg2 .venv/bin/pytest tests/db   # same suite on psycopg2
 ```
 
+```bash
+.venv/bin/ruff check src tests           # lint: no errors are expected
+```
+
+A function over the complexity limit fails the lint (`pyproject.toml`). Split it rather than adding a
+`noqa: C901`; those in the code are from before the limit.
+
 Unit tests block outbound network; `db` tests may reach `localhost` only;
 `integration` tests are unrestricted and opt-in.

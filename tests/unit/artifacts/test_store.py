@@ -27,15 +27,15 @@ RESTRICTED_READER = AuthorizationContext(
 
 
 def _settings(**overrides) -> S3Settings:
-    base = dict(
-        endpoint_url=None,
-        region_name="us-east-1",
-        credentials=S3Credentials("test", "test"),
-        restricted_credentials=None,
-        ca_bundle=None,
-        bucket="cfr-v2-test-artifacts",
-        restricted_bucket="cfr-v2-test-artifacts-restricted",
-    )
+    base = {
+        "endpoint_url": None,
+        "region_name": "us-east-1",
+        "credentials": S3Credentials("test", "test"),
+        "restricted_credentials": None,
+        "ca_bundle": None,
+        "bucket": "cfr-v2-test-artifacts",
+        "restricted_bucket": "cfr-v2-test-artifacts-restricted",
+    }
     return S3Settings(**(base | overrides))
 
 

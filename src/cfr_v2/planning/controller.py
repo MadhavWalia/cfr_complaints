@@ -124,7 +124,7 @@ def of_kind(nodes: list[TaskNode], kind: TaskKind) -> list[str]:
     return [n.node_id for n in nodes if n.kind is kind]
 
 
-def validate(
+def validate(  # noqa: C901
     plan: ExecutionPlan,
     *,
     claim_set_hash: str,

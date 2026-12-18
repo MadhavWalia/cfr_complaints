@@ -208,7 +208,7 @@ def test_saturated_batch_lane_does_not_block_realtime(runtime_settings, store):
         batch_ids = [submit(make_request(f"batch-{i}"), release_manifest_ref="spike@0")[0].case_run_id for i in range(8)]
         time.sleep(0.5)  # let the two batch slots fill up
         start = time.monotonic()
-        rt_record, rt_handle = submit(make_request("rt-1", lane=Lane.REALTIME), release_manifest_ref="spike@0")
+        _, rt_handle = submit(make_request("rt-1", lane=Lane.REALTIME), release_manifest_ref="spike@0")
         assert rt_handle.get_result() == FINAL_STATE
         realtime_latency = time.monotonic() - start
         with rt.db.transaction() as s:

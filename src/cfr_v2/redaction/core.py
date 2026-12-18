@@ -84,7 +84,7 @@ class ProfanityFilter:
         )
 
     @classmethod
-    def from_file(cls, path: Path | None) -> "ProfanityFilter":
+    def from_file(cls, path: Path | None) -> ProfanityFilter:
         if path is None or not path.is_file():
             # Same as V1: without a word list the filter matches nothing.
             logger.warning("profanity_filter: no word list at %s; profanity is not masked", path)
@@ -150,7 +150,7 @@ def redact(original: str, *, interaction_id: str, masker: Masker, profanity: Pro
         raise RedactionRejectedError("SENTINEL_COLLISION")
     try:
         masked = masker.mask(original) if original else original
-    except Exception as exc:  # library errors may embed text; keep the type only
+    except Exception as exc:  # noqa: BLE001 - library errors may embed text; keep the type only
         raise RedactionRejectedError(f"REDACTION_FAILED:{type(exc).__name__}") from None
     try:
         pii = align_masked(original, masked, PII_TOKEN)

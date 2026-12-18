@@ -102,3 +102,15 @@ exclude_lines = [
 
 [tool.ruff]
 line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["C901"]  # on top of the pinned version's defaults: functions that have grown too complex
+
+[tool.ruff.lint.mccabe]
+# A function over this is hard to follow and to test. The ones that were over it when the limit came in say
+# so with a noqa; ruff reports a noqa that is no longer needed, so they can only get fewer.
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+# Telemetry must never break what it watches: it catches everything, and has nowhere to report it.
+"src/cfr_v2/telemetry/*" = ["BLE001", "S110"]

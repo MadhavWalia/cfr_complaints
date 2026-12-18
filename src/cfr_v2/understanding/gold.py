@@ -201,7 +201,7 @@ class _Reader:
         return found
 
 
-def read_gold(path: Path) -> list[GoldCase]:
+def read_gold(path: Path) -> list[GoldCase]:  # noqa: C901
     """All labelled cases in one workbook. Raises ``GoldError`` naming the sheet and row of the first problem."""
     from openpyxl import load_workbook
 

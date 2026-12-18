@@ -16,7 +16,6 @@ from cfr_v2.telemetry.http import (
     _httpx_header_size,
 )
 
-
 # --- fakes -------------------------------------------------------------------
 
 

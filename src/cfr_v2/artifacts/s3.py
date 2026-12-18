@@ -46,7 +46,7 @@ class S3Settings:
     max_pool_connections: int = 64
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] = os.environ) -> "S3Settings":
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> S3Settings:
         cfr_env = env.get("CFR_ENV", "dev")
         restricted = None
         if env.get("S3_RESTRICTED_ACCESSKEY") and env.get("S3_RESTRICTED_SECRET"):

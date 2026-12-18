@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,7 @@ class JsonTraceHandler(logging.Handler):
         span_ctx = _current_span_context()
         log_entry: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(
-                record.created, tz=timezone.utc
+                record.created, tz=UTC
             ).isoformat(),
             "logger": record.name,
             "level": record.levelname,
@@ -52,7 +52,7 @@ class _TraceFileFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         timestamp = datetime.fromtimestamp(
-            record.created, tz=timezone.utc
+            record.created, tz=UTC
         ).strftime("%Y-%m-%d %H:%M:%S")
         suffix = ""
         span_ctx = _current_span_context()

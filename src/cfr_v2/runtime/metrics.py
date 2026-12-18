@@ -49,7 +49,7 @@ def _observe_queue_depth(options: CallbackOptions) -> Iterable[Observation]:
     try:
         with rt.db.transaction() as tx:
             rows = jobs.queue_depth(tx)
-    except Exception:  # metrics are best-effort; never break the export thread
+    except Exception:  # noqa: BLE001 - metrics are best-effort; never break the export thread
         logger.warning("runtime metrics: queue depth query failed")
         return []
     found = {(lane, status): count for lane, status, count in rows}

@@ -443,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     return run_command(parser, args)
 
 
-def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+def run_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:  # noqa: C901
     if args.command == "search":
         return run_search(args)
     if args.command == "snapshot":

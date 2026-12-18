@@ -348,7 +348,7 @@ def model_call(kind: str, program: str):
             for direction, count in (("input", call.input_tokens), ("output", call.output_tokens)):
                 if count:
                     tokens.add(count, {"kind": kind, "program": program, "direction": direction})
-        except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+        except Exception:  # pragma: no cover - metrics are best-effort
             pass
 
 
@@ -363,7 +363,7 @@ def record_concurrency_limit(kind: str, limit: int) -> None:
     """The rate gate's current allowance (LDR-0032): it ramps up from the start and halves on a 429."""
     try:
         _concurrency_gauge().set(limit, {"kind": kind})
-    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+    except Exception:  # pragma: no cover - metrics are best-effort
         pass
 
 
@@ -396,7 +396,7 @@ def record_stage(
     """Time spent in one stage of a store's build, append or search. Best-effort, like every metric here."""
     try:
         _store_instruments()[0].record(seconds, {"stage": stage, "outcome": outcome, "kind": kind, "store": store})
-    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+    except Exception:  # pragma: no cover - metrics are best-effort
         pass
 
 
@@ -406,7 +406,7 @@ def record_documents(*, processed: int, failed: int, queued: int, kind: str, sto
         gauge = _store_instruments()[1]
         for status, count in (("processed", processed), ("failed", failed), ("queued", queued)):
             gauge.set(count, {"status": status, "kind": kind, "store": store})
-    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+    except Exception:  # pragma: no cover - metrics are best-effort
         pass
 
 
@@ -423,7 +423,7 @@ def record_retrieval(service: str, *, found: int, unanswered: int) -> None:
         for outcome, count in (("found", found), ("unanswered", unanswered)):
             if count:
                 _retrieval_counter().add(count, {"service": service, "outcome": outcome})
-    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+    except Exception:  # pragma: no cover - metrics are best-effort
         pass
 
 
@@ -439,7 +439,7 @@ def record_retry(stage: str, outcome: str, status: int | None = None) -> None:
     the HTTP status if there was one. Counted here so retries show without a log pipeline."""
     try:
         _retry_counter().add(1, {"stage": stage, "outcome": outcome, "status": str(status or "none")})
-    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+    except Exception:  # pragma: no cover - metrics are best-effort
         pass
 
 
@@ -454,5 +454,5 @@ def record_route(decision: str) -> None:
     """One claim's routing: ``decision`` is the vertical, or UNMAPPED or NO_ELIGIBLE_VERTICAL."""
     try:
         _routing_counter().add(1, {"outcome": decision})
-    except Exception:  # noqa: BLE001, S110  # pragma: no cover - metrics are best-effort
+    except Exception:  # pragma: no cover - metrics are best-effort
         pass

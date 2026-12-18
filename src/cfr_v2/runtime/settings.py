@@ -43,7 +43,7 @@ class RuntimeSettings:
         return self.batch_queue_concurrency + self.realtime_queue_concurrency
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] = os.environ) -> "RuntimeSettings":
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> RuntimeSettings:
         defaults = cls(state_database_url=DEFAULT_STATE_URL)
         return cls(
             state_database_url=env.get("CFR_STATE_DATABASE_URL", DEFAULT_STATE_URL),

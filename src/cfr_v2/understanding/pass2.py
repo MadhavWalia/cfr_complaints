@@ -256,7 +256,7 @@ def _account_refs(
     return tuple(refs)
 
 
-def build_claim_set(
+def build_claim_set(  # noqa: C901
     pass1: Pass1Result,
     claims: Sequence[Any],
     other_checks: Sequence[Any],

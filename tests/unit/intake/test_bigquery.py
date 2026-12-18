@@ -101,7 +101,7 @@ def test_client_built_like_v1_prod(fake_google):
 def test_invalid_service_account_json_is_not_echoed(fake_google):
     source = BigQueryCaseSource(BigQuerySettings("proj", "not-json SECRET"))
     with pytest.raises(ValueError) as exc:
-        source.client
+        _ = source.client
     assert "SECRET" not in str(exc.value)
 
 

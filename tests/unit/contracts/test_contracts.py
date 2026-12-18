@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -43,7 +43,7 @@ from cfr_v2.contracts import (
     grounding_status_for,
 )
 
-NOW = datetime(2026, 10, 29, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 29, tzinfo=UTC)
 H = "a" * 64
 
 
@@ -222,7 +222,7 @@ def test_claim_references_known_allegations():
 
 
 def _selection(**kw):
-    base = dict(rationale="r", program_id="p", program_version="1", claim_set_hash=H)
+    base = {"rationale": "r", "program_id": "p", "program_version": "1", "claim_set_hash": H}
     return PrimarySelection(**(base | kw))
 
 
