@@ -5,7 +5,7 @@ admitted in the window when one is given. Then one of the three choices of the e
 every such case, a random sample of N (a seeded order, so the same seed gives the same sample), or
 the cases listed.
 
-**The results.** Read as the case page reads them (``console.cases``): only artifacts the run's own
+**The results.** Read as the case page reads them, through ``cfr_v2.results``: only artifacts the run's own
 stages wrote, or that its Pass 1 result names (the transcript), and only INTERNAL ones. So the
 redacted transcript can be read, never the original, the redaction map, the notes or the baseline's
 identifiers. Read-only, so an export is safe while a worker runs.
@@ -20,8 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from cfr_v2.console import cases
-from cfr_v2.contracts import Classification
+from cfr_v2.results import NotShown, ResultReader, RunResults, parse_result, read_run
 
 LATEST_RUNS_SQL = (
     "SELECT case_run_id, source_case_id, created_at FROM ("
@@ -118,7 +117,7 @@ def current_refs(db, task: str, case_run_ids: Sequence[str]) -> dict[str, str]:
 class Results:
     """One run's stage results (parsed JSON), and the refs they came from."""
 
-    run: cases.CaseRun
+    run: RunResults
     parsed: dict[str, Any] = field(default_factory=dict)
     refs: dict[str, str] = field(default_factory=dict)
 
@@ -134,25 +133,24 @@ class Reader:
     """Reads runs' results and redacted transcripts, INTERNAL only."""
 
     def __init__(self, db, store):
-        self.db, self.store = db, store
+        self.db = db
+        self.reader = ResultReader(db, store, principal="evaluation", purpose="export results for review")
 
     def results(self, case_run_id: str, tasks: Sequence[str]) -> Results | None:
-        run = cases.read_case(self.db, case_run_id)
+        run = read_run(self.db, case_run_id)
         if run is None:
             return None
         found = Results(run)
         for stage in run.stages:  # oldest first: the latest success wins
             if stage.task in tasks and stage.status == "SUCCEEDED" and stage.refs:
-                found.parsed[stage.task] = cases.parse_result(
-                    cases.read_result(self.db, self.store, run, stage.refs[0])
-                )
+                found.parsed[stage.task] = parse_result(self.reader.result(run, stage.refs[0]))
                 found.refs[stage.task] = stage.refs[0]
         return found
 
     def evidence(self, results: Results) -> dict[str, Any]:
         """The run's retrieval results by node, as its index lists them (C07). One that can't be read
         raises, so the case is listed as skipped: without it, its rows would just be missing."""
-        found = cases.read_evidence(self.db, self.store, results.run, results.get("c07.retrieval"))
+        found = self.reader.evidence(results.run, results.get("c07.retrieval"))
         unread = sum(1 for r in found.values() if not isinstance(r, Mapping))
         if unread:
             raise UnreadableEvidenceError(f"{unread} of {len(found)} retrieval results can't be read")
@@ -162,18 +160,9 @@ class Reader:
         """The baseline profile the run's Pass 2 was given, or None."""
         pass2 = results.get("c02.pass2")
         try:
-            return cases.parse_result(cases.read_baseline(self.db, self.store, results.run, pass2))
-        except cases.NotShown:
+            return parse_result(self.reader.baseline(results.run, pass2))
+        except NotShown:
             return None
-
-    def _internal(self, ref: str) -> bytes:
-        if not isinstance(ref, str) or not ref.startswith("sha256:"):
-            raise cases.NotShown(str(ref))
-        with self.db.transaction() as tx:
-            stored = set(tx.column(cases.CLASSIFICATIONS_SQL, {"sha": ref.removeprefix("sha256:")}))
-        if Classification.INTERNAL.value not in stored:
-            raise cases.NotShown(ref)
-        return self.store.get(ref, classification=Classification.INTERNAL, authorization=cases.READER)
 
     def transcript(self, results: Results) -> Transcript | None:
         """The redacted transcript the run's Pass 1 read: only the ref its own result names."""
@@ -181,10 +170,11 @@ class Reader:
         ref = pass1.get("transcript_ref") if isinstance(pass1, dict) else None
         if not ref:
             return None
-        canonical = json.loads(self._internal(ref))
+        canonical = json.loads(self.reader.internal(ref))
         texts, quality, sources, length = {}, None, 0, 0
         for interaction in canonical.get("interactions", ()):
-            texts[interaction["interaction_id"]] = self._internal(interaction["redacted_text_ref"]).decode("utf-8")
+            text = self.reader.internal(interaction["redacted_text_ref"])
+            texts[interaction["interaction_id"]] = text.decode("utf-8")
             quality = quality or interaction.get("linkage_quality")
             sources += len(interaction.get("source_interaction_ids") or ())
             length += int(interaction.get("redacted_length") or 0)

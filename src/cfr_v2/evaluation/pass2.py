@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from cfr_v2.console import cases as case_view
+from cfr_v2.results import customer_data
 
 from .report import Rate, Report, Table, mix, share, spread
 from .selection import ordered_claims
@@ -132,7 +132,7 @@ class Pass2:
         if not isinstance(pass2, Mapping):
             return
         stamped = stamp(run, results, self.task)
-        customer = case_view.customer_data(pass2, reader.baseline(results))
+        customer = customer_data(pass2, reader.baseline(results))
         allegations = {a.get("allegation_id"): a for a in pass2.get("allegations") or ()}
         claims = ordered_claims(pass2)
         findings = [f for f in pass2.get("findings") or () if isinstance(f, Mapping)]

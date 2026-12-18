@@ -74,7 +74,7 @@ def release_verticals(registry: Path, release: str, store: Any) -> list[str]:
         manifest = ReleaseRegistry(registry).load(release)
         if manifest.routing_verticals is None:
             return []
-        reader = AuthorizationContext(principal="console", purpose="routing review: the vertical list")
+        reader = AuthorizationContext(principal="evaluation", purpose="routing review: the vertical list")
         raw = store.get(manifest.routing_verticals, classification=Classification.INTERNAL, authorization=reader)
         return list(VerticalCatalog.parse(raw.decode("utf-8")).ids)
     except Exception as exc:  # noqa: BLE001 - the dropdown falls back to the verticals in the rows

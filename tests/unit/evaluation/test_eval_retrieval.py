@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from cfr_v2.console import cases
-from cfr_v2.console.cases import Withheld, cited, excerpt
 from cfr_v2.evaluation.retrieval import MISSED, RELEVANT, SETTLES, Retrieval
+from cfr_v2.results import ResultReader, Withheld, cited, excerpt
 from tests.unit.evaluation.fakes import FakeReader, find, results, run
 
 PASS2 = {
@@ -201,6 +200,6 @@ def test_a_case_with_a_result_that_cant_be_read_is_skipped_not_cut_short(monkeyp
     from cfr_v2.evaluation.source import UnreadableEvidenceError
 
     found = {"a": {"status": "NOT_FOUND"}, "b": Withheld("the store timed out")}
-    monkeypatch.setattr(cases, "read_evidence", lambda *a: found)
+    monkeypatch.setattr(ResultReader, "evidence", lambda *a: found)
     with pytest.raises(UnreadableEvidenceError, match="1 of 2 retrieval results can't be read"):
         StoredReader(None, None).evidence(results())

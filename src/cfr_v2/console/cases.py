@@ -1,10 +1,8 @@
 """What the Cases and Releases pages read (LDR-0023 decisions 7 and 8). Read-only.
 
-Stage results are read through an INTERNAL-only reader, and only refs a run's stages wrote: the
-console never reads RESTRICTED artifacts (transcripts, source records, redaction maps), whatever
-it is asked for. The one other read is the baseline profile Pass 2 names in its result (the
-customer accounts it was given, INTERNAL); the baseline's ref map is RESTRICTED and never read.
-Each case links to its trace and logs in Grafana.
+Stage results are read through ``cfr_v2.results`` only, whose reader gives out a run's own INTERNAL
+results: the console never reads RESTRICTED artifacts (transcripts, source records, redaction maps),
+whatever it is asked for. Each case links to its trace and logs in Grafana.
 
 The list's filters (LDR-0037) are SQL where Postgres holds the fact (dates, the admission's
 transcript and baseline, a failed stage) and the local fact index (``facts.py``) where only a
@@ -21,8 +19,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from cfr_v2.contracts import AuthorizationContext, Classification, ReleaseManifest
+from cfr_v2.contracts import ReleaseManifest
 from cfr_v2.registry.evidence_services import load_services
+from cfr_v2.results import StageResult as StoredResult
+from cfr_v2.results import Withheld, cited, excerpt, run_tasks
 from cfr_v2.runtime.release_check import Mismatch, has_retrieval, retrieval_problems, stage_mismatches
 from cfr_v2.runtime.stages import STAGES
 from cfr_v2.telemetry import get_logger
@@ -31,7 +31,6 @@ from .status import LINE
 
 logger = get_logger(__name__)
 
-READER = AuthorizationContext(principal="console", purpose="show stage results")  # INTERNAL only
 STATES = (*(state for state, _ in LINE), "FAILED", "CANCELLED")
 STATE_LABELS = dict(LINE) | {"FAILED": "Failed", "CANCELLED": "Cancelled"}
 STAGE_LABELS = {
@@ -43,7 +42,6 @@ STAGE_LABELS = {
     "c05.planning": "C05 planning",
     "c07.retrieval": "C07 retrieval",
 }
-RETRIEVAL_NODE = "retrieve."
 PAGE_ROWS = 50
 
 _LATEST = (
@@ -91,15 +89,10 @@ CASES_SQL = (
 )
 CASE_SQL = f"{_RUNS} WHERE r.case_run_id = %(run)s"
 EVENTS_SQL = "SELECT state, created_at, detail FROM case_run_event WHERE case_run_id = %(run)s ORDER BY event_id"
-TASKS_SQL = (
-    "SELECT logical_task_id, program_version, status, error_code, output_artifact_refs, created_at"
-    " FROM task_execution WHERE case_run_id = %(run)s ORDER BY created_at, logical_task_id"
-)
 JOB_SQL = (
     "SELECT status, attempts, max_attempts, last_error, lease_owner, trace_context, updated_at"
     " FROM workflow_job WHERE case_run_id = %(run)s"
 )
-CLASSIFICATIONS_SQL = "SELECT DISTINCT classification FROM artifact WHERE sha256 = %(sha)s"
 RELEASES_SQL = (
     "SELECT rm.release_id, rm.manifest_ref, rm.created_at, count(r.case_run_id), count(x.case_run_id)"
     " FROM release_manifest rm LEFT JOIN case_run r ON r.release_manifest_ref = rm.manifest_ref"
@@ -149,13 +142,8 @@ class Event:
 
 
 @dataclass(frozen=True)
-class StageResult:
-    task: str
-    version: str
-    status: str
-    error_code: str | None
-    refs: tuple[str, ...]
-    at: datetime
+class StageResult(StoredResult):
+    """With the words and colours the pages show it in."""
 
     @property
     def label(self) -> str:
@@ -197,11 +185,6 @@ class CaseRun:
     job: WorkflowJob | None
     retired: tuple[datetime, str | None] | None = None  # when and why, if retired (LDR-0045)
     nodes: tuple[StageResult, ...] = ()  # its plan's retrievals (C07), by node id: shown under C07's index
-
-    @property
-    def refs(self) -> set[str]:
-        """Every artifact its stages wrote: the only ones the console reads for this run."""
-        return {ref for s in (*self.stages, *self.nodes) for ref in s.refs}
 
 
 @dataclass(frozen=True)
@@ -570,12 +553,7 @@ def read_case(db, case_run_id: str) -> CaseRun | None:
         events = tuple(
             Event(s, at, d if isinstance(d, dict) else {}) for s, at, d in tx.all(EVENTS_SQL, {"run": case_run_id})
         )
-        tasks = [
-            StageResult(task, version, status, error, tuple(refs or ()), at)
-            for task, version, status, error, refs, at in tx.all(TASKS_SQL, {"run": case_run_id})
-        ]
-        nodes = tuple(t for t in tasks if t.task.startswith(RETRIEVAL_NODE))
-        stages = tuple(t for t in tasks if not t.task.startswith(RETRIEVAL_NODE))
+        stages, nodes = run_tasks(tx, case_run_id, StageResult)
         job = tx.one(JOB_SQL, {"run": case_run_id})
         retired = tx.one(RETIRED_SQL, {"run": case_run_id})
     workflow = None
@@ -583,98 +561,6 @@ def read_case(db, case_run_id: str) -> CaseRun | None:
         status, attempts, max_attempts, last_error, owner, context, updated = job
         workflow = WorkflowJob(status, attempts, max_attempts, last_error, owner, trace_id(context), updated)
     return CaseRun(_row(found), events, stages, workflow, (retired[0], retired[1]) if retired else None, nodes)
-
-
-@dataclass(frozen=True)
-class Withheld:
-    """A stage result the page doesn't show, and why."""
-
-    reason: str
-
-
-class NotShown(LookupError):
-    """An artifact the console won't read: not this run's, or not INTERNAL."""
-
-
-def read_result(db, store, run: CaseRun, ref: str) -> bytes:
-    """A stage result of ``run``, INTERNAL only. Anything else raises ``NotShown``."""
-    if ref not in run.refs or not ref.startswith("sha256:"):
-        raise NotShown(ref)
-    with db.transaction() as tx:
-        stored = set(tx.column(CLASSIFICATIONS_SQL, {"sha": ref.removeprefix("sha256:")}))
-    if Classification.INTERNAL.value not in stored:
-        raise NotShown(ref)
-    return store.get(ref, classification=Classification.INTERNAL, authorization=READER)
-
-
-def read_evidence(db, store, run: CaseRun, index: Any) -> dict[str, Any]:
-    """The retrievals' results by node, as C07's index lists them. One that isn't shown or can't be
-    read is a ``Withheld``; a service that isn't connected has nothing to read, so it is left out."""
-    found: dict[str, Any] = {}
-    for entry in (index.get("entries") or ()) if isinstance(index, Mapping) else ():
-        if entry.get("status") == "NOT_AVAILABLE":
-            continue
-        try:
-            found[entry["node_id"]] = parse_result(read_result(db, store, run, entry["result_ref"]))
-        except NotShown:
-            found[entry["node_id"]] = Withheld("It isn't INTERNAL, so the console doesn't show it.")
-        except Exception as exc:  # noqa: BLE001 - one unreadable result mustn't hide the others
-            logger.warning("console: retrieval result unreadable: %s", type(exc).__name__)
-            found[entry["node_id"]] = Withheld(f"Can't read it from the artifact store ({type(exc).__name__}).")
-    return found
-
-
-def read_baseline(db, store, run: CaseRun, pass2: Any) -> bytes:
-    """The baseline profile Pass 2 was given: the customer accounts and fields it saw.
-
-    Only the ref the run's own Pass 2 result names, and only INTERNAL; anything else raises
-    ``NotShown``. Never the ref map (RESTRICTED), which holds the identifiers.
-    """
-    ref = pass2.get("baseline_profile_ref") if isinstance(pass2, Mapping) else None
-    pass2_refs = {r for s in run.stages if s.task == "c02.pass2" for r in s.refs}
-    if not isinstance(ref, str) or not ref.startswith("sha256:") or not pass2_refs:
-        raise NotShown(str(ref))
-    with db.transaction() as tx:
-        stored = set(tx.column(CLASSIFICATIONS_SQL, {"sha": ref.removeprefix("sha256:")}))
-    if Classification.INTERNAL.value not in stored:
-        raise NotShown(ref)
-    return store.get(ref, classification=Classification.INTERNAL, authorization=READER)
-
-
-# The baseline's fields, in the order the case page shows them (BaselineAccount).
-ACCOUNT_FIELDS = (
-    ("product", "Product"),
-    ("co_brand_partner", "Co-brand"),
-    ("business_unit", "Business unit"),
-    ("account_type", "Type"),
-    ("status_at_case", "Status at case"),
-    ("opened_month", "Opened"),
-    ("card_replaced_month", "Card replaced"),
-    ("holder", "Holder"),
-    ("card_role", "Card role"),
-    ("role_detail", "Role detail"),
-    ("market", "Market"),
-)
-
-
-@dataclass(frozen=True)
-class CustomerData:
-    """What Pass 2 was given about the customer, shaped for the case page."""
-
-    received: str | None  # the case received date Pass 2 saw
-    temporal_quality: str | None
-    accounts: list[Mapping[str, Any]]
-    columns: list[tuple[str, str]]  # only the fields some account has
-    claims_by_account: dict[str, int]  # account ref → how many claims name it
-
-    def label(self, ref: str) -> str:
-        """``A1 · Platinum Card`` (the product, when known)."""
-        account = next((a for a in self.accounts if a.get("account_ref") == ref), None)
-        product = (account or {}).get("product")
-        return f"{ref} · {product}" if product else ref
-
-    def is_case_account(self, ref: str) -> bool:
-        return any(a.get("account_ref") == ref and a.get("is_case_account") for a in self.accounts)
 
 
 @dataclass(frozen=True)
@@ -744,24 +630,6 @@ def plan_view(results: Mapping[str, Any]) -> PlanView | None:
         tuple(report.get("injected_node_ids") or ()),
         tuple(w.get("message", "") for w in report.get("warnings") or ()),
     )
-
-
-EXCERPT_CHARS = 300  # of a passage, on the case page and in the review workbook
-
-
-def excerpt(text: str, most: int = EXCERPT_CHARS) -> str:
-    """The start of a passage on one line, cut at a word."""
-    flat = " ".join((text or "").split())
-    return flat if len(flat) <= most else flat[:most].rsplit(" ", 1)[0] + "…"
-
-
-def cited(passage: Mapping[str, Any]) -> str:
-    """Where a passage is from: the document, its section, and its pages or address."""
-    start, end = passage.get("page_start"), passage.get("page_end")
-    pages = f"p. {start}" if start == end else f"pp. {start}–{end}"
-    where = pages if start else passage.get("url")
-    named = " · ".join(x for x in (passage.get("document"), passage.get("section")) if x)
-    return f"{named} ({where})" if where else named
 
 
 @dataclass(frozen=True)
@@ -859,31 +727,6 @@ def evidence_view(results: Mapping[str, Any], evidence: Mapping[str, Any]) -> Ev
 def _web_address(url: Any) -> str | None:
     """Only a web address becomes a link: it comes from a file, not from us."""
     return url if isinstance(url, str) and url.startswith(("https://", "http://")) else None
-
-
-def customer_data(pass2: Mapping[str, Any], baseline: Any) -> CustomerData:
-    accounts = (
-        [a for a in (baseline or {}).get("accounts", ()) if isinstance(a, Mapping)]
-        if isinstance(baseline, Mapping)
-        else []
-    )
-    columns = [(key, label) for key, label in ACCOUNT_FIELDS if any(a.get(key) for a in accounts)]
-    used: dict[str, int] = {}
-    for claim in pass2.get("claims", ()):
-        for ref in (claim.get("account_refs") or ()) if isinstance(claim, Mapping) else ():
-            used[ref] = used.get(ref, 0) + 1
-    received = pass2.get("case_received_date") or (
-        baseline.get("case_received_date") if isinstance(baseline, Mapping) else None
-    )
-    quality = baseline.get("temporal_quality") if isinstance(baseline, Mapping) else None
-    return CustomerData(received, quality, accounts, columns, used)
-
-
-def parse_result(data: bytes) -> Any:
-    try:
-        return json.loads(data)
-    except ValueError:
-        return None
 
 
 # --- Grafana (decision 8): links, never embedding ----------------------------------------------
@@ -1041,22 +884,15 @@ __all__ = [
     "CasePage",
     "CaseRow",
     "CaseRun",
-    "CustomerData",
-    "NotShown",
     "PlanBranch",
     "PlanView",
     "Release",
-    "Withheld",
     "blockers",
-    "customer_data",
     "list_cases",
     "logs_url",
-    "parse_result",
     "plan_view",
-    "read_baseline",
     "read_case",
     "read_releases",
-    "read_result",
     "steps",
     "trace_url",
 ]

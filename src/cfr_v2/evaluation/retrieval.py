@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from cfr_v2.console.cases import cited, excerpt
+from cfr_v2.results import cited, excerpt
 
 from .report import Rate, Report, Table, mix, share, strict
 from .selection import ordered_claims

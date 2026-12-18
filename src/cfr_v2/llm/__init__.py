@@ -30,6 +30,7 @@ from .embeddings import (
 from .fake import FAKE_MODEL_ID, FakeEmbeddingClient, FakeModelClient
 from .gateway import Classified, Failure, GatewayModelClient, classify, safechain_model
 from .limiter import RateGate
+from .metered import Metered
 from .settings import GatewaySettings
 
 __all__ = [
@@ -46,6 +47,7 @@ __all__ = [
     "GatewayModelClient",
     "GatewaySettings",
     "GuardedModelClient",
+    "Metered",
     "ModelBlockedError",
     "ModelClient",
     "ModelConfigError",

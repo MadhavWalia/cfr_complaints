@@ -154,12 +154,11 @@ def run(args: argparse.Namespace) -> int:
 
     from cfr_v2.artifacts import S3ArtifactStore, S3Settings
     from cfr_v2.evaluation.source import Choice, Reader, select_runs
-    from cfr_v2.llm import GatewayModelClient, GatewaySettings, model_loop
+    from cfr_v2.llm import GatewayModelClient, GatewaySettings, Metered, model_loop
     from cfr_v2.llm.dspy_lm import gateway_lm
     from cfr_v2.procedures import corpus_passages
     from cfr_v2.registry import ReleaseRegistry
     from cfr_v2.registry.evidence_services import load_services
-    from cfr_v2.routing.__main__ import Metered
     from cfr_v2.runtime.settings import RuntimeSettings
     from cfr_v2.state import Database
 

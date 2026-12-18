@@ -21,10 +21,12 @@ FOUNDATIONS = {
     "contracts": set(),
     "telemetry": set(),
     "xlsx": set(),
+    "case_numbers": set(),
     "state": {"contracts", "telemetry"},
     "llm": {"contracts", "telemetry"},
     "artifacts": {"contracts", "telemetry", "state"},
     "registry": {"contracts", "telemetry", "state", "artifacts", "xlsx"},
+    "results": {"contracts", "telemetry", "state", "artifacts"},
 }
 
 # C02-C07, which the worker runs. A stage is a function of its input: it takes the stage interface from
@@ -35,16 +37,9 @@ STAGE_INTERFACE = "cfr_v2.runtime.stages"
 SHARED_BY_STAGES = {"cfr_v2.routing.verticals"}  # reference data: the vertical definitions
 
 # The console shows what the pipeline does: the pipeline must run, and be tested, without it.
-KNOWN_CONSOLE_IMPORTS = {
-    "cfr_v2.evaluation.pass2 -> cfr_v2.console.cases",
-    "cfr_v2.evaluation.retrieval -> cfr_v2.console.cases",
-    "cfr_v2.evaluation.source -> cfr_v2.console.cases",
-}
+KNOWN_CONSOLE_IMPORTS: set[str] = set()
 # A ``__main__`` is a command. Code two packages need belongs in a module of its own.
-KNOWN_COMMAND_IMPORTS = {
-    "cfr_v2.runtime.rerun -> cfr_v2.evaluation.__main__",
-    "cfr_v2.verification.__main__ -> cfr_v2.routing.__main__",
-}
+KNOWN_COMMAND_IMPORTS: set[str] = set()
 KNOWN_PRIVATE_IMPORTS = {
     "cfr_v2.optimize.runner -> cfr_v2.llm.dspy_lm._ADAPTER",
     "cfr_v2.optimize.runner -> cfr_v2.llm.dspy_lm._model_error",
@@ -191,6 +186,17 @@ def stage_to_stage_imports(imports: Iterable[Import], commands: set[str]) -> set
     }
 
 
+def store_reads(code: str) -> list[int]:
+    """Lines that read an artifact from the store: ``.get(ref, classification=...)``."""
+    return [
+        node.lineno
+        for node in ast.walk(ast.parse(code))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "attr", None) == "get"
+        and any(k.arg == "classification" for k in node.keywords)
+    ]
+
+
 def package_cycles(imports: Iterable[Import]) -> set[frozenset[str]]:
     """Groups of packages that reach each other through imports made while loading."""
     graph: dict[str, set[str]] = defaultdict(set)
@@ -222,6 +228,13 @@ def test_foundations_import_only_the_layers_below_them():
 
 def test_nothing_imports_the_console():
     _check(console_imports(IMPORTS), KNOWN_CONSOLE_IMPORTS)
+
+
+def test_the_console_reads_stage_results_only_through_the_results_package():
+    """Its reader is what keeps transcripts and redaction maps off the pages."""
+    console = {name: path for name, path in FILES.items() if package(name) == "console"}
+    found = {name: lines for name, path in console.items() if (lines := store_reads(path.read_text(encoding="utf-8")))}
+    assert console and not found
 
 
 def test_no_package_imports_another_packages_command():
@@ -306,6 +319,11 @@ def test_stage_rules_catch_a_violation_but_leave_commands_and_shared_data():
     )
     assert not stage_runtime_imports(_imports(handler, allowed), set())
     assert not stage_to_stage_imports(_imports(handler, allowed), set())
+
+
+def test_a_store_read_is_seen():
+    assert store_reads("def f(s):\n    return s.get(ref, classification=c, authorization=a)") == [2]
+    assert not store_reads("{}.get(key, None)\nload_pinned(ref, store=s, authorization=a)")
 
 
 def test_commands_are_known_by_their_main_guard():

@@ -29,7 +29,7 @@ from pathlib import Path
 
 from cfr_v2 import xlsx
 from cfr_v2.contracts import ClaimRouting, ClaimRoutingOutcome
-from cfr_v2.llm import ModelError, ModelRequest, ModelResponse
+from cfr_v2.llm import Metered, ModelError
 from cfr_v2.telemetry import get_logger
 
 from . import route
@@ -79,21 +79,6 @@ class Routed:
     @property
     def decision(self) -> str:
         return "FAILED" if self.routing is None else route.decision(self.routing)
-
-
-class Metered:
-    """Counts the router's tokens while delegating to the gateway client."""
-
-    def __init__(self, inner) -> None:
-        self.inner = inner
-        self.input_tokens = self.output_tokens = self.calls = 0
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        response = await self.inner.complete(request)
-        self.calls += 1
-        self.input_tokens += response.usage.input_tokens
-        self.output_tokens += response.usage.output_tokens
-        return response
 
 
 def load_cases(folder: Path, limit: int | None = None) -> list[CaseClaims]:

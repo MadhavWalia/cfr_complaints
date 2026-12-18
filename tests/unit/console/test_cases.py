@@ -23,27 +23,11 @@ from cfr_v2.console.app import create_app
 from cfr_v2.console.settings import ConsoleSettings, write_env_value
 from cfr_v2.contracts import Classification
 from cfr_v2.registry import ReleaseRegistry
+from cfr_v2.results import NotShown, ResultReader, Withheld
+from cfr_v2.results.reader import CLASSIFICATIONS_SQL
 
 REPO = Path(__file__).resolve().parents[3]
 AT = datetime(2026, 11, 12, 9, 0, tzinfo=UTC)
-
-
-class FakeDb:
-    """Answers the classification lookup only: which buckets hold a sha256."""
-
-    def __init__(self, classifications: dict[str, set[str]]):
-        self.classifications = classifications
-
-    @contextmanager
-    def transaction(self):
-        db = self
-
-        class Tx:
-            def column(self, sql, params):
-                assert sql == cases.CLASSIFICATIONS_SQL
-                return sorted(db.classifications.get(params["sha"], set()))
-
-        yield Tx()
 
 
 def _run(*refs: str, traceparent: str | None = None) -> cases.CaseRun:
@@ -51,25 +35,6 @@ def _run(*refs: str, traceparent: str | None = None) -> cases.CaseRun:
     stage = cases.StageResult("c02.pass2", "pass2-1", "SUCCEEDED", None, refs, AT)
     job = cases.WorkflowJob("SUCCEEDED", 1, 3, None, None, cases.trace_id(traceparent), AT)
     return cases.CaseRun(row, (cases.Event("ADMITTED", AT, {}),), (stage,), job)
-
-
-def test_only_internal_results_of_the_run_itself_are_read():
-    store = InMemoryArtifactStore()
-    internal = store.put(b'{"claims": []}', media_type="application/json", classification=Classification.INTERNAL)
-    restricted = store.put(b"transcript", media_type="text/plain", classification=Classification.RESTRICTED)
-    other = store.put(b"{}", media_type="application/json", classification=Classification.INTERNAL)
-    db = FakeDb({
-        internal.metadata.ref.removeprefix("sha256:"): {"INTERNAL"},
-        restricted.metadata.ref.removeprefix("sha256:"): {"RESTRICTED"},
-        other.metadata.ref.removeprefix("sha256:"): {"INTERNAL"},
-    })  # fmt: skip
-    run = _run(internal.metadata.ref, restricted.metadata.ref)
-    assert cases.read_result(db, store, run, internal.metadata.ref) == b'{"claims": []}'
-    for ref in (restricted.metadata.ref, other.metadata.ref, "../etc/passwd"):
-        with pytest.raises(cases.NotShown):  # RESTRICTED, or not one of this run's results
-            cases.read_result(db, store, run, ref)
-    # the reader itself refuses RESTRICTED too, whatever the database says
-    assert cases.READER.allowed_classifications == frozenset({"INTERNAL"})
 
 
 def test_grafana_links_open_the_runs_trace_and_logs():
@@ -214,14 +179,14 @@ def serve_fake_case(monkeypatch, run: cases.CaseRun, withheld: str = "c02.pass2"
     """The case page's reads, answered from ``RESULTS``; ``withheld`` is refused as RESTRICTED."""
     by_ref = {s.refs[0]: s.task for s in run.stages}
 
-    def read_result(db, store, case, ref):
+    def result(reader, case, ref):
         if by_ref[ref] == withheld:
-            raise cases.NotShown(ref)
+            raise NotShown(ref)
         return json.dumps(RESULTS[by_ref[ref]]).encode()
 
     monkeypatch.setattr(cases, "read_case", lambda db, case_run_id: run if case_run_id == run.row.case_run_id else None)
-    monkeypatch.setattr(cases, "read_result", read_result)
-    monkeypatch.setattr(cases, "read_baseline", lambda db, store, case, pass2: json.dumps(BASELINE).encode())
+    monkeypatch.setattr(ResultReader, "result", result)
+    monkeypatch.setattr(ResultReader, "baseline", lambda reader, case, pass2: json.dumps(BASELINE).encode())
 
 
 def test_the_case_page_shows_each_stages_result(client, monkeypatch):
@@ -535,26 +500,6 @@ def test_a_case_without_a_baseline_says_so(client, monkeypatch):
     assert "Partial · no account named" in page
 
 
-def test_only_the_baseline_pass2_names_is_read_and_only_if_internal():
-    store = InMemoryArtifactStore()
-    profile = store.put(
-        json.dumps(BASELINE).encode(), media_type="application/json", classification=Classification.INTERNAL
-    )
-    ref_map = store.put(b'{"entries": []}', media_type="application/json", classification=Classification.RESTRICTED)
-    db = FakeDb({
-        profile.metadata.ref.removeprefix("sha256:"): {"INTERNAL"},
-        ref_map.metadata.ref.removeprefix("sha256:"): {"RESTRICTED"},
-    })  # fmt: skip
-    run = _run("sha256:" + "c" * 64)
-    assert json.loads(cases.read_baseline(db, store, run, {"baseline_profile_ref": profile.metadata.ref})) == BASELINE
-    for pass2 in ({"baseline_profile_ref": ref_map.metadata.ref}, {"baseline_profile_ref": "../x"}, {}, None):
-        with pytest.raises(cases.NotShown):
-            cases.read_baseline(db, store, run, pass2)
-    no_pass2 = cases.CaseRun(run.row, run.events, (), run.job)
-    with pytest.raises(cases.NotShown):  # a run without a Pass 2 result names no baseline
-        cases.read_baseline(db, store, no_pass2, {"baseline_profile_ref": profile.metadata.ref})
-
-
 # --- the list's filters (LDR-0037) -------------------------------------------------------------
 
 
@@ -729,6 +674,10 @@ def test_the_indexer_reads_only_results_it_lacks(tmp_path):
                     assert sql == RESULT_REFS_SQL
                     return rows
 
+                def column(self, sql, params):
+                    assert sql == CLASSIFICATIONS_SQL
+                    return ["RESTRICTED" if params["sha"] in secret.metadata.ref else "INTERNAL"]
+
             yield Tx()
 
     now = [0.0]
@@ -870,8 +819,8 @@ def test_evidence_is_grouped_by_claim_with_the_case_level_check_last():
     assert [p.cited for p in first.passages] == ["FIRST-DOC · S", "SECOND-DOC · S"]  # best first
     assert [p.url for p in first.passages] == ["https://help.example.com/a?b=1&c=2", None]  # only a web address
     assert blocked.blocked and not blocked.passages
-    assert cases.evidence_view({"c07.retrieval": cases.Withheld("no")}, {}) is None
-    unread = cases.evidence_view({"c07.retrieval": C07_INDEX}, {"retrieve.c1.documents.chc": cases.Withheld("GONE")})
+    assert cases.evidence_view({"c07.retrieval": Withheld("no")}, {}) is None
+    unread = cases.evidence_view({"c07.retrieval": C07_INDEX}, {"retrieve.c1.documents.chc": Withheld("GONE")})
     gone = unread.branches[0][1][0]
     assert (gone.problem, gone.said, unread.unread) == ("GONE", "Found something for some points", 1)
 
@@ -881,7 +830,7 @@ def test_the_case_page_shows_what_each_retrieval_found(client, monkeypatch):
     monkeypatch.setitem(RESULTS, "c05.verification", C05_VERIFICATION)
     monkeypatch.setitem(RESULTS, "c07.retrieval", C07_INDEX)
     serve_fake_case(monkeypatch, fake_case(), withheld="none")
-    monkeypatch.setattr(cases, "read_evidence", lambda db, store, run, index: C07_EVIDENCE)
+    monkeypatch.setattr(ResultReader, "evidence", lambda reader, run, index: C07_EVIDENCE)
     page = client.get("/cases/run-1").text
     for text in (
         "C07 retrieval",

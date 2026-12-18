@@ -44,12 +44,6 @@ def test_a_random_sample_always_gets_a_seed_so_it_can_be_repeated():
     assert source.Choice(case_nos=("A", "B")).describe() == "2 cases listed"
 
 
-def test_case_lists_split_on_lines_commas_and_spaces_and_skip_a_header(tmp_path):
-    path = tmp_path / "cases.csv"
-    path.write_text('case_no\n"GC-1", GC-2;GC-3\nGC-1\n', encoding="utf-8")
-    assert cli.case_list(["GC-0"], path) == ("GC-0", "GC-1", "GC-2", "GC-3")
-
-
 def test_the_export_refuses_a_bad_window_a_sample_out_of_range_or_both_modes(tmp_path):
     out = str(tmp_path / "x.xlsx")
     for extra in (
