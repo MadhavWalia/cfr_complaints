@@ -27,6 +27,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from cfr_v2.results import NotShown, ResultReader, Withheld, customer_data, parse_result
 from cfr_v2.telemetry import get_logger
 
 from . import cases, commands, evaluation_view, facts, formats, optimize_view, release_files, store_view
@@ -168,6 +169,9 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
 
             app.state.store = S3ArtifactStore(S3Settings.from_env(settings.env))
         return app.state.store
+
+    def results_reader() -> ResultReader:
+        return ResultReader(database(), artifact_store(), principal="console", purpose="show stage results")
 
     def indexer() -> facts.Indexer:
         if app.state.indexer is None:
@@ -577,13 +581,13 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             if not stage.refs:
                 continue
             try:
-                parsed = cases.parse_result(cases.read_result(database(), artifact_store(), run, stage.refs[0]))
+                parsed = parse_result(results_reader().result(run, stage.refs[0]))
                 results[stage.task] = "" if parsed is None else parsed  # "": not JSON, offered as a download
-            except cases.NotShown:
-                results[stage.task] = cases.Withheld("It isn't INTERNAL, so the console doesn't show it.")
+            except NotShown:
+                results[stage.task] = Withheld("It isn't INTERNAL, so the console doesn't show it.")
             except Exception as exc:  # noqa: BLE001 - one unreadable result mustn't hide the case
                 logger.warning("console: stage result unreadable: %s", type(exc).__name__)
-                results[stage.task] = cases.Withheld(f"Can't read it from the artifact store ({type(exc).__name__}).")
+                results[stage.task] = Withheld(f"Can't read it from the artifact store ({type(exc).__name__}).")
         claims = {}
         baseline: Any = None  # the accounts Pass 2 was given, or why they aren't shown
         pass2 = results.get("c02.pass2")
@@ -591,16 +595,16 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             claims = {c.get("claim_id"): c for c in pass2.get("claims", []) if isinstance(c, dict)}
             if pass2.get("baseline_profile_ref"):
                 try:
-                    baseline = cases.parse_result(cases.read_baseline(database(), artifact_store(), run, pass2))
-                except cases.NotShown:
-                    baseline = cases.Withheld("It isn't INTERNAL, so the console doesn't show it.")
+                    baseline = parse_result(results_reader().baseline(run, pass2))
+                except NotShown:
+                    baseline = Withheld("It isn't INTERNAL, so the console doesn't show it.")
                 except Exception as exc:  # noqa: BLE001 - the rest of the case still shows
                     logger.warning("console: baseline unreadable: %s", type(exc).__name__)
-                    baseline = cases.Withheld(f"Can't read it from the artifact store ({type(exc).__name__}).")
+                    baseline = Withheld(f"Can't read it from the artifact store ({type(exc).__name__}).")
         index = results.get("c07.retrieval")
         found: dict[str, Any] = {}  # read only for a run with an index: reading it showed the store works
         if isinstance(index, dict):
-            found = cases.read_evidence(database(), artifact_store(), run, index)
+            found = results_reader().evidence(run, index)
         return page(
             request,
             "case.html",
@@ -610,7 +614,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
             results=results,
             claims=claims,
             baseline=baseline,
-            customer=cases.customer_data(pass2, baseline) if isinstance(pass2, dict) else None,
+            customer=customer_data(pass2, baseline) if isinstance(pass2, dict) else None,
             plan=cases.plan_view(results),
             evidence=cases.evidence_view(results, found),
             trace_url=cases.trace_url(settings.grafana_url, run),
@@ -621,8 +625,8 @@ def create_app(settings: ConsoleSettings) -> FastAPI:
     def case_result(case_run_id: str, ref: str):
         run = _case(case_run_id)
         try:
-            data = cases.read_result(database(), artifact_store(), run, ref)
-        except cases.NotShown:
+            data = results_reader().result(run, ref)
+        except NotShown:
             raise HTTPException(status_code=404, detail="Not a stage result of this case run.") from None
         stage = next(s.task for s in (*run.stages, *run.nodes) if ref in s.refs)
         name = f"{run.row.case_no}-{stage}.json"

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from cfr_v2.contracts import Classification
+from cfr_v2.results import ResultReader, parse_result
 from cfr_v2.telemetry import get_logger
 
 logger = get_logger("cfr_v2.console.facts")
@@ -159,17 +159,17 @@ class Indexer:
         return self.progress
 
     def _run(self, db, store) -> None:
-        from .cases import READER, parse_result
-
         progress = self.progress
         try:
             todo = self.pending(db)
             progress.total = len(todo)
 
+            reader = ResultReader(db, store, principal="console", purpose="index stage results for the filters")
+
             def read(item: tuple[str, str]) -> tuple[str, str, dict[str, Any]] | None:
                 task, ref = item
                 try:
-                    data = store.get(ref, classification=Classification.INTERNAL, authorization=READER)
+                    data = reader.internal(ref)
                 except Exception as exc:  # noqa: BLE001 - one unreadable result is counted, not fatal
                     logger.warning("case facts: result unreadable: %s", type(exc).__name__)
                     return None

@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from cfr_v2.console.cases import CaseFilters, list_cases, matching_runs, read_case, read_evidence
+from cfr_v2.console.cases import CaseFilters, list_cases, matching_runs, read_case
 from cfr_v2.contracts import (
     AuthorizationContext,
     Classification,
@@ -33,6 +33,7 @@ from cfr_v2.contracts import (
 )
 from cfr_v2.llm.client import ModelConfigError, ModelRateLimitedError
 from cfr_v2.registry import load_pinned, pin_manifest
+from cfr_v2.results import ResultReader
 from cfr_v2.retrieval import RetrievalFailedError, RetrievalSettings
 from cfr_v2.runtime import FINAL_STATE, RETRIEVAL, STAGES, StageOutput, WorkflowFailedError, submit
 from cfr_v2.runtime.plan_exec import Retrieval, _Executor
@@ -178,7 +179,8 @@ def test_a_plans_retrievals_run_after_it_and_are_indexed(running, store):
     case = read_case(running.db, run_id("ok"))
     shown = [s.task for s in case.stages]
     assert shown == [*(s.logical_task_id for s in STAGES), "c07.retrieval"]  # the case page: not its nodes
-    evidence = read_evidence(running.db, store, case, index.model_dump(mode="json"))
+    reader = ResultReader(running.db, store, principal="test", purpose="check")
+    evidence = reader.evidence(case, index.model_dump(mode="json"))
     assert {n: r["status"] for n, r in evidence.items()} == {  # nothing to read where nothing was asked
         f"retrieve.{c}.{s}": "NOT_FOUND" for c in ("c1", "c2") for s in SERVICES
     }
