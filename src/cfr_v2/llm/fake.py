@@ -44,6 +44,8 @@ class FakeModelClient:
         return cls({(e["program_id"], e["input_hash"]): e["output"] for e in entries}, **kwargs)
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
+        if not request.redacted:
+            raise UnredactedPayloadError(f"{request.program_id}: payload not marked redacted")
         self.requests.append(request)
         key = (request.program_id, request.input_hash)
         if key in self.fixtures:

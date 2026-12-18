@@ -22,6 +22,7 @@ on these:
 - exhausting retries raises ``RetryableModelError`` subclasses, which the runtime
   turns into a delayed retry of the whole run rather than a failure.
 
+A request not marked ``redacted`` is refused before anything is sent.
 Redaction happens at intake (C01), so safechain's own redaction must be
 ``disabled`` in the model config: masking again would shift the text the model
 quotes away from the stored redacted transcript. The client refuses a model
@@ -57,6 +58,7 @@ from .client import (
     ModelUsage,
     PermanentModelError,
     RetryableModelError,
+    UnredactedPayloadError,
 )
 from .limiter import RateGate
 from .settings import GatewaySettings
@@ -258,6 +260,8 @@ class GatewayModelClient:
         self._sleep = sleep
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
+        if not request.redacted:
+            raise UnredactedPayloadError(f"{request.program_id}: payload not marked redacted")
         s = self.settings
         deadline = self._clock() + s.call_deadline_sec
         tries = failures = invalid = 0
