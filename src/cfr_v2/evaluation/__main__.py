@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
+from cfr_v2.case_numbers import case_list
 from cfr_v2.telemetry import get_logger
 
 from . import STAGES
@@ -34,16 +34,6 @@ logger = get_logger("cfr_v2.evaluation")  # not __name__: run as -m, that is "__
 
 def _day(value: str) -> date:
     return date.fromisoformat(value)
-
-
-def case_list(given: list[str], path: Path | None) -> tuple[str, ...]:
-    """Case numbers from the command line and a .txt/.csv file: split on lines, commas, semicolons
-    and spaces, repeats removed, order kept. A header such as ``case_no`` is skipped."""
-    raw = list(given)
-    if path is not None:
-        raw += re.split(r"[\s,;]+", path.read_text(encoding="utf-8-sig"))
-    found = [c.strip().strip('"') for c in raw]
-    return tuple(dict.fromkeys(c for c in found if c and c.lower() not in ("case_no", "case no", "case")))
 
 
 def export(args: argparse.Namespace) -> int:

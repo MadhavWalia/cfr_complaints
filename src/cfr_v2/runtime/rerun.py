@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cfr_v2.case_numbers import case_list
 from cfr_v2.telemetry import current_traceparent, get_logger, link_to_current, set_attributes, span
 
 from .stages import FINISHED_STATES, STAGES, Stage
@@ -290,8 +291,6 @@ def _run_ids(path: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from cfr_v2.evaluation.__main__ import case_list
-
     parser = argparse.ArgumentParser(prog="python -m cfr_v2.runtime.rerun", description=__doc__.splitlines()[0])
     parser.add_argument("--stage", required=True, help=f"the first stage to run again: {', '.join(NAMES)}")
     which = parser.add_mutually_exclusive_group(required=True)

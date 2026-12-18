@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from cfr_v2.contracts import ClaimRoutingOutcome, ProcedureHit, ProcedureSearchResult
-from cfr_v2.llm import FakeModelClient, ModelBlockedError
+from cfr_v2.llm import FakeModelClient, Metered, ModelBlockedError
 from cfr_v2.llm.dspy_lm import gateway_lm
 from cfr_v2.routing import (
     ClaimInput,
@@ -260,7 +260,7 @@ async def test_review_files_workbook_and_summary(tmp_path, capsys):
     assert rows[2][4:7] == ("FAILED", None, "ModelBlockedError")  # an empty cell reads back as None
     choices = [dv.formula1 for dv in sheet.data_validations.dataValidation]
     assert '"Yes,No"' in choices and any("NO_ELIGIBLE_VERTICAL" in c and "RLA" in c for c in choices)
-    metered = trial.Metered(client)
+    metered = Metered(client)
     metered.calls, metered.input_tokens, metered.output_tokens = 1, 2000, 100
     trial.print_summary([routed, failed], metered, search_calls=1, seconds=3)
     out = capsys.readouterr().out

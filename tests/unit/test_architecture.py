@@ -21,6 +21,7 @@ FOUNDATIONS = {
     "contracts": set(),
     "telemetry": set(),
     "xlsx": set(),
+    "case_numbers": set(),
     "state": {"contracts", "telemetry"},
     "llm": {"contracts", "telemetry"},
     "artifacts": {"contracts", "telemetry", "state"},
@@ -41,10 +42,7 @@ KNOWN_CONSOLE_IMPORTS = {
     "cfr_v2.evaluation.source -> cfr_v2.console.cases",
 }
 # A ``__main__`` is a command. Code two packages need belongs in a module of its own.
-KNOWN_COMMAND_IMPORTS = {
-    "cfr_v2.runtime.rerun -> cfr_v2.evaluation.__main__",
-    "cfr_v2.verification.__main__ -> cfr_v2.routing.__main__",
-}
+KNOWN_COMMAND_IMPORTS: set[str] = set()
 KNOWN_PRIVATE_IMPORTS = {
     "cfr_v2.optimize.runner -> cfr_v2.llm.dspy_lm._ADAPTER",
     "cfr_v2.optimize.runner -> cfr_v2.llm.dspy_lm._model_error",
