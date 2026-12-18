@@ -28,6 +28,7 @@ from cfr_v2.llm import (
     PermanentModelError,
     RateGate,
     RetryableModelError,
+    UnredactedPayloadError,
     classify,
 )
 
@@ -148,6 +149,14 @@ async def test_structured_output_with_usage_and_separate_data_message():
         "type": "json_schema",
         "json_schema": {"name": "Allegations", "schema": SCHEMA, "strict": False},
     }
+
+
+async def test_a_request_not_marked_redacted_is_refused_before_anything_is_sent():
+    script = Script({"allegations": []})
+    with pytest.raises(UnredactedPayloadError) as caught:
+        await _client(script).complete(_req().model_copy(update={"redacted": False}))
+    assert SECRET not in str(caught.value)
+    assert (script.builds, script.calls) == ([], 0)  # no model built, no call made
 
 
 async def test_one_model_per_process_with_sdk_retries_off():

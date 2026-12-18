@@ -13,6 +13,8 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+pytest.register_assert_rewrite("tests.contracts")  # their failures show the values, as a test module's do
+
 # Stand-ins for private enterprise packages (ee-logging, ...) so tests that patch
 # them can run without the internal Artifactory. Real packages take precedence.
 _STUBS = Path(__file__).parent / "_stubs"

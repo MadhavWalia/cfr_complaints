@@ -48,7 +48,7 @@ class OverlayArtifactStore:
 
     def __init__(self, base) -> None:
         self.base = base
-        self.memory = InMemoryArtifactStore()
+        self.memory = InMemoryArtifactStore(max_bytes=getattr(base, "max_bytes", DEFAULT_MAX_BYTES))
 
     def put(self, data: bytes, *, media_type: str, classification: Classification) -> StoredArtifact:
         return self.memory.put(data, media_type=media_type, classification=classification)

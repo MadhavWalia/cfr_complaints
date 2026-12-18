@@ -100,7 +100,7 @@ class RecordsCaseSource:
         self.rows = list(rows)
 
     def fetch(self, *, start_date: date, end_date: date) -> Iterator[Mapping[str, Any]]:
-        return iter(self.rows)
+        return (dict(row) for row in self.rows)  # the caller's own, as a query's are
 
 
 def _packaged_sql(name: str) -> str:
