@@ -203,7 +203,9 @@ def _embedding_func(embedder: EmbeddingClient, llm: GatewayLlm):
             known = _QUERY_VECTORS.get()
             if known is None:
                 llm.query_embedding_calls += 1
-                return np.asarray(await embedder.embed(texts, purpose=f"{llm.program}.query", redacted=True), dtype=np.float32)
+                return np.asarray(
+                    await embedder.embed(texts, purpose=f"{llm.program}.query", redacted=True), dtype=np.float32
+                )
             missing = list(dict.fromkeys(t for t in texts if t not in known))
             if missing:  # costs a call, never a wrong vector
                 llm.query_vector_misses += len(missing)

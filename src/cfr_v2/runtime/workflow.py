@@ -17,6 +17,7 @@ Stage handlers stay plain functions with no knowledge of the runner.
 Each attempt is a ``case_run.attempt`` span parented on the trace context stored
 with the job at admission, so retries and reclaims share one trace (LDR-0012).
 """
+
 from __future__ import annotations
 
 import time
@@ -191,7 +192,9 @@ def _execute(rt: Runtime, run_id: str) -> None:
             outcome = outcome.lower()
             set_attributes(stage_span, outcome=outcome)
         metrics.stage_outcomes.add(1, {"stage": stage.logical_task_id, "outcome": outcome})
-        metrics.stage_duration.record(time.perf_counter() - started, {"stage": stage.logical_task_id, "outcome": outcome})
+        metrics.stage_duration.record(
+            time.perf_counter() - started, {"stage": stage.logical_task_id, "outcome": outcome}
+        )
         finished = finished or last
         upstream.append(stored["ref"])
 
@@ -227,7 +230,9 @@ def _produce(
                         release_manifest_ref=manifest_ref,
                     )
                 )
-                stored = rt.store.put(output.content, media_type=output.media_type, classification=Classification.INTERNAL)
+                stored = rt.store.put(
+                    output.content, media_type=output.media_type, classification=Classification.INTERNAL
+                )
             except ModelError as exc:
                 # The gateway client already retried. A permanent error fails the run now; a
                 # retryable one (rate limit, timeout) retries the whole run later, after a delay.
@@ -240,7 +245,12 @@ def _produce(
                 raise StageFailedError(stage.logical_task_id) from exc
             except Exception as exc:  # handler or upload; retried, then the run fails
                 error = type(exc).__name__
-                add_event(produce_span, "retry" if attempt < settings.step_max_attempts else "gave_up", attempt=attempt, error_type=error)
+                add_event(
+                    produce_span,
+                    "retry" if attempt < settings.step_max_attempts else "gave_up",
+                    attempt=attempt,
+                    error_type=error,
+                )
                 if attempt == settings.step_max_attempts:
                     raise StageFailedError(stage.logical_task_id) from exc
                 metrics.produce_retries.add(1, {"stage": stage.logical_task_id})

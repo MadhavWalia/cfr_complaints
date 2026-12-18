@@ -5,6 +5,7 @@ so every case in a batch is pinned to the same manifest (no mid-batch change).
 Requires a started runtime (``cfr_v2.runtime.start_runtime``); a submit-only
 process uses ``listen_lanes=()``.
 """
+
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping

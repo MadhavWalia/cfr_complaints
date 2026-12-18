@@ -451,7 +451,7 @@ def _stats(table: Table, name: str, counts: Sequence[int]) -> None:
     table.add(name, len(counts), mean, mid, p90, max(counts) if counts else None)
 
 
-def score(stage: Verification, points: list[Read], claims: list[Read]) -> Report:
+def score(stage: Verification, points: list[Read], claims: list[Read]) -> Report:  # noqa: C901
     reviewed = [r for r in points if r["Useful? (Y/Partly/N)"] is not None]
     useful = share(r["Useful? (Y/Partly/N)"] for r in reviewed)
     report = Report(stage.key, stage.headline, useful)

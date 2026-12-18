@@ -1,4 +1,5 @@
 """In-memory artifact store for unit tests and offline development."""
+
 from __future__ import annotations
 
 import threading
@@ -12,7 +13,14 @@ from cfr_v2.contracts import (
     sha256_hex,
 )
 
-from .store import DEFAULT_MAX_BYTES, ArtifactNotFoundError, ArtifactTooLargeError, StoredArtifact, check_access, object_key
+from .store import (
+    DEFAULT_MAX_BYTES,
+    ArtifactNotFoundError,
+    ArtifactTooLargeError,
+    StoredArtifact,
+    check_access,
+    object_key,
+)
 
 
 class InMemoryArtifactStore:

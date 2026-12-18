@@ -135,7 +135,7 @@ def _cell(ws: Any, value: Any, *, bold: bool = False, wrap: bool = False, fill: 
     return cell
 
 
-def write(
+def write(  # noqa: C901
     path: Path,
     sheets: Sequence[Sheet],
     rows: Iterable[Row],
@@ -338,7 +338,7 @@ def read(path: Path, sheets: Sequence[Sheet]) -> Review:
         book.close()
 
 
-def _read_sheet(ws: Any, sheet: Sheet, fingerprints: Mapping, problems: list[Problem], checked: bool) -> list[Read]:
+def _read_sheet(ws: Any, sheet: Sheet, fingerprints: Mapping, problems: list[Problem], checked: bool) -> list[Read]:  # noqa: C901
     rows = ws.iter_rows(values_only=True)
     header = [text(h) for h in next(rows, ())]
     index = {h: i for i, h in enumerate(header) if h}

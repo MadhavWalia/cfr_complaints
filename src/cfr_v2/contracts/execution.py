@@ -66,7 +66,7 @@ class TaskResult(Contract):
     completed_at: datetime | None = None
 
     @model_validator(mode="after")
-    def _status_consistency(self) -> "TaskResult":
+    def _status_consistency(self) -> TaskResult:
         failed = self.status in (TaskStatus.FAILED_RETRYABLE, TaskStatus.FAILED_PERMANENT)
         if failed and not self.error_code:
             raise ValueError("failed results require error_code")

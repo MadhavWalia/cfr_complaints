@@ -10,6 +10,7 @@ Usage (env-driven, see test_crash_resume.py and test_throughput.py):
 which also pick up jobs whose leases expired (e.g. a killed worker's). If a block task is
 set, its handler touches the marker file and hangs until the process is killed.
 """
+
 from __future__ import annotations
 
 import json
@@ -17,7 +18,7 @@ import os
 import signal
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cfr_v2.artifacts import S3ArtifactStore, S3Credentials, S3Settings
@@ -32,18 +33,22 @@ def _export_spans_to(path: str) -> None:
     from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
 
     def line(s) -> str:
-        return json.dumps(
-            {
-                "name": s.name,
-                "trace_id": f"{s.context.trace_id:032x}",
-                "span_id": f"{s.context.span_id:016x}",
-                "parent_id": f"{s.parent.span_id:016x}" if s.parent else None,
-                "attributes": dict(s.attributes),
-            }
-        ) + "\n"
+        return (
+            json.dumps(
+                {
+                    "name": s.name,
+                    "trace_id": f"{s.context.trace_id:032x}",
+                    "span_id": f"{s.context.span_id:016x}",
+                    "parent_id": f"{s.parent.span_id:016x}" if s.parent else None,
+                    "attributes": dict(s.attributes),
+                }
+            )
+            + "\n"
+        )
 
+    out = open(path, "a")  # noqa: SIM115 - written to until the process is killed
     provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter(out=open(path, "a"), formatter=line)))
+    provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter(out=out, formatter=line)))
     trace.set_tracer_provider(provider)
 
 
@@ -93,7 +98,7 @@ def main() -> int:
         request = IngestionRequest(
             key=AdmissionKey(source_system="icare", source_case_id=env["CFR_SPIKE_CASE"], ingestion_revision=0),
             transcript_ref=None,
-            received_at=datetime(2026, 10, 29, tzinfo=timezone.utc),
+            received_at=datetime(2026, 10, 29, tzinfo=UTC),
         )
         submit(request, release_manifest_ref="spike@0")
 

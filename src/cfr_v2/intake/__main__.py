@@ -10,6 +10,7 @@ Runs as a submit-only process: it admits and enqueues; worker processes
 (``python -m cfr_v2.runtime``) run the workflows. Configuration comes from the
 environment (see ``.env.example``).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -38,7 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m cfr_v2.intake", description=__doc__.splitlines()[0])
     parser.add_argument("--start-date", type=date.fromisoformat)
     parser.add_argument("--end-date", type=date.fromisoformat)
-    parser.add_argument("--synthetic", type=int, metavar="N", help="admit N synthetic rows instead of querying BigQuery")
+    parser.add_argument(
+        "--synthetic", type=int, metavar="N", help="admit N synthetic rows instead of querying BigQuery"
+    )
     parser.add_argument(
         "--seed",
         type=int,
@@ -60,7 +63,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="write the listed case numbers the query didn't return, one per line (they are counted, never printed)",
     )
-    parser.add_argument("--print-sql", action="store_true", help="print the case query (with the baseline unless CFR_INTAKE_BASELINE=0) and exit")
+    parser.add_argument(
+        "--print-sql",
+        action="store_true",
+        help="print the case query (with the baseline unless CFR_INTAKE_BASELINE=0) and exit",
+    )
     parser.add_argument(
         "--allow-incompatible",
         action="store_true",
@@ -124,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
             max_workers=settings.max_workers,
         )
         today = date.today()
-        report = coordinator.admit_rows(source.fetch(start_date=args.start_date or today, end_date=args.end_date or today))
+        report = coordinator.admit_rows(
+            source.fetch(start_date=args.start_date or today, end_date=args.end_date or today)
+        )
     finally:
         stop_runtime()
         shutdown_telemetry()

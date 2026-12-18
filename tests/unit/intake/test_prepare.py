@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -18,11 +18,20 @@ from cfr_v2.intake.fakes import synthetic_names, synthetic_row
 from cfr_v2.redaction import PII_TOKEN, ProfanityFilter, RedactionRejectedError
 from cfr_v2.redaction.fakes import RegexMasker
 
-NOW = datetime(2026, 10, 29, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 29, tzinfo=UTC)
 READ_ALL = AuthorizationContext(
     principal="test", purpose="test", allowed_classifications=frozenset({"RESTRICTED", "INTERNAL"})
 )
-UNUSED = {"potl_defect_flag", "err_type", "err_sub_type", "cm11", "cm15", "case_note", "latest_rslv_note", "creat_opr_id"}
+UNUSED = {
+    "potl_defect_flag",
+    "err_type",
+    "err_sub_type",
+    "cm11",
+    "cm15",
+    "case_note",
+    "latest_rslv_note",
+    "creat_opr_id",
+}
 
 
 @pytest.fixture
@@ -65,7 +74,9 @@ def test_artifacts_and_classifications(store):
     assert by_class[prepared.request.source_record_ref] is Classification.RESTRICTED
     assert json.loads(_get(store, prepared.request.source_record_ref, Classification.RESTRICTED))["cm15"] == row["cm15"]
 
-    transcript = CanonicalTranscript.model_validate_json(_get(store, prepared.request.transcript_ref, Classification.INTERNAL))
+    transcript = CanonicalTranscript.model_validate_json(
+        _get(store, prepared.request.transcript_ref, Classification.INTERNAL)
+    )
     (interaction,) = transcript.interactions
     assert by_class[interaction.original_text_ref] is Classification.RESTRICTED
     assert by_class[interaction.redaction_map_ref] is Classification.RESTRICTED
@@ -86,7 +97,7 @@ def test_artifacts_and_classifications(store):
 def test_preparation_is_idempotent_apart_from_arrival_time(store):
     row = synthetic_row(2)
     a = _prepare(store, row)
-    b = _prepare(store, row, received_at=datetime(2026, 11, 1, tzinfo=timezone.utc))
+    b = _prepare(store, row, received_at=datetime(2026, 11, 1, tzinfo=UTC))
     assert [x.metadata.ref for x in a.artifacts] == [x.metadata.ref for x in b.artifacts]
     assert a.request.content_hash() == b.request.content_hash()
     assert a.request != b.request

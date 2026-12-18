@@ -4,7 +4,7 @@ import asyncio
 import os
 import re
 import time
-from typing import Any, Optional
+from typing import Any
 
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
@@ -13,12 +13,9 @@ from .api import get_logger, get_tracer
 
 # Default HTTP header capture. Operators can override these through env vars.
 _HTTPX_CAPTURE_ENV_DEFAULTS: dict[str, str] = {
-    "OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_CLIENT_REQUEST": (
-        "content-type,content-length,accept,user-agent"
-    ),
+    "OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_CLIENT_REQUEST": ("content-type,content-length,accept,user-agent"),
     "OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_CLIENT_RESPONSE": (
-        "content-type,content-length,request-id,x-request-id,"
-        "openai-processing-ms,x-ratelimit-.*"
+        "content-type,content-length,request-id,x-request-id,openai-processing-ms,x-ratelimit-.*"
     ),
     "OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SANITIZE_FIELDS": (
         "authorization,.*api.?key.*,.*token.*,.*secret.*,cookie,set-cookie"
@@ -26,7 +23,7 @@ _HTTPX_CAPTURE_ENV_DEFAULTS: dict[str, str] = {
 }
 
 
-def _httpx_header_size(headers: Any) -> Optional[int]:
+def _httpx_header_size(headers: Any) -> int | None:
     if headers is None:
         return None
     try:
@@ -111,12 +108,8 @@ def _set_httpx_request_attributes(span: Any, request: Any) -> None:
             span,
             headers,
             "http.request.header",
-            _split_header_patterns(
-                os.getenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_CLIENT_REQUEST")
-            ),
-            _split_header_patterns(
-                os.getenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SANITIZE_FIELDS")
-            ),
+            _split_header_patterns(os.getenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_CLIENT_REQUEST")),
+            _split_header_patterns(os.getenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SANITIZE_FIELDS")),
         )
     except Exception:  # pragma: no cover - defensive
         pass
@@ -137,12 +130,8 @@ def _set_httpx_response_attributes(span: Any, response: Any) -> None:
             span,
             headers,
             "http.response.header",
-            _split_header_patterns(
-                os.getenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_CLIENT_RESPONSE")
-            ),
-            _split_header_patterns(
-                os.getenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SANITIZE_FIELDS")
-            ),
+            _split_header_patterns(os.getenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_CLIENT_RESPONSE")),
+            _split_header_patterns(os.getenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SANITIZE_FIELDS")),
         )
     except Exception:  # pragma: no cover - defensive
         pass
@@ -176,9 +165,7 @@ def _finish_httpx2_span(
             current_span.record_exception(error)
             current_span.set_attribute("error.type", type(error).__name__)
             current_span.set_status(Status(StatusCode.ERROR, str(error)[:500]))
-        current_span.set_attribute(
-            "http.duration_ms", (time.perf_counter() - start) * 1000.0
-        )
+        current_span.set_attribute("http.duration_ms", (time.perf_counter() - start) * 1000.0)
     except Exception:  # pragma: no cover - defensive
         pass
     finally:
@@ -324,30 +311,22 @@ def _instrument_httpx() -> None:
             async_request_hook=_httpx_async_request_hook,
             async_response_hook=_httpx_async_response_hook,
         )
-        get_logger("cfr_v2.telemetry").info(
-            "Legacy httpx OpenTelemetry instrumentation enabled"
-        )
+        get_logger("cfr_v2.telemetry").info("Legacy httpx OpenTelemetry instrumentation enabled")
     except ImportError:  # pragma: no cover - environment-dependent
         get_logger("cfr_v2.telemetry").info(
             "Legacy httpx OpenTelemetry instrumentation package not installed; "
             "continuing with custom httpx2 instrumentation."
         )
-    except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
-        get_logger("cfr_v2.telemetry").warning(
-            "Could not instrument legacy httpx: %s", exc
-        )
+    except Exception as exc:  # pragma: no cover - defensive
+        get_logger("cfr_v2.telemetry").warning("Could not instrument legacy httpx: %s", exc)
 
     try:
         import httpx2  # noqa: F401
 
         _state.httpx_instrumented = True
-        get_logger("cfr_v2.telemetry").info(
-            "httpx2 OpenTelemetry client instrumentation enabled"
-        )
+        get_logger("cfr_v2.telemetry").info("httpx2 OpenTelemetry client instrumentation enabled")
     except ImportError:  # pragma: no cover - environment-dependent
-        get_logger("cfr_v2.telemetry").warning(
-            "httpx2 is not installed; OpenAI 3.x HTTP spans will not be available."
-        )
+        get_logger("cfr_v2.telemetry").warning("httpx2 is not installed; OpenAI 3.x HTTP spans will not be available.")
 
 
 def _uninstrument_httpx() -> None:

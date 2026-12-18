@@ -6,8 +6,10 @@ and ``\\t``) dropped, outer whitespace stripped. The result is the "original"
 text that every span and redaction offset refers to. Offsets count Unicode code
 points (Python ``str`` indices).
 """
+
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from typing import Any
@@ -21,7 +23,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 def normalize_transcript(raw: Any) -> str:
     """Normalized transcript text; ``""`` when the case has none."""
-    if raw is None or (isinstance(raw, float) and raw != raw):
+    if raw is None or (isinstance(raw, float) and math.isnan(raw)):
         return ""
     if not isinstance(raw, str):
         raise InvalidSourceRowError("TRANSCRIPT_NOT_TEXT")

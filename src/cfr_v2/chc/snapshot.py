@@ -133,7 +133,7 @@ def _reusable(
     return found
 
 
-def build_chc_snapshot(
+def build_chc_snapshot(  # noqa: C901
     source,
     *,
     store,

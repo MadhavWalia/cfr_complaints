@@ -40,7 +40,13 @@ def _document() -> bytes:
         [
             _footed(FRONT, 1),
             _footed(
-                ["Table of Contents", "1 Purpose ...... 40", "2 Scope ...... 41", "3 Rules ...... 42", "9 Missing ... 43"],
+                [
+                    "Table of Contents",
+                    "1 Purpose ...... 40",
+                    "2 Scope ...... 41",
+                    "3 Rules ...... 42",
+                    "9 Missing ... 43",
+                ],
                 2,
             ),
             _footed(["1 Purpose", BODY, BODY], 3),

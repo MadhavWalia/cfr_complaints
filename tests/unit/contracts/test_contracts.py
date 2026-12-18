@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -43,7 +43,7 @@ from cfr_v2.contracts import (
     grounding_status_for,
 )
 
-NOW = datetime(2026, 10, 29, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 29, tzinfo=UTC)
 H = "a" * 64
 
 
@@ -222,7 +222,7 @@ def test_claim_references_known_allegations():
 
 
 def _selection(**kw):
-    base = dict(rationale="r", program_id="p", program_version="1", claim_set_hash=H)
+    base = {"rationale": "r", "program_id": "p", "program_version": "1", "claim_set_hash": H}
     return PrimarySelection(**(base | kw))
 
 
@@ -276,7 +276,9 @@ def _plan(nodes, edges=()):
 
 def test_plan_rejects_cycle():
     with pytest.raises(ValidationError, match="cycle"):
-        _plan((_node("a"), _node("b")), (TaskEdge(upstream="a", downstream="b"), TaskEdge(upstream="b", downstream="a")))
+        _plan(
+            (_node("a"), _node("b")), (TaskEdge(upstream="a", downstream="b"), TaskEdge(upstream="b", downstream="a"))
+        )
 
 
 def test_plan_rejects_unknown_edge_node():
@@ -287,7 +289,11 @@ def test_plan_rejects_unknown_edge_node():
 def test_topological_order_is_deterministic():
     plan = _plan(
         (_node("d"), _node("b"), _node("a"), _node("c")),
-        (TaskEdge(upstream="a", downstream="c"), TaskEdge(upstream="b", downstream="c"), TaskEdge(upstream="c", downstream="d")),
+        (
+            TaskEdge(upstream="a", downstream="c"),
+            TaskEdge(upstream="b", downstream="c"),
+            TaskEdge(upstream="c", downstream="d"),
+        ),
     )
     assert plan.topological_order() == ["a", "b", "c", "d"]
 

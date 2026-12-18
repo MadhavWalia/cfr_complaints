@@ -16,7 +16,6 @@ from cfr_v2.telemetry.http import (
     _httpx_header_size,
 )
 
-
 # --- fakes -------------------------------------------------------------------
 
 
@@ -36,9 +35,7 @@ class FakeRequest:
     def __init__(self, method="POST"):
         self.method = method
         self.url = FakeURL()
-        self.headers = FakeHeaders(
-            {"content-type": "application/json", "authorization": "Bearer secret"}
-        )
+        self.headers = FakeHeaders({"content-type": "application/json", "authorization": "Bearer secret"})
 
 
 class FakeResponse:
@@ -159,9 +156,7 @@ def test_capture_http_headers_redacts_sanitized():
 
     rec = Rec()
     headers = [("Authorization", "secret"), ("Content-Type", "application/json")]
-    _capture_http_headers(
-        rec, headers, "http.request.header", ["authorization", "content-type"], ["authorization"]
-    )
+    _capture_http_headers(rec, headers, "http.request.header", ["authorization", "content-type"], ["authorization"])
     assert rec.attrs["http.request.header.authorization"] == "[REDACTED]"
     assert rec.attrs["http.request.header.content_type"] == "application/json"
 
@@ -184,9 +179,7 @@ def test_httpx_header_size_from_iterable():
 
 def test_set_request_attributes_handles_missing_fields():
     rec = MagicMock()
-    http_mod._set_httpx_request_attributes(
-        rec, SimpleNamespace(method=None, url=None, headers=None)
-    )  # must not raise
+    http_mod._set_httpx_request_attributes(rec, SimpleNamespace(method=None, url=None, headers=None))  # must not raise
 
 
 def test_capture_http_headers_decodes_bytes():
@@ -224,9 +217,7 @@ def test_get_instrumented_clients_cached(monkeypatch):
 def test_safechain_httpx_kwargs(monkeypatch):
     sentinel_async = object()
     sentinel_sync = object()
-    monkeypatch.setattr(
-        http_mod, "_make_httpx2_clients", lambda: (sentinel_async, sentinel_sync)
-    )
+    monkeypatch.setattr(http_mod, "_make_httpx2_clients", lambda: (sentinel_async, sentinel_sync))
     kwargs = safechain_httpx_kwargs()
     assert kwargs == {
         "http_client": sentinel_sync,
@@ -302,9 +293,7 @@ def test_instrument_httpx_sets_flag_and_env(monkeypatch):
     import opentelemetry.instrumentation.httpx as otel_httpx
 
     instrumentor = MagicMock()
-    monkeypatch.setattr(
-        otel_httpx, "HTTPXClientInstrumentor", MagicMock(return_value=instrumentor)
-    )
+    monkeypatch.setattr(otel_httpx, "HTTPXClientInstrumentor", MagicMock(return_value=instrumentor))
     http_mod._instrument_httpx()
 
     assert _state.httpx_instrumented is True  # httpx2 is installed
@@ -317,9 +306,7 @@ def test_instrument_httpx_is_idempotent(monkeypatch):
     import opentelemetry.instrumentation.httpx as otel_httpx
 
     instrumentor = MagicMock()
-    monkeypatch.setattr(
-        otel_httpx, "HTTPXClientInstrumentor", MagicMock(return_value=instrumentor)
-    )
+    monkeypatch.setattr(otel_httpx, "HTTPXClientInstrumentor", MagicMock(return_value=instrumentor))
     http_mod._instrument_httpx()
     instrumentor.instrument.assert_not_called()
 
@@ -329,9 +316,7 @@ def test_uninstrument_httpx_resets_flag(monkeypatch):
 
     _state.httpx_instrumented = True
     instrumentor = MagicMock()
-    monkeypatch.setattr(
-        otel_httpx, "HTTPXClientInstrumentor", MagicMock(return_value=instrumentor)
-    )
+    monkeypatch.setattr(otel_httpx, "HTTPXClientInstrumentor", MagicMock(return_value=instrumentor))
     http_mod._uninstrument_httpx()
 
     assert _state.httpx_instrumented is False

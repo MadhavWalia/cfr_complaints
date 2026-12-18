@@ -10,6 +10,7 @@ other process once their leases expire.
 The same heartbeat keeps the worker's row current, idle or not, and each claim is recorded with its
 worker (``workers``, LDR-0054). Those writes are best-effort: one that fails is logged, never fatal.
 """
+
 from __future__ import annotations
 
 import queue
@@ -114,7 +115,10 @@ class LaneWorker:
 class Runner:
     def __init__(self, rt: Runtime, lanes: Iterable[Lane]) -> None:
         self.rt = rt
-        concurrency = {Lane.BATCH: rt.settings.batch_queue_concurrency, Lane.REALTIME: rt.settings.realtime_queue_concurrency}
+        concurrency = {
+            Lane.BATCH: rt.settings.batch_queue_concurrency,
+            Lane.REALTIME: rt.settings.realtime_queue_concurrency,
+        }
         self.lanes = {lane: LaneWorker(rt, lane, concurrency[lane]) for lane in lanes}
         self._stop = threading.Event()  # set once the lanes have stopped: the heartbeat runs through a drain
         self._heartbeat = threading.Thread(target=self._beat, name="cfr-heartbeat", daemon=True)

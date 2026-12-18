@@ -4,6 +4,7 @@ Claiming uses ``FOR UPDATE SKIP LOCKED``, so any number of processes can share a
 lane without double-claiming. A job whose lease expired (its worker died) is
 claimable again by anyone; ``attempts`` counts every claim.
 """
+
 from __future__ import annotations
 
 import json
@@ -25,9 +26,7 @@ class ClaimedJob:
     queue_wait_sec: float = 0.0  # due (run_after, or lease expiry if reclaimed) to claim
 
 
-def enqueue(
-    tx: Tx, case_run_id: str, lane: Lane, *, max_attempts: int, trace_context: str | None = None
-) -> bool:
+def enqueue(tx: Tx, case_run_id: str, lane: Lane, *, max_attempts: int, trace_context: str | None = None) -> bool:
     """Create the job for a run; a second call for the same run is a no-op."""
     return (
         tx.scalar(

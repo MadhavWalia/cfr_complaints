@@ -78,7 +78,11 @@ class _FakeClient:
 
 def test_settings_from_env_and_secret_not_in_repr():
     s = BigQuerySettings.from_env(
-        {"GCP_PROJECT_ID": "p", "GCP_SERVICE_ACCOUNT_JSON": '{"private_key": "SECRET"}', "GCP_BQ_API_ENDPOINT": "https://bq"}
+        {
+            "GCP_PROJECT_ID": "p",
+            "GCP_SERVICE_ACCOUNT_JSON": '{"private_key": "SECRET"}',
+            "GCP_BQ_API_ENDPOINT": "https://bq",
+        }
     )
     assert s.api_endpoint == "https://bq"
     assert "SECRET" not in repr(s)
@@ -101,7 +105,7 @@ def test_client_built_like_v1_prod(fake_google):
 def test_invalid_service_account_json_is_not_echoed(fake_google):
     source = BigQueryCaseSource(BigQuerySettings("proj", "not-json SECRET"))
     with pytest.raises(ValueError) as exc:
-        source.client
+        _ = source.client
     assert "SECRET" not in str(exc.value)
 
 
@@ -127,7 +131,11 @@ def test_fetch_with_baseline_runs_the_combined_query_and_stamps_the_job_start(fa
 
 
 def test_observed_at_falls_back_to_submission_time(fake_google):
-    rows = list(BigQueryCaseSource(client=_FakeClient([_Row(case_no="1")])).fetch(start_date=date(2026, 9, 1), end_date=date(2026, 9, 1)))
+    rows = list(
+        BigQueryCaseSource(client=_FakeClient([_Row(case_no="1")])).fetch(
+            start_date=date(2026, 9, 1), end_date=date(2026, 9, 1)
+        )
+    )
     assert rows[0]["baseline_observed_at"].tzinfo is not None
 
 

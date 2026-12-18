@@ -3,6 +3,7 @@
 Every artifact is content-addressed, so preparing the same row twice yields the
 same refs; nothing here touches the database.
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -59,7 +60,9 @@ class PreparedCase:
 
 
 def admission_key(row: Mapping[str, Any]) -> AdmissionKey:
-    return AdmissionKey(source_system=SOURCE_SYSTEM, source_case_id=source_case_id(row), ingestion_revision=INGESTION_REVISION)
+    return AdmissionKey(
+        source_system=SOURCE_SYSTEM, source_case_id=source_case_id(row), ingestion_revision=INGESTION_REVISION
+    )
 
 
 def prepare_case(
@@ -73,7 +76,9 @@ def prepare_case(
 ) -> PreparedCase:
     key = admission_key(row)
     original = normalize_transcript(row.get(TRANSCRIPT_COLUMN))
-    redaction = redact(original, interaction_id=INTERACTION_ID, masker=masker, profanity=profanity) if original else None
+    redaction = (
+        redact(original, interaction_id=INTERACTION_ID, masker=masker, profanity=profanity) if original else None
+    )
 
     baseline = parse_baseline(baseline_columns(row), query_version=BASELINE_QUERY_VERSION)
 
@@ -82,7 +87,9 @@ def prepare_case(
     baseline_ref = baseline_ref_map_ref = None
     if baseline.profile is not None and baseline.ref_map is not None:
         profile_a = store.put(canonical_json(baseline.profile), media_type=JSON, classification=Classification.INTERNAL)
-        ref_map_a = store.put(canonical_json(baseline.ref_map), media_type=JSON, classification=Classification.RESTRICTED)
+        ref_map_a = store.put(
+            canonical_json(baseline.ref_map), media_type=JSON, classification=Classification.RESTRICTED
+        )
         artifacts += [profile_a, ref_map_a]
         baseline_ref, baseline_ref_map_ref = profile_a.metadata.ref, ref_map_a.metadata.ref
     transcript_ref = None

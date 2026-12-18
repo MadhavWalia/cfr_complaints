@@ -1,4 +1,5 @@
 """C03 output: primary claim selection bound to a claim-set hash (ADR-16)."""
+
 from __future__ import annotations
 
 from enum import StrEnum
@@ -26,7 +27,7 @@ class PrimarySelection(Contract):
     claim_set_hash: str = Field(pattern=SHA256_PATTERN)
 
     @model_validator(mode="after")
-    def _status_payload(self) -> "PrimarySelection":
+    def _status_payload(self) -> PrimarySelection:
         if self.status is SelectionStatus.SELECTED:
             if not self.claim_id:
                 raise ValueError("SELECTED requires claim_id")

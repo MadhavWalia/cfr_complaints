@@ -41,7 +41,9 @@ HERE = Path(__file__).parent
 DB_CONNECT_TIMEOUT_SEC = 3  # a stopped Postgres must not hang the page
 JOURNAL_ROWS = 10
 AREA_ROWS = 5  # recent jobs under an area's commands
-AREA_PREFIXES = {"stores": ("stores", "procedures", "chc")}  # an area's jobs by command prefix, where it has more than one
+AREA_PREFIXES = {
+    "stores": ("stores", "procedures", "chc")
+}  # an area's jobs by command prefix, where it has more than one
 LOG_TAIL_BYTES = 200_000  # the job page opens on the log's last 200 KB; the full log downloads
 LOG_CHUNK = 64_000
 LOG_POLL_SEC = 0.5
@@ -111,7 +113,7 @@ def _log_tail(path: Path) -> tuple[str, int]:
     return data.decode("utf-8", errors="replace"), size
 
 
-def create_app(settings: ConsoleSettings) -> FastAPI:
+def create_app(settings: ConsoleSettings) -> FastAPI:  # noqa: C901
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield

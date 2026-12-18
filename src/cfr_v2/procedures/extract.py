@@ -292,9 +292,7 @@ def _without_margin_lines(pages: Sequence[Page]) -> list[str]:
     repeated = _repeated_margin_lines(pages)
     return [
         "\n".join(
-            line.text
-            for line in page.lines
-            if not (_in_margin(line, page.height) and _shape(line.text) in repeated)
+            line.text for line in page.lines if not (_in_margin(line, page.height) and _shape(line.text) in repeated)
         )
         for page in pages
     ]
@@ -379,11 +377,7 @@ def _locate(blocks: Sequence[Block], titles: Sequence[str]) -> list[tuple[int, s
 
 def _font_starts(blocks: Sequence[Block]) -> list[tuple[int, str]]:
     """The first of each run of heading lines."""
-    return [
-        (i, block.text)
-        for i, block in enumerate(blocks)
-        if block.heading and not (i and blocks[i - 1].heading)
-    ]
+    return [(i, block.text) for i, block in enumerate(blocks) if block.heading and not (i and blocks[i - 1].heading)]
 
 
 def _join(blocks: Sequence[Block]) -> str:

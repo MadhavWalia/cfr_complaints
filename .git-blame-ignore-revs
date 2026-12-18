@@ -1,0 +1,5 @@
+# Commits git blame should look past: layout only. GitHub reads this file; locally, once:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format the code with ruff
+f48dff29b25772fb4523470da94ae36467d22e1a

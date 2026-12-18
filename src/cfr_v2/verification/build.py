@@ -131,7 +131,7 @@ def _as_dict(raw: Any) -> dict[str, Any]:
     return dict(dump()) if callable(dump) else dict(vars(raw))
 
 
-def apply_review(
+def apply_review(  # noqa: C901
     draft: Sequence[Any], operations: Sequence[Any]
 ) -> tuple[list[dict[str, Any]], list[VerificationFinding]]:
     """The draft after the review: replacements in the draft's order, additions at the end.
@@ -226,7 +226,7 @@ def search_of(raw: Any) -> tuple[dict[str, Any] | None, bool]:
     return found, trimmed
 
 
-def check_points(
+def check_points(  # noqa: C901
     answer: Sequence[Any],
     registry: EvidenceServiceRegistry,
     *,

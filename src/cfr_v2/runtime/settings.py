@@ -43,14 +43,18 @@ class RuntimeSettings:
         return self.batch_queue_concurrency + self.realtime_queue_concurrency
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] = os.environ) -> "RuntimeSettings":
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> RuntimeSettings:
         defaults = cls(state_database_url=DEFAULT_STATE_URL)
         return cls(
             state_database_url=env.get("CFR_STATE_DATABASE_URL", DEFAULT_STATE_URL),
             executor_id=env.get("CFR_EXECUTOR_ID") or defaults.executor_id,
             batch_queue_concurrency=int(env.get("CFR_BATCH_QUEUE_CONCURRENCY", defaults.batch_queue_concurrency)),
-            realtime_queue_concurrency=int(env.get("CFR_REALTIME_QUEUE_CONCURRENCY", defaults.realtime_queue_concurrency)),
-            queue_polling_interval_sec=float(env.get("CFR_QUEUE_POLLING_INTERVAL_SEC", defaults.queue_polling_interval_sec)),
+            realtime_queue_concurrency=int(
+                env.get("CFR_REALTIME_QUEUE_CONCURRENCY", defaults.realtime_queue_concurrency)
+            ),
+            queue_polling_interval_sec=float(
+                env.get("CFR_QUEUE_POLLING_INTERVAL_SEC", defaults.queue_polling_interval_sec)
+            ),
             lease_sec=float(env.get("CFR_LEASE_SEC", defaults.lease_sec)),
             heartbeat_sec=float(env.get("CFR_HEARTBEAT_SEC", defaults.heartbeat_sec)),
             max_job_attempts=int(env.get("CFR_MAX_JOB_ATTEMPTS", defaults.max_job_attempts)),

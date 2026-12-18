@@ -3,6 +3,7 @@
 Differences from V1: TLS verification is always on (CA bundle or system trust
 store) and botocore's standard retry mode handles throttling and 5xx.
 """
+
 from __future__ import annotations
 
 import os
@@ -46,7 +47,7 @@ class S3Settings:
     max_pool_connections: int = 64
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] = os.environ) -> "S3Settings":
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> S3Settings:
         cfr_env = env.get("CFR_ENV", "dev")
         restricted = None
         if env.get("S3_RESTRICTED_ACCESSKEY") and env.get("S3_RESTRICTED_SECRET"):
@@ -121,7 +122,9 @@ class ReconnectingClient:
             try:
                 return getattr(client, operation)(**kwargs)
             except (ConnectionClosedError, EndpointConnectionError) as exc:
-                logger.warning("s3_connection_error op=%s attempt=%d/%d error=%s", operation, attempt, MAX_RECONNECTS, exc)
+                logger.warning(
+                    "s3_connection_error op=%s attempt=%d/%d error=%s", operation, attempt, MAX_RECONNECTS, exc
+                )
                 if attempt == MAX_RECONNECTS:
                     raise
                 self._sleep(RECONNECT_DELAY_SECONDS * attempt)

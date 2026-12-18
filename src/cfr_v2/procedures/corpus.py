@@ -184,7 +184,7 @@ def leave_out_unmatched(base: ProcedureSnapshot, leave_out: Sequence[str]) -> li
     return [w for w in leave_out if w.strip() and not any(_matches(e, w) for e in base.entries)]
 
 
-def build_snapshot(
+def build_snapshot(  # noqa: C901
     source: ProcedureSource,
     *,
     store,

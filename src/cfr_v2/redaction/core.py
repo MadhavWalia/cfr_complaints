@@ -8,6 +8,7 @@ offset changes live in one ``RedactionMap``.
 
 Exceptions never carry transcript text: library errors are reduced to their type.
 """
+
 from __future__ import annotations
 
 import re
@@ -84,7 +85,7 @@ class ProfanityFilter:
         )
 
     @classmethod
-    def from_file(cls, path: Path | None) -> "ProfanityFilter":
+    def from_file(cls, path: Path | None) -> ProfanityFilter:
         if path is None or not path.is_file():
             # Same as V1: without a word list the filter matches nothing.
             logger.warning("profanity_filter: no word list at %s; profanity is not masked", path)
@@ -150,7 +151,7 @@ def redact(original: str, *, interaction_id: str, masker: Masker, profanity: Pro
         raise RedactionRejectedError("SENTINEL_COLLISION")
     try:
         masked = masker.mask(original) if original else original
-    except Exception as exc:  # library errors may embed text; keep the type only
+    except Exception as exc:  # noqa: BLE001 - library errors may embed text; keep the type only
         raise RedactionRejectedError(f"REDACTION_FAILED:{type(exc).__name__}") from None
     try:
         pii = align_masked(original, masked, PII_TOKEN)
@@ -160,7 +161,9 @@ def redact(original: str, *, interaction_id: str, masker: Masker, profanity: Pro
     parts: list[str] = []
     spans: list[RedactionSpan] = []
     pos = out_len = 0
-    for start, end, kind in _merge([(s, e, PII) for s, e in pii] + [(s, e, PROFANITY) for s, e in profanity.spans(original)]):
+    for start, end, kind in _merge(
+        [(s, e, PII) for s, e in pii] + [(s, e, PROFANITY) for s, e in profanity.spans(original)]
+    ):
         parts.append(original[pos:start])
         out_len += start - pos
         token = _TOKENS[kind]

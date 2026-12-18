@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -22,7 +22,7 @@ def test_sets_are_order_insensitive():
 
 
 def test_datetimes_normalized_to_utc():
-    utc = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    utc = datetime(2026, 1, 1, 12, tzinfo=UTC)
     ist = utc.astimezone(timezone(timedelta(hours=5, minutes=30)))
     assert canonical_hash({"t": utc}) == canonical_hash({"t": ist})
 

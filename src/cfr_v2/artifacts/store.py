@@ -4,6 +4,7 @@ Write protocol: ``put`` (idempotent upload) first, then ``register`` inside the
 caller's case-state transaction. A crash in between leaves an orphan object,
 never a dangling reference.
 """
+
 from __future__ import annotations
 
 import asyncio

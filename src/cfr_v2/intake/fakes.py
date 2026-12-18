@@ -3,6 +3,7 @@
 All values are invented (``example.com`` addresses, 555 phone numbers, made-up
 names). Nothing here is derived from real case data.
 """
+
 from __future__ import annotations
 
 import json

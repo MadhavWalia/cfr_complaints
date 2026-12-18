@@ -276,13 +276,13 @@ class ReleaseManifest(Contract):
         return self
 
     @classmethod
-    def build(cls, **body: Any) -> "ReleaseManifest":
+    def build(cls, **body: Any) -> ReleaseManifest:
         """Construct a manifest, computing its checksum from the validated content."""
         draft = cls.model_validate({**body, "checksum": "0" * 64}, context={_UNCHECKED: True})
         return cls(**body, checksum=canonical_hash(draft._checksum_body()))
 
     @model_validator(mode="after")
-    def _checksum_matches(self, info: ValidationInfo) -> "ReleaseManifest":
+    def _checksum_matches(self, info: ValidationInfo) -> ReleaseManifest:
         if info.context and info.context.get(_UNCHECKED):
             return self
         if self.checksum != canonical_hash(self._checksum_body()):

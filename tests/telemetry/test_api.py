@@ -25,7 +25,6 @@ from cfr_v2.telemetry import (
     telemetry,
 )
 
-
 # --- accessors ---------------------------------------------------------------
 
 
@@ -39,9 +38,7 @@ def test_telemetry_returns_state():
 def test_current_span_context_handles_errors(monkeypatch):
     from cfr_v2.telemetry import api
 
-    monkeypatch.setattr(
-        api.trace, "get_current_span", MagicMock(side_effect=RuntimeError)
-    )
+    monkeypatch.setattr(api.trace, "get_current_span", MagicMock(side_effect=RuntimeError))
     assert api._current_span_context() is None
 
 
@@ -107,9 +104,8 @@ def test_span_drops_attributes_outside_the_allowlist(spans, caplog):
 
 
 def test_span_sets_error_status_and_reraises_without_the_message(spans):
-    with pytest.raises(ValueError, match="boom"):
-        with span("op", stage="s"):
-            raise ValueError("boom: transcript text")
+    with pytest.raises(ValueError, match="boom"), span("op", stage="s"):
+        raise ValueError("boom: transcript text")
     (recorded,) = spans.get_finished_spans()
     assert recorded.status.status_code is StatusCode.ERROR
     assert recorded.status.description == "ValueError"
@@ -180,9 +176,7 @@ def test_elf_headers_delegates_when_enabled(monkeypatch):
 
 def test_elf_headers_falls_back_on_error(monkeypatch):
     _state.enabled = True
-    monkeypatch.setattr(
-        "ee_logging.tracing.get_elf_headers", MagicMock(side_effect=RuntimeError)
-    )
+    monkeypatch.setattr("ee_logging.tracing.get_elf_headers", MagicMock(side_effect=RuntimeError))
     assert elf_headers({"x": "1"}) == {"x": "1"}
 
 
@@ -211,9 +205,8 @@ def test_record_llm_call_success_records_metrics():
 
 def test_record_llm_call_error_records_error_and_reraises():
     inst = _enable_with_instruments()
-    with pytest.raises(RuntimeError):
-        with record_llm_call("gpt-5"):
-            raise RuntimeError("x")
+    with pytest.raises(RuntimeError), record_llm_call("gpt-5"):
+        raise RuntimeError("x")
     inst.error_counter.add.assert_called_once()
 
 

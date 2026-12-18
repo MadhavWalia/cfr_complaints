@@ -1,5 +1,6 @@
 """LDR-0002 criteria re-run on the in-house runner (LDR-0011): happy path, idempotent
 submit, failure handling, checkpoints, retries and lane isolation."""
+
 from __future__ import annotations
 
 import threading
@@ -28,7 +29,11 @@ def test_case_reaches_plan_ready_with_one_commit_per_stage(running):
     assert handle.get_result() == FINAL_STATE
     with running.db.transaction() as s:
         repo = CaseStateRepository(s)
-        assert repo.state_history(record.case_run_id) == ["ADMITTED", *dict.fromkeys(st.state for st in STAGES), FINAL_STATE]  # one entry per coarse state
+        assert repo.state_history(record.case_run_id) == [
+            "ADMITTED",
+            *dict.fromkeys(st.state for st in STAGES),
+            FINAL_STATE,
+        ]  # one entry per coarse state
         assert sorted(repo.committed_tasks(record.case_run_id)) == sorted(st.logical_task_id for st in STAGES)
     assert _job(running, record.case_run_id) == ("SUCCEEDED", 1, None)
 
@@ -176,10 +181,14 @@ def test_unfinished_job_is_released_at_shutdown(runtime_settings, store):
         assert started.wait(timeout=10)
         db = rt.db
         with db.transaction() as tx:
-            assert tx.scalar("SELECT lease_owner FROM workflow_job WHERE case_run_id = %(r)s", {"r": record.case_run_id})
+            assert tx.scalar(
+                "SELECT lease_owner FROM workflow_job WHERE case_run_id = %(r)s", {"r": record.case_run_id}
+            )
         rt.runner.stop(timeout=0)
         with db.transaction() as tx:
-            row = tx.one("SELECT status, lease_owner FROM workflow_job WHERE case_run_id = %(r)s", {"r": record.case_run_id})
+            row = tx.one(
+                "SELECT status, lease_owner FROM workflow_job WHERE case_run_id = %(r)s", {"r": record.case_run_id}
+            )
         assert row == ("QUEUED", None)  # immediately claimable by another process
     finally:
         release.set()
@@ -205,10 +214,12 @@ def test_saturated_batch_lane_does_not_block_realtime(runtime_settings, store):
     handlers["c02.pass1"] = slow_for_batch
     rt = start_runtime(settings, store, handlers=handlers)
     try:
-        batch_ids = [submit(make_request(f"batch-{i}"), release_manifest_ref="spike@0")[0].case_run_id for i in range(8)]
+        batch_ids = [
+            submit(make_request(f"batch-{i}"), release_manifest_ref="spike@0")[0].case_run_id for i in range(8)
+        ]
         time.sleep(0.5)  # let the two batch slots fill up
         start = time.monotonic()
-        rt_record, rt_handle = submit(make_request("rt-1", lane=Lane.REALTIME), release_manifest_ref="spike@0")
+        _, rt_handle = submit(make_request("rt-1", lane=Lane.REALTIME), release_manifest_ref="spike@0")
         assert rt_handle.get_result() == FINAL_STATE
         realtime_latency = time.monotonic() - start
         with rt.db.transaction() as s:
