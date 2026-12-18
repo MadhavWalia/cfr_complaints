@@ -40,6 +40,7 @@ from typing import Any, Protocol
 
 _CHUNK_OF = re.compile(r"([a-z]-[0-9a-f]{16})-chunk-\d+")
 SECTION_SEPARATOR = "\n\n<<cfr:section>>\n\n"
+MAX_SECTION_CHARS = 6000  # about 1,500 tokens: one passage. Longer sections are cut when they are read
 CHUNK_TOKENS = 2048  # above almost every passage, so a passage stays one chunk
 # A passage over CHUNK_TOKENS (dense tables tokenize at under 3 characters a token) is cut by LightRAG
 # into windows of CHUNK_TOKENS that share this many tokens, so no sentence is lost at a cut. Passages

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from cfr_v2.procedures.extract import MAX_SECTION_CHARS
+from cfr_v2.stores.sections import MAX_SECTION_CHARS
 
 EXCLUDED_TITLES = frozenset({"revision history", "related links"})
 READER_VERSION = "chc-articles-1"

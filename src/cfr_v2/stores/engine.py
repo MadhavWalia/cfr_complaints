@@ -1,12 +1,14 @@
-"""LightRAG behind ``procedure.search`` (LDR-0019), on a store in Postgres (LDR-0049).
+"""LightRAG on a store in Postgres (LDR-0019, LDR-0049), for every kind of store (LDR-0058).
 
-Knowledge graph and vectors, in ``mix`` mode, over the redacted sections of a snapshot's current
-procedures: a LightRAG document per procedure, a chunk per section (``cfr_v2.stores.build``). A hit
-goes back to its section, pages and dates through ``SectionMatcher``, as LightRAG keeps none of them.
+A store is a LightRAG document per procedure or article, a chunk per section. ``open_store_rag`` opens
+its workspace; ``build`` fills it, and ``LightRagSearch`` searches it, knowledge graph and vectors in
+``mix`` mode. A hit goes back to its section through ``SectionMatcher``, as LightRAG keeps none of its
+pages, dates or URL. What a hit looks like is each kind's own: ``procedures.store_search`` and
+``chc.store_search``.
 
 Every model call goes through our gateway clients (``GatewayLlm``, ``_embedding_func``).
-``open_store_rag`` opens a store's workspace; building and appending are ``cfr_v2.stores.build``'s.
-``lightrag-hku`` is an optional dependency, imported only here.
+``lightrag-hku`` is an optional dependency, imported only here and in ``build``. Nothing the console
+loads for a page may import this module: it brings numpy and the model clients.
 """
 
 from __future__ import annotations
@@ -25,19 +27,14 @@ from typing import Any
 
 import numpy as np
 
-from cfr_v2.contracts import (
-    ProcedureHit,
-    ProcedureSearchRequest,
-    ProcedureSearchResult,
-)
 from cfr_v2.llm import EmbeddingClient, ModelBlockedError, ModelClient, ModelRequest, UnredactedPayloadError
 from cfr_v2.llm.client import ChatTurn
 from cfr_v2.llm.embeddings import EmbeddingSettings, embed_allowing_blocks
-from cfr_v2.stores import STORAGES, StoreRecord, export_lightrag_environment
 from cfr_v2.telemetry import get_logger, record_stage, set_attributes, span
 
-from .search import Passage
+from .records import StoreRecord
 from .sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS, SectionMatcher
+from .settings import STORAGES, export_lightrag_environment
 
 logger = get_logger(__name__)
 
@@ -386,7 +383,7 @@ async def _stop_workers(rag: Any) -> None:
 
 
 @dataclass
-class _Progress:
+class Progress:
     processed: int
     failed: dict[str, str]  # passage id -> reason
     queued: int
@@ -419,7 +416,7 @@ def _duration(seconds: float) -> str:
     return f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes}m"
 
 
-async def _progress(rag: Any, ids: set[str]) -> _Progress:
+async def progress(rag: Any, ids: set[str]) -> Progress:
     """Ours only: LightRAG also keeps a FAILED row for each duplicate insert, under its own id."""
     from lightrag.base import DocStatus
 
@@ -435,10 +432,10 @@ async def _progress(rag: Any, ids: set[str]) -> _Progress:
             reasons[doc_id] = _reason(row.error_msg)
         else:
             queued += 1
-    return _Progress(processed, reasons, queued)
+    return Progress(processed, reasons, queued)
 
 
-async def _clear_failed(rag: Any) -> int:
+async def clear_failed(rag: Any) -> int:
     """LightRAG never retries a failed document by itself, and a second insert is a duplicate."""
     from lightrag.base import DocStatus
 
@@ -452,7 +449,7 @@ async def _clear_failed(rag: Any) -> int:
     return cleared
 
 
-def query_texts(request: ProcedureSearchRequest) -> list[str]:
+def query_texts(request: Any) -> list[str]:
     """What LightRAG embeds for a ``mix`` query with its keywords given: the query, then each list
     joined as it joins them (``", "``, ``kg_query``). A difference costs a call, not a result."""
     texts = [request.query]
@@ -556,32 +553,3 @@ class LightRagSearch:
             return list(await asyncio.gather(*(self.search(r) for r in requests)))
         finally:
             _QUERY_VECTORS.reset(token)
-
-
-class LightRagProcedureSearch(LightRagSearch):
-    def __init__(self, rag: Any, procedures_ref: str, passages: Sequence[Passage], llm: GatewayLlm) -> None:
-        super().__init__(rag, passages, llm)
-        self.procedures_ref = procedures_ref
-
-    async def search(self, request: ProcedureSearchRequest) -> ProcedureSearchResult:
-        return await super().search(request)
-
-    def _hit(self, passage: Passage, rank: int) -> ProcedureHit:
-        document, section = passage.document, passage.section
-        return ProcedureHit(
-            procedure_name=document.name,
-            file_name=document.file_name,
-            source_sha256=document.source_sha256,
-            annual_review_date=document.annual_review_date,
-            monthly_revision_date=document.monthly_revision_date,
-            section_index=section.index,
-            section_title=section.title,
-            part=section.part,
-            page_start=section.page_start,
-            page_end=section.page_end,
-            text=section.text,
-            rank=rank,
-        )
-
-    def _result(self, *, blocked: bool, hits: tuple[ProcedureHit, ...]) -> ProcedureSearchResult:
-        return ProcedureSearchResult(procedures_ref=self.procedures_ref, blocked=blocked, hits=hits)

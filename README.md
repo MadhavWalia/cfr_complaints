@@ -26,7 +26,8 @@ src/cfr_v2/
   intake/       C01 BigQuery case source, normalization, admission
   understanding/ C02 (DSPy): Pass 1 allegations, requests, agent statements; Pass 2 claims, accounts, evidence needs
   selection/    C03 (DSPy): the customer's main complaint (primary claim), bound to the claim-set hash
-  procedures/   Operating procedure PDFs: inspect, extract, redact, snapshot; LightRAG store and procedure.search
+  stores/       the LightRAG stores in Postgres: engine, build, append, checks; procedures and CHC build on it
+  procedures/   Operating procedure PDFs: inspect, extract, redact, snapshot; procedure.search over their store
   routing/      C04 (DSPy): one vertical per claim from LightRAG sections and the vertical definitions
   optimize/     prompt optimization with DSPy against gold sets (GEPA, MIPROv2, COPRO); patches to review
   console/      the CFR console: a localhost website that runs every command below as a job (LDR-0023)

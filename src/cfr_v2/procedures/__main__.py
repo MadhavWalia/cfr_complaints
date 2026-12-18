@@ -30,9 +30,9 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from cfr_v2.contracts import ProcedureDocument, ProcedureStatus
+from cfr_v2.stores.sections import MAX_SECTION_CHARS
 
 from .corpus import SnapshotResult, build_snapshot, load_snapshot
-from .extract import MAX_SECTION_CHARS
 from .inspect import FRONT_LABELS, DocumentReport, inspect_pdf
 from .sources import (
     ChosenPdfSource,
@@ -352,11 +352,11 @@ def print_hits(result, *, show_text: bool) -> None:
 def run_search(args: argparse.Namespace) -> int:
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import model_loop
+    from cfr_v2.procedures.store_search import open_procedure_search
     from cfr_v2.state import Database
     from cfr_v2.stores import stores_url
-    from cfr_v2.stores.procedures import ProcedureStoreError, open_procedure_search
-
-    from .lightrag_engine import StoreMismatchError
+    from cfr_v2.stores.engine import StoreMismatchError
+    from cfr_v2.stores.opening import ProcedureStoreError
 
     request = ProcedureSearchRequest(query=_masker().mask(args.query), limit=args.limit, redacted=True)
     url = stores_url()

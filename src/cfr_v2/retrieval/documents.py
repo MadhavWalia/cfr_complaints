@@ -188,12 +188,13 @@ def document_adapters(
 ) -> dict[str, DocumentSearchAdapter]:
     """The connected document services' adapters, by service id. ``db`` is the stores database's pool,
     closed by the caller."""
-    from cfr_v2.stores.procedures import open_chc_search, open_procedure_search
+    from cfr_v2.chc.store_search import open_chc_search
+    from cfr_v2.procedures.store_search import open_procedure_search
 
     def opener(open_store: Any) -> OpenSearch:
         async def open_search(snapshot: str, stack: AsyncExitStack) -> Any:
-            from cfr_v2.procedures.lightrag_engine import StoreMismatchError
-            from cfr_v2.stores.procedures import ProcedureStoreError, StoresUnreachableError
+            from cfr_v2.stores.engine import StoreMismatchError
+            from cfr_v2.stores.opening import ProcedureStoreError, StoresUnreachableError
 
             try:
                 return await open_store(

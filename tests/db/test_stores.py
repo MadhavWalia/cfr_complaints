@@ -160,9 +160,10 @@ def test_a_store_of_a_document_per_procedure_finds_sections(lightrag_on):
     (inserted split on a separator only), searched through procedure.search; hits name sections."""
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch, open_store_rag
     from cfr_v2.procedures.search import procedure_id
-    from cfr_v2.procedures.sections import SECTION_SEPARATOR
+    from cfr_v2.procedures.store_search import LightRagProcedureSearch
+    from cfr_v2.stores.engine import GatewayLlm, open_store_rag
+    from cfr_v2.stores.sections import SECTION_SEPARATOR
     from tests.unit.procedures.test_lightrag import REF, _extraction, _passages
 
     passages, embedder = _passages(), FakeEmbeddingClient()
@@ -209,7 +210,7 @@ def test_a_store_of_a_document_per_procedure_finds_sections(lightrag_on):
 
 def test_a_store_embedded_with_another_model_is_refused(stores_db):
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, StoreMismatchError, open_store_rag
+    from cfr_v2.stores.engine import GatewayLlm, StoreMismatchError, open_store_rag
 
     async def run():
         async with open_store_rag(_record(), stores_db, FakeEmbeddingClient(), GatewayLlm(FakeModelClient())):
@@ -225,10 +226,11 @@ def test_a_store_is_copied_as_it_is_from_ailn(lightrag_on):
     ``ailn.store`` and a LightRAG store in workspace ``chc``."""
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, LightRagProcedureSearch, open_store_rag
     from cfr_v2.procedures.search import procedure_id
-    from cfr_v2.procedures.sections import SECTION_SEPARATOR
+    from cfr_v2.procedures.store_search import LightRagProcedureSearch
     from cfr_v2.stores.copy import CopyRefusedError, copy_from_ailn
+    from cfr_v2.stores.engine import GatewayLlm, open_store_rag
+    from cfr_v2.stores.sections import SECTION_SEPARATOR
     from tests.unit.procedures.test_lightrag import REF, _extraction, _passages
 
     passages, embedder = _passages(), FakeEmbeddingClient()
@@ -451,7 +453,7 @@ def test_procedures_search_reads_the_snapshots_store_in_postgres(lightrag_on, mo
     assert "Collections.pdf / Late fees" in printed and "How late fees" in printed
     assert cli.main(["search", "sha256:" + "e" * 64, "late fees"]) == 2  # no store: refused, no model call
     assert "no store cfr_procedures_eeeeeeeeeeee" in capsys.readouterr().err
-    monkeypatch.setenv("CFR_STORES_DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/cfr_stores")
+    monkeypatch.setenv("CFR_STORES_DATABASE_URL", "postgresql://nobody:x@127.0.0.1:1/cfr_stores?connect_timeout=2")
     assert cli.main(["search", ref, "late fees"]) == 2
     err = capsys.readouterr().err
     assert "can't read the stores database" in err and ":x@" not in err
@@ -468,7 +470,7 @@ def test_a_snapshots_store_is_built_a_document_per_procedure_and_resumes(lightra
     from cfr_v2.procedures import corpus_passages
     from cfr_v2.procedures.search import procedure_id
     from cfr_v2.stores.build import BuildRefusedError, build_store
-    from cfr_v2.stores.procedures import check_snapshot
+    from cfr_v2.stores.opening import check_snapshot
     from tests.unit.procedures.test_lightrag import _extraction
     from tests.unit.procedures.test_search import _corpus, _snapshot
 
@@ -511,8 +513,9 @@ def test_a_later_snapshot_is_appended_to_a_copy_changing_only_the_difference(lig
     from cfr_v2.contracts import ProcedureSearchRequest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
     from cfr_v2.procedures import corpus_passages
+    from cfr_v2.procedures.store_search import open_procedure_search
     from cfr_v2.stores.build import append_store, build_store, plan_store_append
-    from cfr_v2.stores.procedures import check_snapshot, open_procedure_search
+    from cfr_v2.stores.opening import check_snapshot
     from tests.unit.procedures.test_lightrag import _extraction
     from tests.unit.procedures.test_search import _corpus, _document, _snapshot
 
@@ -781,12 +784,13 @@ def test_a_chc_snapshots_store_is_built_searched_appended_and_pinned_by_its_snap
 
     from cfr_v2.artifacts import InMemoryArtifactStore
     from cfr_v2.chc.search import article_id, chc_passages
+    from cfr_v2.chc.store_search import open_chc_search
     from cfr_v2.contracts import ChcSearchRequest, ReleaseManifest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
     from cfr_v2.stores import chc_store_name
     from cfr_v2.stores.build import append_store, build_store, plan_store_append
     from cfr_v2.stores.manage import StorePinnedError, delete_store, pinned_by
-    from cfr_v2.stores.procedures import ProcedureStoreError, check_snapshot, open_chc_search
+    from cfr_v2.stores.opening import ProcedureStoreError, check_snapshot
     from tests.unit.procedures.test_lightrag import _extraction
 
     artifacts, embedder = InMemoryArtifactStore(max_bytes=10**8), FakeEmbeddingClient()
@@ -862,11 +866,11 @@ def test_a_chc_section_over_the_chunk_limit_is_cut_into_overlapping_windows_and_
     window goes back to the section."""
     from cfr_v2.artifacts import InMemoryArtifactStore
     from cfr_v2.chc.search import article_id, chc_passages
+    from cfr_v2.chc.store_search import open_chc_search
     from cfr_v2.contracts import ChcSearchRequest
     from cfr_v2.llm import FakeEmbeddingClient, FakeModelClient
-    from cfr_v2.procedures.sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS
     from cfr_v2.stores.build import build_store
-    from cfr_v2.stores.procedures import open_chc_search
+    from cfr_v2.stores.sections import CHUNK_OVERLAP_TOKENS, CHUNK_TOKENS
     from tests.unit.procedures.test_lightrag import _extraction
 
     codes = " ".join(f"{chr(65 + i % 26)}{chr(65 + (i // 26) % 26)}{i % 10}" for i in range(1800))

@@ -218,8 +218,9 @@ def store_opener(artifacts: ArtifactStore, url: str, embedder: Any, client: Any)
     db = Database(url, max_connections=2)
 
     async def open_search(procedures_ref: str, stack: AsyncExitStack) -> Any:
-        from cfr_v2.procedures.lightrag_engine import StoreMismatchError
-        from cfr_v2.stores.procedures import ProcedureStoreError, open_procedure_search
+        from cfr_v2.procedures.store_search import open_procedure_search
+        from cfr_v2.stores.engine import StoreMismatchError
+        from cfr_v2.stores.opening import ProcedureStoreError
 
         try:
             return await open_procedure_search(

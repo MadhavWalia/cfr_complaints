@@ -28,6 +28,7 @@ from cfr_v2.llm import EmbeddingClient, ModelClient
 from cfr_v2.state import Database
 from cfr_v2.telemetry import get_logger
 
+from .engine import GatewayLlm, open_store_rag
 from .records import StoreKind, StoreRecord, StoreRecords, StoreState, check_name, store_fingerprint
 
 logger = get_logger(__name__)
@@ -113,8 +114,6 @@ async def copy_from_ailn(
 ) -> CopyReport:
     """Copy AILN's ``workspace`` into the store ``target`` in the stores database at ``url``."""
     import time
-
-    from cfr_v2.procedures.lightrag_engine import GatewayLlm, open_store_rag
 
     started = time.monotonic()
     check_name(target)

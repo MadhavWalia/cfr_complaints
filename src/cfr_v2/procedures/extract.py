@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 
+from cfr_v2.stores.sections import MAX_SECTION_CHARS
+
 from .inspect import (
     FRONT_LABELS,
     FRONT_PAGES,
@@ -36,7 +38,6 @@ from .inspect import (
 )
 
 EXTRACTOR_VERSION = "pdf-sections-2"
-MAX_SECTION_CHARS = 6000  # about 1,500 tokens: one passage for retrieval
 MIN_SECTION_CHARS = 200  # with font headings only: shorter ones join the next section
 MARGIN_SHARE = 0.12  # of the page height, at top and bottom
 DATE_WINDOW_CHARS = 160  # how far after a label its date can be

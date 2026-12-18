@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from cfr_v2.evaluation.source import Reader
-from cfr_v2.procedures.lightrag_engine import LightRagProcedureSearch
+from cfr_v2.procedures.store_search import LightRagProcedureSearch
 from tests.unit.evaluation.fakes import FakeReader
 
 ROOT = Path(__file__).resolve().parents[2]

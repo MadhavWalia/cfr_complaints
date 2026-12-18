@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from cfr_v2.procedures.extract import MAX_SECTION_CHARS
+from cfr_v2.stores.sections import MAX_SECTION_CHARS
 
 from .articles import Article, NotAnArticleError
 

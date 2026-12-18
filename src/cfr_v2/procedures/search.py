@@ -1,7 +1,7 @@
 """``procedure.search`` (LDR-0019): the capability, and the passages it searches.
 
 ``ProcedureSearch`` is the capability; LightRAG, in ``mix`` mode, is the engine behind it
-(``lightrag_engine.LightRagProcedureSearch``). A passage is one section of a CURRENT procedure in a
+(``store_search.LightRagProcedureSearch``). A passage is one section of a CURRENT procedure in a
 snapshot: superseded versions are never searched.
 
 Each passage carries its procedure name and section title, because some procedures share their

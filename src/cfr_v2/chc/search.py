@@ -1,10 +1,8 @@
-"""Searching a CHC snapshot's store (LDR-0050): its passages, and the search that names a hit's
-article, section and URL.
+"""What a CHC snapshot's store holds (LDR-0050): the snapshot's passages. ``store_search`` searches them.
 
 An article is one document in the store, ``a-<first 16 hex of sha256(its key)>``, stored with its
 key (the URL, else its path) as ``file_path``; each section (or part of one) is one chunk, whose
-text is the passage's text. The search and the matching of a chunk back to its section are the
-procedures' (``LightRagSearch``, ``SectionMatcher``); LightRAG itself is imported only when a store opens.
+text is the passage's text.
 """
 
 from __future__ import annotations
@@ -13,10 +11,8 @@ import hashlib
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
 
-from cfr_v2.contracts import ChcArticle, ChcHit, ChcSearchRequest, ChcSearchResult, ChcSection
-from cfr_v2.procedures.lightrag_engine import LightRagSearch
+from cfr_v2.contracts import ChcArticle, ChcSection
 
 from .snapshot import load_article, load_chc_snapshot
 
@@ -60,34 +56,3 @@ def chc_passages(store, ref: str) -> list[ChcPassage]:
     with ThreadPoolExecutor(READERS) as readers:  # thousands of small reads, each mostly waiting
         articles = list(readers.map(lambda e: load_article(store, e.article_ref), snapshot.entries))
     return article_passages(articles)
-
-
-class LightRagChcSearch(LightRagSearch):
-    def __init__(self, rag: Any, chc_ref: str, passages: Sequence[ChcPassage], llm: Any) -> None:
-        super().__init__(rag, passages, llm)
-        self.chc_ref = chc_ref
-
-    async def search(self, request: ChcSearchRequest) -> ChcSearchResult:
-        return await super().search(request)
-
-    def _hit(self, passage: ChcPassage, rank: int) -> ChcHit:
-        return chc_hit(passage, rank)
-
-    def _result(self, *, blocked: bool, hits: tuple[ChcHit, ...]) -> ChcSearchResult:
-        return ChcSearchResult(chc_ref=self.chc_ref, blocked=blocked, hits=hits)
-
-
-def chc_hit(passage: ChcPassage, rank: int) -> ChcHit:
-    article, section = passage.article, passage.section
-    return ChcHit(
-        article_key=article.key,
-        article_title=article.title,
-        url=article.url,
-        category=article.category,
-        source_sha256=article.source_sha256,
-        section_index=section.index,
-        section_title=section.title,
-        part=section.part,
-        text=section.text,
-        rank=rank,
-    )

@@ -10,13 +10,14 @@ import json
 import pytest
 
 from cfr_v2.artifacts import InMemoryArtifactStore
-from cfr_v2.chc.search import ChcPassage, LightRagChcSearch, article_id, article_passages, chc_passages
+from cfr_v2.chc.search import ChcPassage, article_id, article_passages, chc_passages
 from cfr_v2.chc.snapshot import FolderArticles, build_chc_snapshot
+from cfr_v2.chc.store_search import LightRagChcSearch
 from cfr_v2.contracts import ChcArticle, ChcSearchRequest, ChcSection
 from cfr_v2.llm import FakeModelClient
-from cfr_v2.procedures.lightrag_engine import GatewayLlm
-from cfr_v2.procedures.sections import Match, SectionMatcher
 from cfr_v2.redaction.fakes import RegexMasker
+from cfr_v2.stores.engine import GatewayLlm
+from cfr_v2.stores.sections import Match, SectionMatcher
 
 pytest.importorskip("lightrag")
 

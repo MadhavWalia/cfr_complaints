@@ -257,10 +257,10 @@ def run_build_command(args: argparse.Namespace, url: str) -> int:
 
     from cfr_v2.artifacts import S3ArtifactStore, S3Settings
     from cfr_v2.llm import EmbeddingSettings, GatewayEmbeddingClient, GatewayModelClient, model_loop
-    from cfr_v2.procedures.lightrag_engine import build_embedding_settings
 
     from .build import BuildRefusedError, append_store, build_store, plan_store_append
-    from .procedures import ProcedureStoreError
+    from .engine import build_embedding_settings
+    from .opening import ProcedureStoreError
 
     artifacts = S3ArtifactStore(S3Settings.from_env())
     kind, passages = snapshot_passages(artifacts, args.snapshot)
