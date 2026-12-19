@@ -156,9 +156,8 @@ def test_formats():
 def test_a_form_starts_a_real_job_whose_log_streams_and_whose_output_downloads(tmp_path, monkeypatch):
     """The intake query: a real pipeline command that needs no database."""
     root = __import__("pathlib").Path(__file__).resolve().parents[3]
-    settings = ConsoleSettings(
-        repo_root=root, workspace=tmp_path, env=dict(os.environ) | {"CFR_RELEASE_ID": "cfr-v2-phase-e"}
-    )
+    made_up = {"CFR_RELEASE_ID": "cfr-v2-phase-e", "CFR_INTAKE_SQL_DIR": "tests/unit/intake/sql"}  # LDR-0059
+    settings = ConsoleSettings(repo_root=root, workspace=tmp_path, env=dict(os.environ) | made_up)
     app = create_app(settings)
     client = TestClient(app, base_url="http://127.0.0.1:8765")
 

@@ -7,6 +7,8 @@ from pathlib import Path
 
 from cfr_v2.registry import DEFAULT_REGISTRY_DIR
 
+from .source import DEFAULT_SQL_DIR
+
 
 @dataclass(frozen=True)
 class IntakeSettings:
@@ -17,6 +19,8 @@ class IntakeSettings:
     max_workers: int = 8
     # Fetch the LUMI baseline in the case query's BigQuery job (LDR-0014).
     baseline: bool = True
+    # The case and baseline queries, kept outside the repository (LDR-0059).
+    sql_dir: Path = DEFAULT_SQL_DIR
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> IntakeSettings:
@@ -27,4 +31,5 @@ class IntakeSettings:
             toxic_words_file=Path(toxic) if toxic else None,
             max_workers=int(env.get("CFR_INTAKE_MAX_WORKERS", cls.max_workers)),
             baseline=env.get("CFR_INTAKE_BASELINE", "1").lower() not in ("0", "false", "no"),
+            sql_dir=Path(env.get("CFR_INTAKE_SQL_DIR") or cls.sql_dir),
         )

@@ -11,6 +11,7 @@ import os
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
 from cfr_v2.telemetry import get_logger, span
@@ -54,7 +55,7 @@ def make_client(settings: BigQuerySettings) -> Any:
 
 
 class BigQueryCaseSource:
-    """Runs the packaged case query for a resolution-date window, or for a list of case
+    """Runs the case query for a resolution-date window, or for a list of case
     numbers (``case_nos``: the same query, selecting by number instead of date).
 
     With ``with_baseline`` (the default, LDR-0014) the LUMI baseline comes from the same
@@ -69,6 +70,7 @@ class BigQueryCaseSource:
         sql: str | None = None,
         with_baseline: bool = True,
         case_nos: Sequence[str] | None = None,
+        sql_dir: Path | None = None,
     ) -> None:
         if client is None and settings is None:
             raise ValueError("BigQueryCaseSource needs settings or a client")
@@ -76,7 +78,9 @@ class BigQueryCaseSource:
         self._client = client
         self.with_baseline = with_baseline
         self.case_nos = None if case_nos is None else list(case_nos)
-        self.sql = sql or case_query_sql(with_baseline=with_baseline, by_case_no=self.case_nos is not None)
+        self.sql = sql or case_query_sql(
+            with_baseline=with_baseline, by_case_no=self.case_nos is not None, directory=sql_dir
+        )
 
     @property
     def client(self) -> Any:

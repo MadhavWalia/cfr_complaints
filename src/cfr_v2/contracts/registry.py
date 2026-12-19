@@ -56,22 +56,6 @@ class CapabilityDescriptor(Contract):
 SOURCE_TYPE_ID_PATTERN = r"^[a-z][a-z0-9_]*$"
 
 
-class BackendStatus(StrEnum):
-    AVAILABLE = "available"  # the source exists and can be queried
-    PLANNED = "planned"  # agreed, not yet connected
-    NONE = "none"  # no known source yet; the need is still recorded
-
-
-class EvidenceBackend(Contract):
-    """Where evidence of one source type lives. Not model-visible; C05/C07 configuration later."""
-
-    system: str = Field(min_length=1)  # e.g. "LUMI (BigQuery)", "procedure documents", "unknown"
-    dataset: str | None = None  # table or index name; never a query
-    status: BackendStatus
-    owner: str | None = None
-    notes: str | None = None
-
-
 class EvidenceSourceType(Contract):
     """One kind of evidence Pass 2 can ask for. ``id``, ``description`` and ``examples`` reach the model."""
 
@@ -80,7 +64,6 @@ class EvidenceSourceType(Contract):
     examples: tuple[str, ...] = ()
     deprecated: bool = False
     replaced_by: str | None = None
-    backends: tuple[EvidenceBackend, ...] = Field(min_length=1)  # a "none" row makes a gap visible
 
     @model_validator(mode="after")
     def _replacement_only_when_deprecated(self) -> EvidenceSourceType:
@@ -90,10 +73,11 @@ class EvidenceSourceType(Contract):
 
 
 class EvidenceSourceTaxonomy(Contract):
-    """The evidence source types and their backend mapping (P4 registry, ``registry/evidence_sources``).
+    """The evidence source types (P4 registry, ``registry/evidence_sources``).
 
     The model-facing part (ids, descriptions, examples, deprecations) is fixed per version:
-    ``taxonomy_hash`` covers it and claim sets record it. Backends can change within a version.
+    ``taxonomy_hash`` covers it and claim sets record it. Where each type's evidence lives is kept
+    outside the repository, which is public (LDR-0059).
     """
 
     version: str = Field(min_length=1)

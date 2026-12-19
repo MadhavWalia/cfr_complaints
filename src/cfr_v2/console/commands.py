@@ -1426,7 +1426,7 @@ CATALOGUE: tuple[Command, ...] = (
         id="procedures.sources_import",
         area="releases",
         title="Import evidence sources",
-        effect="Applies an edited workbook's backends, proposals and change log to its version in registry/. "
+        effect="Adds an edited workbook's proposals and change log to its version's in registry/. "
         "That changes files in the repository: review them with git diff, then commit.",
         module="cfr_v2.registry.evidence_sources",
         fields=(Field("workbook", "Workbook", "file", required=True, accept=".xlsx"),),

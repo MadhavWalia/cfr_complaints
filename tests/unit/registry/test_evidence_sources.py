@@ -1,4 +1,4 @@
-"""Evidence source taxonomy: registry YAML, lint, and the business workbook (backends, proposals, changes)."""
+"""Evidence source taxonomy: registry YAML, lint, and the business workbook (proposals, changes)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 import yaml
 from openpyxl import load_workbook
 
-from cfr_v2.contracts import BackendStatus, EvidenceSourceTaxonomy
+from cfr_v2.contracts import EvidenceSourceTaxonomy
 from cfr_v2.registry.evidence_sources import (
     DEFAULT_VERSION,
     EvidenceSourceError,
@@ -18,8 +18,8 @@ from cfr_v2.registry.evidence_sources import (
     lint,
     load_taxonomy,
     main,
+    path_for,
     requests_path_for,
-    save,
     to_workbook,
 )
 
@@ -39,14 +39,6 @@ def book(registry, tmp_path):
     return path
 
 
-def _set(book: Path, sheet: str, row: int, column: str, value) -> None:
-    wb = load_workbook(book)
-    ws = wb[sheet]
-    header = [c.value for c in ws[1]]
-    ws.cell(row=row, column=header.index(column) + 1, value=value)
-    wb.save(book)
-
-
 def _append(book: Path, sheet: str, values: list) -> None:
     wb = load_workbook(book)
     wb[sheet].append(values)
@@ -60,23 +52,43 @@ def test_every_version_in_the_repo_loads_and_passes_lint():
     assert {"transactions", "procedure", "other"} <= {t.id for t in taxonomy.active()}
 
 
-def test_unchanged_workbook_imports_as_a_no_op(registry, book):
-    before = load_taxonomy(DEFAULT_VERSION, registry)
+def test_importing_a_workbook_never_changes_the_source_types(registry, book):
+    before = path_for(DEFAULT_VERSION, registry).read_bytes()
     report = import_workbook(book, registry)
-    assert (report.added, report.removed, report.changed) == ([], [], [])
-    assert load_taxonomy(DEFAULT_VERSION, registry) == before
+    assert (report.new_proposals, report.new_changes) == (0, 0)
+    assert path_for(DEFAULT_VERSION, registry).read_bytes() == before
 
 
-def test_backend_edits_are_applied_and_reported(registry, book):
-    _set(book, "backends", 2, "owner", "Payments data team")  # first row: transactions
-    _append(book, "backends", ["fees_and_interest", "LUMI (BigQuery)", "axp-lumi.dw.example_fees", "planned", "", ""])
-    report = import_workbook(book, registry)
-    assert report.added == ["fees_and_interest: LUMI (BigQuery) axp-lumi.dw.example_fees [planned]"]
-    assert len(report.changed) == 1 and report.removed == []
-    taxonomy = load_taxonomy(DEFAULT_VERSION, registry)
-    fees = next(t for t in taxonomy.source_types if t.id == "fees_and_interest")
-    assert {b.status for b in fees.backends} == {BackendStatus.NONE, BackendStatus.PLANNED}
-    assert taxonomy.source_types[0].backends[0].owner == "Payments data team"
+def test_a_workbook_that_still_lists_tables_is_refused(registry, book):
+    """One exported before LDR-0059: its edits would be lost without a word."""
+    wb = load_workbook(book)
+    wb.create_sheet("backends")
+    wb.save(book)
+    with pytest.raises(EvidenceSourceError, match="older version"):
+        import_workbook(book, registry)
+
+
+@pytest.mark.parametrize("sheet", ["proposals", "changes"])
+def test_a_row_that_names_an_internal_table_is_refused_without_repeating_it(registry, book, sheet):
+    table = "axp" + "-example.sample.SECRET"
+    row = {
+        "proposals": ["new source type", "", f"Use {table}", "", "AB", "", ""],
+        "changes": [dt.date(2026, 11, 3), "AB", f"Moved to {table}", ""],
+    }[sheet]
+    _append(book, sheet, row)
+    with pytest.raises(EvidenceSourceError, match=f"{sheet} row 2") as refused:
+        import_workbook(book, registry)
+    assert "SECRET" not in str(refused.value)
+    assert not requests_path_for(DEFAULT_VERSION, registry).exists()
+
+
+def test_a_version_that_names_where_evidence_lives_is_refused(registry):
+    path = path_for(DEFAULT_VERSION, registry)
+    body = yaml.safe_load(path.read_text())
+    body["source_types"][0]["backends"] = [{"system": "x", "status": "none"}]
+    path.write_text(yaml.safe_dump(body))
+    with pytest.raises(EvidenceSourceError, match="backends"):
+        load_taxonomy(DEFAULT_VERSION, registry)
 
 
 def test_edit_to_the_locked_source_types_sheet_is_refused(registry, book):
@@ -85,32 +97,6 @@ def test_edit_to_the_locked_source_types_sheet_is_refused(registry, book):
     wb["source_types"]["B2"] = "Changed wording"
     wb.save(book)
     with pytest.raises(EvidenceSourceError, match="proposals sheet"):
-        import_workbook(book, registry)
-
-
-@pytest.mark.parametrize(
-    ("row", "error"),
-    [
-        (["transacions", "LUMI", "", "available", "", ""], "unknown source types"),  # typo'd id
-        (["transactions", "LUMI", "", "maybe", "", ""], "status"),
-        (["transactions", "", "", "available", "", ""], "system is empty"),
-        (["transactions", "LUMI (BigQuery)", "axp-lumi.dw.wwcas_authorization", "planned", "", ""], "duplicate"),
-    ],
-)
-def test_bad_backend_rows_are_refused(registry, book, row, error):
-    _append(book, "backends", row)
-    with pytest.raises(EvidenceSourceError, match=error):
-        import_workbook(book, registry)
-
-
-def test_every_source_type_keeps_a_backend_row(registry, book):
-    wb = load_workbook(book)
-    ws = wb["backends"]
-    for row in list(ws.iter_rows(min_row=2)):
-        if row[0].value == "disputes":
-            ws.delete_rows(row[0].row)
-    wb.save(book)
-    with pytest.raises(EvidenceSourceError, match="needs a backends row"):
         import_workbook(book, registry)
 
 
@@ -142,26 +128,23 @@ def test_proposal_needs_a_kind_and_text(registry, book):
 def test_workbook_guards_against_entry_errors(book):
     wb = load_workbook(book)
     assert wb["source_types"].protection.sheet
-    formulas = {v.formula1 for v in wb["backends"].data_validations.dataValidation}
+    formulas = {v.formula1 for v in wb["proposals"].data_validations.dataValidation}
     assert any(f.startswith("=source_types!") for f in formulas)  # source_type is a dropdown of real ids
-    assert any("available" in f for f in formulas)
-    assert wb["backends"].conditional_formatting  # duplicate rows highlighted
+    assert any("retire" in f for f in formulas)
 
 
 def test_lint_catches_unclear_text():
-    backends = [{"system": "x", "status": "none"}]
     taxonomy = EvidenceSourceTaxonomy.model_validate(
         {
             "version": "v",
             "source_types": [
-                {"id": "a", "description": "short", "examples": ["was it charged?"], "backends": backends},
+                {"id": "a", "description": "short", "examples": ["was it charged?"]},
                 {
                     "id": "b",
                     "description": "A long enough description here.",
                     "examples": ["Was it charged?", "no question mark"],
-                    "backends": backends,
                 },
-                {"id": "c", "description": "A long enough description here.", "backends": backends},
+                {"id": "c", "description": "A long enough description here."},
             ],
         }
     )
@@ -170,13 +153,6 @@ def test_lint_catches_unclear_text():
     assert "b: example also used by a" in problems
     assert "b: example should be a question" in problems
     assert "c: give 1-3 examples" in problems
-
-
-def test_new_model_facing_text_needs_a_new_version(registry):
-    taxonomy = load_taxonomy(DEFAULT_VERSION, registry)
-    first = taxonomy.source_types[0].model_copy(update={"description": "Changed wording for the model."})
-    with pytest.raises(EvidenceSourceError, match="new version"):
-        save(taxonomy.model_copy(update={"source_types": (first, *taxonomy.source_types[1:])}), registry)
 
 
 def test_deprecation_needs_an_active_replacement():
@@ -188,11 +164,10 @@ def test_deprecation_needs_an_active_replacement():
                 "description": "d",
                 "deprecated": True,
                 "replaced_by": "new",
-                "backends": [{"system": "x", "status": "none"}],
             },
         ],
     }
     with pytest.raises(ValueError):
         EvidenceSourceTaxonomy.model_validate(body)
-    body["source_types"].append({"id": "new", "description": "d", "backends": [{"system": "x", "status": "planned"}]})
+    body["source_types"].append({"id": "new", "description": "d"})
     assert [t.id for t in EvidenceSourceTaxonomy.model_validate(body).active()] == ["new"]

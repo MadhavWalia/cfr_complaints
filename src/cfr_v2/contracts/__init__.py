@@ -76,10 +76,8 @@ from .procedures import (
 )
 from .registry import (
     AnswerKind,
-    BackendStatus,
     CapabilityDescriptor,
     CostClass,
-    EvidenceBackend,
     EvidenceRequirement,
     EvidenceRequirementClass,
     EvidenceService,
@@ -172,7 +170,6 @@ __all__ = [
     "ArtifactMetadata",
     "ArtifactRef",
     "AuthorizationContext",
-    "BackendStatus",
     "BaselineAccount",
     "BaselineProfile",
     "BaselineRefEntry",
@@ -207,7 +204,6 @@ __all__ = [
     "DroppedItem",
     "DroppedReason",
     "EntityRef",
-    "EvidenceBackend",
     "EvidenceFact",
     "EvidenceIndex",
     "EvidenceIndexEntry",

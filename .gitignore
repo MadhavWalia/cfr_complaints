@@ -15,6 +15,8 @@ htmlcov/
 config/config_gpt.yml
 # Internal vertical definitions (the C04 knowledge document): never committed, the repo is public
 config/verticals/
+# Structured data table cards, bindings and SQL (internal tables): never committed, pinned by hash
+config/structured_data/
 
 # Local runtime output
 logs/
