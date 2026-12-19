@@ -1,6 +1,6 @@
 """LUMI baseline captured at admission (ADR-02, LDR-0014).
 
-C01 builds both from one row of the baseline query (``intake/sql/lumi_baseline.sql``).
+C01 builds both from one row of the baseline query (``lumi_baseline.sql``, LDR-0059).
 Neither carries a timestamp: the observation time travels on
 ``IngestionRequest.baseline_observed_at``, so an unchanged profile always has the
 same content-addressed ref.

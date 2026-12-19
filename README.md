@@ -167,8 +167,14 @@ set -a; source .env; set +a
 - **Release check:** intake refuses (exit 2) a release whose stage versions differ from the
   code's, before it touches anything (LDR-0022). `--allow-incompatible` overrides it.
 
-One BigQuery job returns the cases and each customer's LUMI baseline (approved account facts,
-`new_demographics.sql`). The baseline is stored per case: the model-visible profile as INTERNAL,
+**The two queries aren't in this repository**, as it is public and they name internal tables. BigQuery
+intake reads `current_cases.sql` and `lumi_baseline.sql` from `config/structured_data/intake/` (git-ignored), or
+the folder `CFR_INTAKE_SQL_DIR` names. `SQL_SHA256` in `cfr_v2/intake/source.py` pins each one: intake refuses
+(exit 2) a file that is missing or changed, and `--print-sql` marks it. Synthetic intake needs neither. To
+change a query, edit the file and run `tests/unit/intake` on that machine: only the test of the pin should
+fail. Then update its hash (and `BASELINE_QUERY_VERSION` for the baseline's).
+
+One BigQuery job returns the cases and each customer's LUMI baseline (approved account facts). The baseline is stored per case: the model-visible profile as INTERNAL,
 the account ref map (`rel_id`, `cm15`) as RESTRICTED. A case without a match is still admitted and
 counted under `NO_BASELINE` in the summary. `CFR_INTAKE_BASELINE=0` fetches cases only.
 
@@ -207,8 +213,8 @@ python -m cfr_v2.understanding --sample 5 --out c02_trial   # counts, latency, t
 
 Pass 2 tags each evidence need with a source type from `registry/evidence_sources/`, in the
 version the run's release manifest names (`evidence_sources:`; `evidence-sources-1` if none). New
-intake uses `cfr-v2-phase-e` (`CFR_RELEASE_ID`). The business team maintains where
-each source type's evidence lives through a workbook: `python -m cfr_v2.registry.evidence_sources
+intake uses `cfr-v2-phase-e` (`CFR_RELEASE_ID`). The business team proposes
+changes to the source types through a workbook: `python -m cfr_v2.registry.evidence_sources
 export|import|check` ([guide](lld/guides/evidence-sources.md); `lld/` is local).
 
 The trial writes nothing to the state database or the artifact store. The review files in `--out` hold

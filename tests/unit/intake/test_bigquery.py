@@ -152,7 +152,7 @@ def test_fetch_by_case_numbers_binds_the_list_and_runs_the_same_query(fake_googl
 
 
 @pytest.mark.parametrize("with_baseline", [False, True])
-def test_the_case_number_query_differs_only_in_how_cases_are_selected(with_baseline):
+def test_the_case_number_query_differs_only_in_how_cases_are_selected(either_sql, with_baseline):
     by_date = case_query_sql(with_baseline=with_baseline)
     by_number = case_query_sql(with_baseline=with_baseline, by_case_no=True)
     assert "IN UNNEST(@case_nos)" in by_number and "BETWEEN @start_date AND @end_date" not in by_number

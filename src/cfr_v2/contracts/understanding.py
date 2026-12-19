@@ -176,7 +176,7 @@ class ObservedFact(Contract):
 
     name: str = Field(min_length=1)
     value: JsonValue
-    source: str = Field(min_length=1)  # e.g. axp-lumi.dw.cust360_customer_demographics
+    source: str = Field(min_length=1)  # a label for where it came from
     query_version: str = Field(min_length=1)
     observed_at: AwareDatetime
     temporal_quality: TemporalQuality = TemporalQuality.CURRENT_ONLY

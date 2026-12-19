@@ -1,6 +1,8 @@
 """Case sources and the V1 field contract (OQ-21).
 
-A source yields one mapping per case with the columns of ``sql/current_cases.sql``.
+A source yields one mapping per case with the columns of ``current_cases.sql``. That query and
+``lumi_baseline.sql`` name internal tables, so they are kept outside the repository, which is public:
+in ``DEFAULT_SQL_DIR``, each pinned here by its hash (LDR-0059).
 Field use matches V1 exactly: models see ``case_no``, the redacted ``msg_tx2``,
 ``prim_ctgy`` and ``prim_subctgy``; ``latest_rslv_optn`` is the only evaluation
 label; every other column is stored (RESTRICTED) and unused.
@@ -12,10 +14,10 @@ are split off before the source record is built (see ``intake/baseline.py``).
 from __future__ import annotations
 
 import csv
+import hashlib
 import math
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import date, datetime
-from importlib import resources
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -31,7 +33,7 @@ EVALUATION_LABELS = ("latest_rslv_optn",)
 SOURCE_INTERACTION_IDS_COLUMN = "intrct_ids"
 LINKAGE_QUALITY_COLUMN = "exact_match_flag"
 
-# Output columns of sql/current_cases.sql, in order.
+# Output columns of current_cases.sql, in order.
 SOURCE_COLUMNS = (
     "case_no",
     "latest_rslv_optn",
@@ -64,7 +66,7 @@ SOURCE_COLUMNS = (
     "msg_tx2",
 )
 
-# Bump on every change to sql/lumi_baseline.sql; recorded on each BaselineProfile.
+# Bump on every change to lumi_baseline.sql; recorded on each BaselineProfile.
 BASELINE_QUERY_VERSION = "lumi-baseline-1"
 # Added by the combined query (case_query_sql(with_baseline=True)).
 BASELINE_COLUMNS = ("baseline_llm_context", "baseline_ref_map", "baseline_n_accounts")
@@ -103,8 +105,34 @@ class RecordsCaseSource:
         return (dict(row) for row in self.rows)  # the caller's own, as a query's are
 
 
-def _packaged_sql(name: str) -> str:
-    return resources.files("cfr_v2.intake").joinpath(f"sql/{name}").read_text(encoding="utf-8").strip().rstrip(";")
+DEFAULT_SQL_DIR = Path("config/structured_data/intake")  # git-ignored
+# The queries this code was tested with. A change to one is a change here too, after running the intake
+# tests where the files are (and to BASELINE_QUERY_VERSION for the baseline's).
+SQL_SHA256 = {
+    "current_cases.sql": "72cd395664d0887772fefa5c897af11c769ff5eea1c7c2f970bc5e456252a36c",
+    "lumi_baseline.sql": "4e9315cb234cebaa3c9b000d8a6c2379627d625ac8c7bf131adedeeca912a5a0",
+}
+
+
+class IntakeSqlError(ValueError):
+    """An intake query is missing, or isn't the one this code was tested with. Names files, never SQL."""
+
+
+def _private_sql(name: str, directory: Path | None, *, pinned: bool) -> str:
+    path = (directory or DEFAULT_SQL_DIR) / name
+    try:
+        sql = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        raise IntakeSqlError(
+            f"can't read {path}. The intake queries are kept outside the repository: put them there, "
+            "or set CFR_INTAKE_SQL_DIR to their folder"
+        ) from None
+    if pinned and hashlib.sha256(sql.encode()).hexdigest() != SQL_SHA256[name]:
+        raise IntakeSqlError(
+            f"{path} isn't the version this code was tested with. Restore it, or if the change is meant, "
+            "test it and update SQL_SHA256 in cfr_v2/intake/source.py"
+        )
+    return sql.rstrip(";")
 
 
 # The only place the case query selects cases by date. ``by_case_no`` swaps it for a list, so the
@@ -113,8 +141,10 @@ _DATE_FILTER = "AND DATE(orig_rslv_ts) BETWEEN @start_date AND @end_date"
 _CASE_NO_FILTER = "AND CAST(case_no AS STRING) IN UNNEST(@case_nos)"
 
 
-def case_query_sql(*, with_baseline: bool = False, by_case_no: bool = False) -> str:
-    """The packaged V2 case query, ready for parameter binding.
+def case_query_sql(
+    *, with_baseline: bool = False, by_case_no: bool = False, directory: Path | None = None, pinned: bool = True
+) -> str:
+    """The V2 case query, read from ``directory`` (``DEFAULT_SQL_DIR``) and ready for parameter binding.
 
     ``with_baseline`` appends the LUMI baseline (LDR-0014) to the same WITH clause, so
     cases and baseline come from one BigQuery job: the case query's final SELECT becomes
@@ -123,19 +153,21 @@ def case_query_sql(*, with_baseline: bool = False, by_case_no: bool = False) -> 
 
     ``by_case_no`` selects cases by ``@case_nos`` (an ARRAY<STRING>) instead of the
     resolution-date window; everything else is the same query.
+
+    ``pinned=False`` takes the files as they are, to read or cost a change before it is pinned.
     """
-    sql = _packaged_sql("current_cases.sql")
+    sql = _private_sql("current_cases.sql", directory, pinned=pinned)
     if by_case_no:
         if sql.count(_DATE_FILTER) != 1:
-            raise RuntimeError("current_cases.sql: the date filter is not where expected")
+            raise IntakeSqlError("current_cases.sql: the date filter is not where expected")
         sql = sql.replace(_DATE_FILTER, _CASE_NO_FILTER)
     if not with_baseline:
         return sql
-    cut = sql.rindex("\nSELECT\n")
-    ctes, final = sql[:cut], sql[cut + 1 :]
-    if not final.startswith("SELECT\ncase_no"):
-        raise RuntimeError("current_cases.sql: final SELECT not found where expected")
-    return f"{ctes},\n\ncases AS (\n{final}\n),\n\n{_packaged_sql('lumi_baseline.sql')}\n\n{_BASELINE_FINAL_SELECT}"
+    ctes, found, final = sql.rpartition("\nSELECT\n")
+    if not found or not final.startswith("case_no"):
+        raise IntakeSqlError("current_cases.sql: final SELECT not found where expected")
+    baseline = _private_sql("lumi_baseline.sql", directory, pinned=pinned)
+    return f"{ctes},\n\ncases AS (\nSELECT\n{final}\n),\n\n{baseline}\n\n{_BASELINE_FINAL_SELECT}"
 
 
 def case_number(value: Any) -> str | None:

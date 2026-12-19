@@ -25,14 +25,14 @@ def _final_select(sql: str) -> str:
     return sql[sql.rindex("SELECT") :]
 
 
-def test_potl_defect_filter_removed():
+def test_potl_defect_filter_removed(either_sql):
     sql = case_query_sql()
     assert "IS DISTINCT FROM 'Yes'" not in sql
     assert "@start_date" in sql and "@end_date" in sql
     assert not sql.endswith(";")
 
 
-def test_query_outputs_every_source_column():
+def test_query_outputs_every_source_column(either_sql):
     final = _final_select(case_query_sql())
     for column in SOURCE_COLUMNS:
         assert re.search(rf"\b{column}\b", final), column

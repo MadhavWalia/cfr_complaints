@@ -72,7 +72,7 @@ def _columns(context=CONTEXT, ref_map=REF_MAP, observed_at=OBSERVED_AT):
 # --- combined query --------------------------------------------------------------------
 
 
-def test_combined_query_is_one_with_clause_reading_base_cases():
+def test_combined_query_is_one_with_clause_reading_base_cases(either_sql):
     sql = case_query_sql(with_baseline=True)
     code = re.sub(r"/\*.*?\*/|--[^\n]*", "", sql, flags=re.DOTALL)  # comments may mention WITH
     assert len(re.findall(r"\bWITH\b", code)) == 1 and "{{" not in code
@@ -84,28 +84,28 @@ def test_combined_query_is_one_with_clause_reading_base_cases():
     assert sql.startswith(case_query_sql()[: case_query_sql().rindex("\nSELECT\n")])  # case CTEs unchanged
 
 
-def test_case_columns_still_come_from_the_case_query():
+def test_case_columns_still_come_from_the_case_query(either_sql):
     sql = case_query_sql(with_baseline=True)
     cases = sql[sql.index("cases AS (") : sql.index("bl_params AS (")]
     for column in SOURCE_COLUMNS:
         assert re.search(rf"\b{column}\b", cases), column
 
 
-def test_llm_context_fields_are_exactly_the_contract_allowlist():
+def test_llm_context_fields_are_exactly_the_contract_allowlist(either_sql):
     sql = case_query_sql(with_baseline=True)
     struct = re.search(r"ARRAY_AGG\(STRUCT\((.*?)\) ORDER BY ref_no\) AS accounts", sql, re.DOTALL).group(1)
     fields = {f.strip() for f in struct.split(",")}
     assert fields == set(BaselineAccount.model_fields)
 
 
-def test_baseline_query_selects_no_protected_attributes():
+def test_baseline_query_selects_no_protected_attributes(either_sql):
     baseline_sql = case_query_sql(with_baseline=True).split("bl_params AS (", 1)[1].lower()
     for column in ("gend_cd", "mar_sta", "dob", "birth_yr", "birth_plce", "birth_ctry", "annual_incom"):
         assert column not in baseline_sql
 
 
 @pytest.mark.parametrize("with_baseline", [False, True])
-def test_query_parses_as_bigquery_sql(with_baseline):
+def test_query_parses_as_bigquery_sql(either_sql, with_baseline):
     """Catches syntax slips the structural checks miss (e.g. a trailing comma after the WITH clause)."""
     tree = sqlglot.parse_one(case_query_sql(with_baseline=with_baseline), read="bigquery")
     names = [c.alias_or_name for c in tree.selects]

@@ -30,9 +30,30 @@ from cfr_v2.telemetry import get_logger, init_telemetry, shutdown_telemetry
 from .bigquery import BigQueryCaseSource, BigQuerySettings
 from .coordinator import IntakeCoordinator
 from .settings import IntakeSettings
-from .source import CaseSource, RecordsCaseSource, case_query_sql, read_case_numbers
+from .source import CaseSource, IntakeSqlError, RecordsCaseSource, case_query_sql, read_case_numbers
 
 logger = get_logger("cfr_v2.intake.cli")  # not __name__: run as -m, that is "__main__", outside cfr_v2's logging
+
+
+def _print_sql(settings: IntakeSettings, *, by_case_no: bool) -> int:
+    """The query as its files are now. One that intake would refuse says so, as an SQL comment."""
+
+    def query(*, pinned: bool) -> str:
+        return case_query_sql(
+            with_baseline=settings.baseline, by_case_no=by_case_no, directory=settings.sql_dir, pinned=pinned
+        )
+
+    try:
+        sql = query(pinned=False)
+    except IntakeSqlError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        query(pinned=True)
+    except IntakeSqlError as exc:
+        print(f"-- NOT WHAT INTAKE RUNS: {exc}")
+    print(sql)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -66,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--print-sql",
         action="store_true",
-        help="print the case query (with the baseline unless CFR_INTAKE_BASELINE=0) and exit",
+        help="print the case query (with the baseline unless CFR_INTAKE_BASELINE=0) and exit, "
+        "even if it isn't the version intake would run",
     )
     parser.add_argument(
         "--allow-incompatible",
@@ -75,10 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.print_sql:
-        print(
-            case_query_sql(with_baseline=IntakeSettings.from_env().baseline, by_case_no=args.case_nos_from is not None)
-        )
-        return 0
+        return _print_sql(IntakeSettings.from_env(), by_case_no=args.case_nos_from is not None)
     chosen = [args.synthetic is not None, args.case_nos_from is not None, args.start_date is not None]
     if sum(chosen) > 1:
         parser.error("give one of --synthetic, --case-nos-from, or --start-date/--end-date")
@@ -115,10 +134,17 @@ def main(argv: list[str] | None = None) -> int:
         rows = synthetic_rows(args.synthetic, seed=args.seed, baseline=settings.baseline)
         masker, source = RegexMasker(synthetic_names()), RecordsCaseSource(rows)
     else:
-        masker, source = (
-            EEUtilsMasker(),
-            BigQueryCaseSource(BigQuerySettings.from_env(), with_baseline=settings.baseline, case_nos=case_nos),
-        )
+        try:
+            source = BigQueryCaseSource(
+                BigQuerySettings.from_env(),
+                with_baseline=settings.baseline,
+                case_nos=case_nos,
+                sql_dir=settings.sql_dir,
+            )
+        except IntakeSqlError as exc:
+            shutdown_telemetry()
+            parser.exit(2, f"error: {exc}\n")
+        masker = EEUtilsMasker()
 
     store = S3ArtifactStore(S3Settings.from_env())
     start_runtime(RuntimeSettings.from_env(), store, listen_lanes=())
