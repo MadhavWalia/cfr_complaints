@@ -3,6 +3,7 @@
 ADR-05 and LDR-0047: C07 is one adapter per service behind these contracts. A request carries
 the claim, the points the service should answer and the shared context; accounts appear only
 as A1, A2… refs, resolved inside the service. See lld/components/c05-planner/contracts.md §4.
+A record service's facts, and its reasons for having none, are in ``facts`` (LDR-0060).
 """
 
 from __future__ import annotations
@@ -12,15 +13,17 @@ from datetime import date
 from enum import StrEnum
 from typing import Any
 
-from pydantic import AwareDatetime, Field, JsonValue, model_validator
+from pydantic import Field, model_validator
 
 from ._base import SHA256_PATTERN, Contract
 from .artifacts import ArtifactRef
 from .baseline import ACCOUNT_REF_PATTERN
+from .facts import DERIVED_REASONS, LOOKED, EvidenceFact, UnansweredPoint, UnansweredReason, check_facts
 from .registry import SERVICE_ID_PATTERN, AnswerKind
-from .understanding import TemporalQuality, TimeQuality
+from .understanding import TimeQuality
 from .verification import POINT_ID_PATTERN, CheckKind, SearchSpec, VerificationScope, legacy_search
 
+DOCUMENT_SERVICES = "documents."  # what the ids of the document searches start with
 CASE_SUBJECT = "case"  # the request id's subject for the case-level check
 
 
@@ -97,17 +100,6 @@ class EvidenceRequest(Contract):
         return tuple(p.point_id for p in self.points)
 
 
-class EvidenceFact(Contract):
-    """One fact a service found. No identifiers: accounts as A1, documents as D1."""
-
-    point_id: str = Field(pattern=POINT_ID_PATTERN)
-    name: str = Field(min_length=1)  # "charge_reversed", "letter_delivery_status"
-    value: JsonValue
-    source: str = Field(min_length=1)  # a table, store or repository name, or a label
-    observed_at: AwareDatetime
-    temporal_quality: TemporalQuality
-
-
 class EvidencePassage(Contract):
     """One section a document search found for a point, with what it takes to cite it (C07 decision 1).
 
@@ -140,7 +132,7 @@ class EvidencePassage(Contract):
 class EvidenceResultStatus(StrEnum):
     ANSWERED = "ANSWERED"  # something was found for every point; C08 judges whether it settles them
     PARTIAL = "PARTIAL"  # some points unanswered
-    NOT_FOUND = "NOT_FOUND"  # the service was asked and found nothing: an answer, unlike FAILED
+    NOT_FOUND = "NOT_FOUND"  # the service was asked and has nothing; `why_unanswered` says if it could look
     NOT_AVAILABLE = "NOT_AVAILABLE"  # the service isn't connected
     FAILED = "FAILED"  # e.g. a Griffin repository failed: "cannot tell", never "no"
 
@@ -155,11 +147,61 @@ class EvidenceResult(Contract):
     unanswered_point_ids: tuple[str, ...] = ()
     # Of the unanswered: the gateway blocked their search, so nothing found means "cannot tell".
     blocked_point_ids: tuple[str, ...] = ()
+    # Why each of the unanswered is. A record service must say: having no record and not being able to look
+    # are different answers. A document search need not: it looked, or was blocked.
+    unanswered_reasons: tuple[UnansweredPoint, ...] = ()
+    # The stored records a record service worked its facts out from, for audit. RESTRICTED: never shown.
+    records_ref: ArtifactRef | None = None
     error_code: str | None = None  # FAILED only: a code, never a message
 
     @property
     def answered_point_ids(self) -> frozenset[str]:
         return frozenset(x.point_id for x in (*self.facts, *self.passages))
+
+    def why_unanswered(self, point_id: str) -> UnansweredReason | None:
+        """Why the point has no answer, or None if it has one. Every service's result can say, also one
+        stored before reasons were kept."""
+        if point_id in self.answered_point_ids:
+            return None
+        if self.status is EvidenceResultStatus.NOT_AVAILABLE:
+            return UnansweredReason.NOT_CONNECTED
+        if point_id in self.blocked_point_ids:
+            return UnansweredReason.BLOCKED
+        if self.status is EvidenceResultStatus.FAILED:
+            return UnansweredReason.FAILED
+        if point_id not in self.unanswered_point_ids:
+            raise ValueError(f"{point_id} was not asked")
+        stated = {u.point_id: u.reason for u in self.unanswered_reasons}
+        return stated.get(point_id, UnansweredReason.NOTHING_FOUND)
+
+    @property
+    def unsearched_point_ids(self) -> tuple[str, ...]:
+        """Of the points with a stated reason, those the service couldn't look for."""
+        return tuple(u.point_id for u in self.unanswered_reasons if u.reason not in LOOKED)
+
+    @model_validator(mode="after")
+    def _reasons(self) -> EvidenceResult:
+        if self.status in (EvidenceResultStatus.FAILED, EvidenceResultStatus.NOT_AVAILABLE):
+            if self.unanswered_reasons:
+                raise ValueError(f"{self.status} is the reason for all its points")
+            return self
+        if not self.unanswered_reasons and self.service_id.startswith(DOCUMENT_SERVICES):
+            return self  # a search that isn't blocked did look
+        if sorted(u.point_id for u in self.unanswered_reasons) != sorted(
+            set(self.unanswered_point_ids) - set(self.blocked_point_ids)
+        ):
+            raise ValueError("every unanswered point has one reason, but for the blocked ones")
+        reasons = {u.reason for u in self.unanswered_reasons}
+        if reasons & DERIVED_REASONS:
+            raise ValueError("a blocked, failed or unconnected service is told by the result itself")
+        if UnansweredReason.NOTHING_FOUND in reasons and not self.service_id.startswith(DOCUMENT_SERVICES):
+            raise ValueError("a record service shows an absence, or says it is NOT_PROVEN")
+        return self
+
+    @model_validator(mode="after")
+    def _facts(self) -> EvidenceResult:
+        check_facts(self.facts)
+        return self
 
     @model_validator(mode="after")
     def _status_payload(self) -> EvidenceResult:
@@ -194,7 +236,8 @@ class EvidenceResult(Contract):
 
     def fits(self, request: EvidenceRequest) -> bool:
         """True when this result answers ``request``: it mentions only its points and, unless the
-        service gave nothing at all (FAILED, NOT_AVAILABLE), every one of them."""
+        service gave nothing at all (FAILED, NOT_AVAILABLE), every one of them. A fact about an account
+        the request didn't name says so."""
         mentioned = self.answered_point_ids | set(self.unanswered_point_ids)
         asked = set(request.point_ids)
         silent = self.status in (EvidenceResultStatus.FAILED, EvidenceResultStatus.NOT_AVAILABLE)
@@ -202,6 +245,11 @@ class EvidenceResult(Contract):
             self.request_id == request.request_id
             and self.service_id == request.service_id
             and (mentioned <= asked if silent else mentioned == asked)
+            and all(
+                f.outside_request == (bool(request.account_refs) and f.account_ref not in request.account_refs)
+                for f in self.facts
+                if f.account_ref is not None
+            )
         )
 
 
@@ -214,6 +262,7 @@ class EvidenceIndexEntry(Contract):
     status: EvidenceResultStatus
     result_ref: ArtifactRef
     blocked_point_ids: tuple[str, ...] = ()  # the result's: what it found nothing for may still exist
+    unsearched_point_ids: tuple[str, ...] = ()  # the result's: C08 decides what they mean for the case
 
 
 class EvidenceIndex(Contract):

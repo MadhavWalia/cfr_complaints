@@ -27,7 +27,6 @@ SCALARS = (str, int, float, bool, bytes, date, datetime, AwareDatetime, types.No
 # them as read-only. Don't add to the list: give a new field a contract, or a tuple of them.
 KNOWN_MUTABLE_FIELDS = {
     "CapabilityDescriptor.parameter_schema",
-    "EvidenceFact.value",
     "IngestionRequest.case_metadata",
     "IngestionRequest.case_note_refs",
     "IngestionRequest.evaluation_labels",

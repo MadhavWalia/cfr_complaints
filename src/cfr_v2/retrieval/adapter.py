@@ -12,6 +12,8 @@ What an adapter raises, and what it means for the case:
   recorded as FAILED and the case goes on (LDR-0053 decision 6). An adapter turns its client's own
   timeouts into this: a bare ``TimeoutError`` is taken for our database's.
 - ``RetrievalFailedError``: no retry can help. Recorded as FAILED at once.
+- A ``ValidationError``: what it found breaks the rules for evidence (LDR-0060), such as an event outside
+  the dates searched. Asking again gives the same, so it is recorded as FAILED, this service only.
 - A permanent ``ModelError``: likewise, with its own code. A retryable one is raised: the gateway
   client has already retried, and the runner re-queues the run, as it does for every stage.
 - Anything else (our database or storage, a bug, a misconfigured model) is raised too: it isn't this
@@ -25,6 +27,8 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
+
+from pydantic import ValidationError
 
 from cfr_v2.contracts import EvidenceRequest, EvidenceResult, EvidenceResultStatus, ReleaseManifest, TaskStatus
 from cfr_v2.llm.client import ModelConfigError, ModelError
@@ -155,6 +159,9 @@ async def _answer(
         except RetrievalFailedError as exc:
             logger.warning("retrieval: %s failed (%s)", adapter.service_id, exc.code)
             return failed(adapter, request, exc.code), attempt
+        except ValidationError as exc:
+            logger.error("retrieval: %s gave an invalid %s", adapter.service_id, exc.title)  # no values
+            return failed(adapter, request, "RESULT_INVALID"), attempt
         except ModelConfigError:
             raise
         except ModelError as exc:
