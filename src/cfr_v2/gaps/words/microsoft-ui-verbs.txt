@@ -1,0 +1,22 @@
+| Every verb of the table in "Describing interactions with the UI", Microsoft Writing Style Guide (read 2026-12-20).
+| https://learn.microsoft.com/en-us/style-guide/procedures-instructions/describing-interactions-with-ui
+| The small words of "go to", "select and hold", "turn on" and "zoom in" are in the grammar list.
+open
+close
+leave
+go
+select
+hold
+clear
+choose
+switch
+turn
+enter
+move
+drag
+zoom
+
+| Verbs the page says not to use, as they suit one device only. Documents use them all the same.
+click
+right-click
+swipe
