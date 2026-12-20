@@ -853,20 +853,91 @@ def test_evidence_is_grouped_by_claim_with_the_case_level_check_last():
     view = cases.evidence_view({"c07.retrieval": C07_INDEX, "c05.verification": C05_VERIFICATION}, C07_EVIDENCE)
     assert [claim for claim, _ in view.branches] == ["c1", None]
     (_, retrievals), _ = view.branches
-    assert [(r.service, r.said) for r in retrievals] == [
-        ("documents.chc", "Found something for 1 of 2 points"),
-        ("documents.cfr_procedures", "Failed (STORE_UNAVAILABLE)"),
-        ("structured_data", "Not connected yet"),
+    assert [(r.service, r.said, r.detail) for r in retrievals] == [
+        ("documents.chc", "Partly found", "1 of 2 points"),
+        ("documents.cfr_procedures", "Failed", "STORE_UNAVAILABLE"),
+        ("structured_data", "Not connected yet", ""),
     ]
     assert (view.asked, view.searched, view.found, view.needs_review) == (3, 4, 1, True)
     first, blocked = retrievals[0].points
     assert [p.cited for p in first.passages] == ["FIRST-DOC · S", "SECOND-DOC · S"]  # best first
     assert [p.url for p in first.passages] == ["https://help.example.com/a?b=1&c=2", None]  # only a web address
-    assert blocked.blocked and not blocked.passages
+    assert (first.outcome, blocked.outcome, blocked.passages) == ("2 passages", "Blocked by the gateway", ())
     assert cases.evidence_view({"c07.retrieval": Withheld("no")}, {}) is None
     unread = cases.evidence_view({"c07.retrieval": C07_INDEX}, {"retrieve.c1.documents.chc": Withheld("GONE")})
     gone = unread.branches[0][1][0]
-    assert (gone.problem, gone.said, unread.unread) == ("GONE", "Found something for some points", 1)
+    assert (gone.problem, gone.said, unread.unread) == ("GONE", "Partly found", 1)
+
+
+def _record_view(status, **result):
+    """The case page's view of one record service's result."""
+    index = {"entries": [_entry("n", "structured_data", "c1", status)]}
+    view = cases.evidence_view({"c07.retrieval": index}, {"n": {"status": status, **result}})
+    (_, (retrieval,)) = view.branches[0]
+    return view, retrieval
+
+
+def _why(**reasons):
+    return {
+        "unanswered_point_ids": list(reasons),
+        "unanswered_reasons": [{"point_id": p, "reason": r} for p, r in reasons.items()],
+    }
+
+
+@pytest.mark.parametrize(
+    ("reasons", "said", "outcomes"),
+    [
+        ({"v1": "NO_KEY", "v2": "NOT_KEPT"}, ("Couldn't look", ""), ["No key to look it up by", "This source doesn't keep that"]),
+        ({"v1": "NOT_PROVEN", "v2": "DATA_NOT_LOADED"}, ("Couldn't look", "for 1 of 2 points"), ["No record found, but it may exist", "The data wasn't loaded"]),
+        ({"v1": "NOT_PROVEN"}, ("Not proven", "no record found"), ["No record found, but it may exist"]),
+        ({"v1": "A_LATER_REASON"}, ("Couldn't look", ""), ["No answer"]),
+    ],
+)  # fmt: skip
+def test_a_service_that_could_not_look_never_reads_as_nothing_found(reasons, said, outcomes):
+    _, retrieval = _record_view("NOT_FOUND", **_why(**reasons))
+    assert ((retrieval.said, retrieval.detail), [p.outcome for p in retrieval.points]) == (said, outcomes)
+
+
+@pytest.mark.parametrize("status", ["ANSWERED", "PARTIAL", "NOT_FOUND", "FAILED", "NOT_AVAILABLE"])
+def test_a_badge_has_at_most_three_words(status):
+    _, retrieval = _record_view(status)
+    assert 0 < len(retrieval.said.split()) <= 3
+
+
+def test_every_reason_a_service_can_state_has_words():
+    from cfr_v2.contracts import UnansweredReason
+    from cfr_v2.contracts.facts import DERIVED_REASONS, LOOKED
+
+    assert set(cases.REASON_WORDS) == {r.value for r in UnansweredReason if r not in DERIVED_REASONS}
+    assert set(cases.LOOKED) == {r.value for r in LOOKED}
+
+
+def test_a_record_services_facts_are_counted():
+    facts = [{"point_id": "v1"}, {"point_id": "v1"}, {"point_id": "v2", "absent": True}]
+    view, retrieval = _record_view("PARTIAL", facts=facts, **_why(v3="NO_CHECK"))
+    assert [p.outcome for p in retrieval.points] == ["2 facts", "Shown not to be recorded", "No check for this yet"]
+    assert (view.searched, view.found, retrieval.detail) == (3, 2, "2 of 3 points")
+
+
+def test_an_events_summary_is_counted_once_and_partial_data_is_said():
+    def fact(value=True, **kw):
+        return {"point_id": "v1", "value": {"value": value}, **kw}
+
+    listed = [fact(listed_in="f1")] * 20
+    for facts, said in (
+        ([fact(40, summary={"listed": 20}), *listed], "40 events"),
+        ([fact(500, summary={"listed": 0}, incomplete="TRUNCATED")], "At least 500 events"),
+        ([fact(incomplete="TRUNCATED")], "1 fact from part of the data"),
+        ([fact(), {"point_id": "v1", "absent": True}], "1 fact, 1 shown not to be recorded"),
+    ):
+        _, retrieval = _record_view("ANSWERED", facts=facts)
+        assert [p.outcome for p in retrieval.points] == [said]
+
+
+def test_an_unread_result_never_says_nothing_was_found():
+    index = {"entries": [_entry("n", "structured_data", "c1", "NOT_FOUND", unsearched_point_ids=["v1"])]}
+    view = cases.evidence_view({"c07.retrieval": index}, {"n": Withheld("GONE")})
+    assert view.branches[0][1][0].said == "Can't be shown"
 
 
 def test_the_case_page_shows_what_each_retrieval_found(client, monkeypatch):
@@ -886,8 +957,8 @@ def test_the_case_page_shows_what_each_retrieval_found(client, monkeypatch):
         "Nothing found",
         '<a href="https://help.example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">FIRST-DOC · S</a>',
         "&lt;b&gt;BOLD&lt;/b&gt;",
-        "Failed (STORE_UNAVAILABLE)",
-        "Not connected yet",
+        "Failed</span> STORE_UNAVAILABLE",
+        "Not connected yet</span>",
     ):
         assert text in page, text
     assert "<b>BOLD" not in page and 'href="javascript:' not in page

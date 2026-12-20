@@ -20,7 +20,6 @@ from .chc import (
     ChcSnapshotEntry,
 )
 from .evidence import (
-    EvidenceFact,
     EvidenceIndex,
     EvidenceIndexEntry,
     EvidencePassage,
@@ -31,6 +30,18 @@ from .evidence import (
     request_id_for,
 )
 from .execution import AuthorizationContext, ExecutionBudget, Lane, TaskEnvelope, TaskResult, TaskStatus
+from .facts import (
+    ComparedValue,
+    EventSummary,
+    EvidenceFact,
+    NeededRecord,
+    RecordKind,
+    SearchCondition,
+    Searched,
+    UnansweredPoint,
+    UnansweredReason,
+    Value,
+)
 from .hashing import canonical_hash, canonical_json, sha256_hex
 from .intake import (
     AdmissionKey,
@@ -196,6 +207,7 @@ __all__ = [
     "ClaimVerification",
     "ClaimVerificationOutcome",
     "Classification",
+    "ComparedValue",
     "ContextPackRef",
     "Contract",
     "CostClass",
@@ -204,6 +216,7 @@ __all__ = [
     "DroppedItem",
     "DroppedReason",
     "EntityRef",
+    "EventSummary",
     "EvidenceFact",
     "EvidenceIndex",
     "EvidenceIndexEntry",
@@ -226,6 +239,7 @@ __all__ = [
     "IngestionRequest",
     "InteractionKind",
     "Lane",
+    "NeededRecord",
     "ObservedFact",
     "OtherCheck",
     "Pass1List",
@@ -251,6 +265,7 @@ __all__ = [
     "ProcedureSnapshotEntry",
     "ProcedureStatus",
     "ProgramRef",
+    "RecordKind",
     "RedactionMap",
     "RedactionSpan",
     "ReleaseManifest",
@@ -259,7 +274,9 @@ __all__ = [
     "ReviewReason",
     "RouteSource",
     "RoutingResult",
+    "SearchCondition",
     "SearchSpec",
+    "Searched",
     "SelectionStatus",
     "ServiceKind",
     "ServiceStatus",
@@ -276,7 +293,10 @@ __all__ = [
     "TemporalQuality",
     "TimeQuality",
     "TranscriptInteraction",
+    "UnansweredPoint",
+    "UnansweredReason",
     "ValidationIssue",
+    "Value",
     "VerificationFinding",
     "VerificationIssue",
     "VerificationPoint",

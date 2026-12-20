@@ -17,6 +17,8 @@ from cfr_v2.contracts import (
     ClaimRoutingOutcome,
     ClaimVerification,
     ClaimVerificationOutcome,
+    ComparedValue,
+    EventSummary,
     EvidenceFact,
     EvidenceIndex,
     EvidenceIndexEntry,
@@ -27,12 +29,16 @@ from cfr_v2.contracts import (
     EvidenceService,
     EvidenceServiceRegistry,
     ExecutionPlan,
+    NeededRecord,
     PlanIssue,
     PlannerSource,
     PlanValidationReport,
     PointPriority,
     ProcedureCitation,
+    RecordKind,
     RequestPoint,
+    SearchCondition,
+    Searched,
     SearchSpec,
     ServiceKind,
     ServiceStatus,
@@ -40,7 +46,10 @@ from cfr_v2.contracts import (
     TaskKind,
     TaskNode,
     TemporalQuality,
+    UnansweredPoint,
+    UnansweredReason,
     ValidationIssue,
+    Value,
     VerificationPoint,
     VerificationScope,
     VerificationSet,
@@ -392,18 +401,29 @@ def test_bad_requests_are_rejected(kw):
         _request(**kw)
 
 
-def _fact(point_id="v1") -> EvidenceFact:
-    return EvidenceFact(
-        point_id=point_id,
-        name="charge_reversed",
-        value=False,
-        source="label",
-        observed_at=datetime(2026, 11, 3, tzinfo=UTC),
-        temporal_quality=TemporalQuality.HISTORICAL_VERIFIED,
+def _fact(point_id="v1", fact_id=None, **kw) -> EvidenceFact:
+    body = {
+        "fact_id": fact_id or f"f{point_id[1:]}",
+        "point_id": point_id,
+        "name": "charge_reversed",
+        "value": Value(value=True),
+        "source": "label",
+        "observed_at": datetime(2026, 11, 3, tzinfo=UTC),
+        "temporal_quality": TemporalQuality.HISTORICAL_VERIFIED,
+    }
+    return EvidenceFact(**{**body, **kw})
+
+
+def _why(**reasons: str) -> tuple[UnansweredPoint, ...]:
+    """``v2="NO_KEY"``; a missing source names the kind of record it needed."""
+    missing = {"NO_THEME", "NOT_KEPT", "NO_CHECK"}
+    needed = NeededRecord(kind=RecordKind.MESSAGE_DELIVERY)
+    return tuple(
+        UnansweredPoint(point_id=p, reason=r, needed=needed if r in missing else None) for p, r in reasons.items()
     )
 
 
-def _result(status, facts=(), unanswered=()) -> EvidenceResult:
+def _result(status, facts=(), unanswered=(), reason="NO_HISTORY") -> EvidenceResult:
     return EvidenceResult(
         request_id="claim-c1-structured_data",
         service_id="structured_data",
@@ -411,6 +431,7 @@ def _result(status, facts=(), unanswered=()) -> EvidenceResult:
         status=status,
         facts=facts,
         unanswered_point_ids=unanswered,
+        unanswered_reasons=_why(**dict.fromkeys(unanswered, reason)),
         error_code="STORE_UNAVAILABLE" if status is EvidenceResultStatus.FAILED else None,
     )
 
@@ -432,6 +453,252 @@ def test_result_status_matches_its_payload():
 def test_a_result_fits_only_its_request():
     assert not _result(EvidenceResultStatus.ANSWERED, (_fact("v9"),)).fits(_request())
     assert not _result(EvidenceResultStatus.FAILED).fits(_request(service_id="documents.cfr_procedures"))
+
+
+# -- what a record service says: facts, and why there is none (LDR-0060) ----------------------
+
+SEARCHED = Searched(
+    start=date(2026, 6, 1),
+    end=date(2026, 6, 30),
+    complete_through=date(2026, 7, 2),
+    time_zone="America/Phoenix",
+    records_seen=60,
+    confirmed=tuple(SearchCondition),
+)
+ABSENT = {"value": None, "absent": True, "searched": SEARCHED}
+
+
+def _searched(**kw) -> Searched:
+    return Searched.model_validate(SEARCHED.model_dump() | kw)
+
+
+def test_a_fact_says_when_it_happened_where_it_was_looked_for_and_what_it_compares():
+    sides = (
+        ComparedValue(source="rli", value="5000.00", unit="USD", as_of=date(2026, 6, 3)),
+        ComparedValue(source="account_history", value="2000.50", unit="USD", as_of=date(2026, 6, 30)),
+    )
+    for fact in (
+        _fact(account_ref="A1", check="events_in_window", occurred_at=datetime(2026, 6, 27, tzinfo=UTC)),
+        _fact(occurred_on=date(2026, 6, 27), recorded_on=date(2026, 6, 29), searched=SEARCHED),
+        _fact(check="compare_values", value=Value(value="DIFFERENT"), compared=sides),
+        _fact(value=Value(value=3), incomplete="TRUNCATED"),
+        _fact(**ABSENT),
+    ):
+        assert EvidenceFact.model_validate_json(fact.model_dump_json()) == fact
+
+
+@pytest.mark.parametrize(
+    "value", [Value(value=True), Value(value=1), Value(value="1"), Value(value="-0.10", unit="USD")]
+)
+def test_a_value_comes_back_as_it_was(value):
+    again = Value.model_validate_json(value.model_dump_json())
+    assert again == value and type(again.value) is type(value.value)
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [{"value": 49.9}, {"value": float("nan")}, {"value": 2.0}, {"value": None}, {"value": " "}, {"value": [1]}]
+    + [{"value": v, "unit": "USD"} for v in (50, "49,90", "NaN", "1e3", True)],
+)
+def test_a_value_is_exact_and_never_empty(kw):
+    with pytest.raises(ValidationError):
+        Value(**kw)
+
+
+@pytest.mark.parametrize("missing", list(SearchCondition))
+def test_an_absence_needs_every_condition_confirmed(missing):
+    some = _searched(confirmed=tuple(c for c in SearchCondition if c is not missing))
+    assert _fact(searched=some).searched.can_prove_absence is False  # found facts needn't prove it
+    with pytest.raises(ValidationError, match="every condition"):
+        _fact(**{**ABSENT, "searched": some})
+
+
+@pytest.mark.parametrize(
+    ("kw", "match"),
+    [
+        ({"value": None}, "has a value"),
+        ({"absent": True, "searched": SEARCHED}, "has a value"),
+        ({**ABSENT, "searched": None}, "every condition"),
+        ({**ABSENT, "temporal_quality": TemporalQuality.CURRENT_ONLY}, "keeps history"),
+        ({**ABSENT, "occurred_on": date(2026, 6, 2)}, "no time"),
+        ({**ABSENT, "incomplete": "TRUNCATED"}, "needs all the data"),
+        ({"incomplete": "NO_KEY"}, "wasn't loaded or was cut off"),
+        ({"occurred_on": date(2026, 6, 2), "occurred_at": datetime(2026, 6, 2, tzinfo=UTC)}, "not both"),
+        ({"compared": (ComparedValue(source="rli", value=1),)}, "at least two"),
+        ({"compared": (ComparedValue(source="rli", value=1),) * 2, "incomplete": "TRUNCATED"}, "needs all the data"),
+        ({"searched": SEARCHED, "occurred_on": date(2026, 7, 1)}, "inside the dates"),
+        ({"searched": SEARCHED, "occurred_at": datetime(2026, 7, 1, 7, tzinfo=UTC)}, "inside the dates"),
+        ({"searched": SEARCHED, "observed_at": datetime(2026, 7, 3, 1, tzinfo=UTC)}, "once it is over"),  # 2 July there
+        ({"value": Value(value=False)}, "is an absence"),
+        ({"value": Value(value=0), "check": "events_in_window"}, "is an absence"),
+        ({"outside_request": True}, "names its account"),
+        ({"account_ref": "371234567890123"}, "pattern"),
+        ({"fact_id": "1"}, "pattern"),
+        ({"check": "Events In Window"}, "pattern"),
+    ],
+)
+def test_a_fact_that_claims_too_much_is_rejected(kw, match):
+    with pytest.raises(ValidationError, match=match):
+        _fact(**kw)
+
+
+def test_days_are_the_sources_own():
+    assert _fact(searched=SEARCHED, occurred_at=datetime(2026, 7, 1, 6, 59, tzinfo=UTC))  # still 30 June there
+    assert _fact(searched=SEARCHED, observed_at=datetime(2026, 7, 3, 7, tzinfo=UTC))
+
+
+def test_zero_of_something_is_a_value():
+    assert _fact(value=Value(value=0, unit="days")) and _fact(value=Value(value="0.00", unit="USD"))
+
+
+def test_a_search_cant_find_more_than_it_saw():
+    none = _searched(records_seen=0)
+    assert _fact(**{**ABSENT, "searched": none})
+    with pytest.raises(ValidationError, match="than it saw"):
+        _fact(searched=none, occurred_on=date(2026, 6, 2))
+    with pytest.raises(ValidationError, match="than it saw"):
+        _events(3, count=61)
+
+
+@pytest.mark.parametrize(
+    ("kw", "match"),
+    [
+        ({"start": date(2026, 7, 1)}, "before it starts"),
+        ({"complete_through": date(2026, 6, 29)}, "last complete day"),
+        ({"confirmed": (SearchCondition.KEY_WORKS,) * 2}, "confirmed once"),
+        ({"records_seen": -1}, "greater"),
+        ({"time_zone": "Phoenix"}, "time zone"),
+        ({"time_zone": ""}, "time zone"),
+    ],
+)
+def test_a_search_ends_on_a_complete_day(kw, match):
+    with pytest.raises(ValidationError, match=match):
+        _searched(**kw)
+
+
+def _events(listed: int, count: int = 40, **kw) -> tuple[EvidenceFact, ...]:
+    summary = EventSummary(
+        listed=listed, first_on=date(2026, 6, 2), last_on=date(2026, 6, 28), total=Value(value="812.40", unit="USD")
+    )
+    head = _fact(fact_id="f1", value=Value(value=count), searched=SEARCHED, summary=summary, **kw)
+    day = date(2026, 6, 3)
+    return (head, *(_fact(fact_id=f"f{i + 2}", occurred_on=day, listed_in="f1") for i in range(listed)))
+
+
+def test_many_events_come_as_a_summary_and_the_ones_that_matter():
+    result = _result(EvidenceResultStatus.ANSWERED, _events(20))
+    assert (result.facts[0].value.value, len(result.facts)) == (40, 21)
+    assert _result(EvidenceResultStatus.ANSWERED, tuple(_fact(fact_id=f"f{i}") for i in range(1, 21)))
+
+
+def test_facts_that_dont_agree_with_each_other_are_rejected():
+    head, *listed = _events(3)
+    absent = _fact(fact_id="f9", **ABSENT)
+    for facts, match in [
+        ((head, *listed[:2]), "how many of its events"),
+        (tuple(listed), "belongs to a summary"),
+        ((head, *listed[:2], _fact("v2", fact_id="f8", occurred_on=date(2026, 6, 3), listed_in="f1")), "is about"),
+        ((head, *listed[:2], listed[2].model_copy(update={"account_ref": "A9"})), "is about"),
+        ((head, *listed[:2], listed[2].model_copy(update={"occurred_on": date(2026, 6, 29)})), "first and last"),
+        ((*_events(20), _fact(fact_id="f30")), "at most 20"),
+        ((_fact(), _fact()), "own id"),
+        (tuple(_fact(fact_id=f"f{i}") for i in range(1, 22)), "at most 20"),
+        ((_fact(), absent), "both found and absent"),
+    ]:
+        with pytest.raises(ValidationError, match=match):
+            _result(EvidenceResultStatus.ANSWERED, facts)
+    other_account = _fact(account_ref="A2")  # absent on one account and found on another: two facts
+    assert _result(EvidenceResultStatus.ANSWERED, (other_account, absent))
+    with pytest.raises(ValidationError, match="number of events"):
+        _events(3, count=2)
+    with pytest.raises(ValidationError):
+        _events(21)
+
+
+def test_a_result_says_why_each_point_is_unanswered():
+    partial = _result(EvidenceResultStatus.PARTIAL, (_fact(),), ("v2",))
+    assert (partial.why_unanswered("v1"), partial.why_unanswered("v2")) == (None, UnansweredReason.NO_HISTORY)
+    with pytest.raises(ValueError, match="not asked"):
+        partial.why_unanswered("v9")
+    assert _result(EvidenceResultStatus.FAILED).why_unanswered("v1") is UnansweredReason.FAILED
+    assert _result(EvidenceResultStatus.NOT_AVAILABLE).why_unanswered("v1") is UnansweredReason.NOT_CONNECTED
+    searched = _found(EvidenceResultStatus.NOT_FOUND, unanswered_point_ids=("v1", "v2"), blocked_point_ids=("v2",))
+    assert searched.why_unanswered("v1") is UnansweredReason.NOTHING_FOUND  # a document search, which looked
+    assert searched.why_unanswered("v2") is UnansweredReason.BLOCKED
+
+
+def test_the_points_a_service_could_not_look_for_are_told_apart():
+    def nothing(reason):
+        return _result(EvidenceResultStatus.NOT_FOUND, unanswered=("v1",), reason=reason).unsearched_point_ids
+
+    assert nothing("NOT_PROVEN") == ()  # it looked
+    assert nothing("DATA_NOT_LOADED") == nothing("NOT_KEPT") == ("v1",)
+
+
+def test_a_result_stored_before_reasons_were_kept_still_loads():
+    stored = _found(EvidenceResultStatus.NOT_FOUND, unanswered_point_ids=("v1",)).model_dump(mode="json")
+    for later in ("unanswered_reasons", "records_ref"):
+        del stored[later]
+    assert EvidenceResult.model_validate(stored).why_unanswered("v1") is UnansweredReason.NOTHING_FOUND
+    entry = EvidenceIndexEntry(node_id="a", service_id="documents.chc", status="NOT_FOUND", result_ref=REF)
+    old = entry.model_dump(mode="json")
+    del old["unsearched_point_ids"]
+    assert EvidenceIndexEntry.model_validate(old) == entry
+
+
+@pytest.mark.parametrize(
+    ("status", "kw", "match"),
+    [
+        ("NOT_FOUND", {"unanswered_point_ids": ("v1",)}, "has one reason"),  # could it look, or not?
+        ("PARTIAL", {"facts": (_fact(),), "unanswered_point_ids": ("v2",)}, "has one reason"),
+        ("NOT_FOUND", {"unanswered_point_ids": ("v1", "v2"), "unanswered_reasons": _why(v1="NO_KEY")}, "has one"),
+        ("ANSWERED", {"facts": (_fact(),), "unanswered_reasons": _why(v1="NO_KEY")}, "has one"),
+        ("NOT_FOUND", {"unanswered_point_ids": ("v1",), "unanswered_reasons": _why(v1="NO_KEY") * 2}, "has one"),
+        ("NOT_FOUND", {"unanswered_point_ids": ("v1",), "unanswered_reasons": _why(v1="BLOCKED")}, "itself"),
+        ("NOT_FOUND", {"unanswered_point_ids": ("v1",), "unanswered_reasons": _why(v1="NOTHING_FOUND")}, "NOT_PROVEN"),
+        (
+            "FAILED",
+            {"unanswered_point_ids": ("v1",), "unanswered_reasons": _why(v1="NO_KEY"), "error_code": "X"},
+            "reason for all",
+        ),
+    ],
+)
+def test_a_record_service_gives_each_unanswered_point_one_reason(status, kw, match):
+    with pytest.raises(ValidationError, match=match):
+        EvidenceResult(
+            request_id="claim-c1-structured_data",
+            service_id="structured_data",
+            service_version="1",
+            status=status,
+            **kw,
+        )
+
+
+def test_a_missing_source_names_the_kind_of_record_and_nothing_about_the_customer():
+    with pytest.raises(ValidationError, match="names the kind"):
+        UnansweredPoint(point_id="v1", reason="NOT_KEPT")
+    with pytest.raises(ValidationError, match="names the kind"):
+        UnansweredPoint(point_id="v1", reason="NO_KEY", needed=NeededRecord(kind="DISPUTES"))
+    assert NeededRecord(kind="OTHER", description="branch visit records")
+    for kw in (
+        {"kind": "OTHER"},
+        {"kind": "OTHER", "description": "  "},
+        {"kind": "DISPUTES", "description": "x"},
+        {"kind": "OTHER", "description": "case 1234"},
+        {"kind": "OTHER", "description": "a@example.com"},
+        {"kind": "OTHER", "description": "x" * 81},
+    ):
+        with pytest.raises(ValidationError):
+            NeededRecord(**kw)
+
+
+def test_a_fact_about_an_account_the_request_didnt_name_says_so():
+    request = _request(account_refs=("A1",))
+    for account, outside, fits in (("A1", False, True), ("A2", True, True), ("A2", False, False), ("A1", True, False)):
+        fact = _fact(account_ref=account, outside_request=outside)
+        assert _result(EvidenceResultStatus.ANSWERED, (fact,)).fits(request) is fits
+    assert _result(EvidenceResultStatus.ANSWERED, (_fact(),)).fits(request)  # about the customer, not an account
+    assert _result(EvidenceResultStatus.ANSWERED, (_fact(account_ref="A2"),)).fits(_request())  # none was named
 
 
 # -- C07: passages, nothing found, the index ------------------------------------------------

@@ -254,6 +254,7 @@ class _Executor:
             status=result.status,
             result_ref=ref,
             blocked_point_ids=result.blocked_point_ids,
+            unsearched_point_ids=result.unsearched_point_ids,
         )
 
     def finish(self, index: EvidenceIndex) -> None:

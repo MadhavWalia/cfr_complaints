@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -12,7 +12,12 @@ from cfr_v2.contracts import (
     EvidenceResult,
     EvidenceResultStatus,
     RequestPoint,
+    SearchCondition,
+    Searched,
     TemporalQuality,
+    UnansweredPoint,
+    UnansweredReason,
+    Value,
 )
 from cfr_v2.llm import ModelBlockedError
 from cfr_v2.llm.client import ModelConfigError, ModelRateLimitedError
@@ -39,9 +44,10 @@ class Records:
             raise self.raises.pop(0)
         facts = tuple(
             EvidenceFact(
+                fact_id=f"f{p[1:]}",
                 point_id=p,
                 name="hold_released",
-                value=True,
+                value=Value(value=True),
                 source="label",
                 observed_at=datetime(2026, 12, 1, tzinfo=UTC),
                 temporal_quality=TemporalQuality.HISTORICAL_VERIFIED,
@@ -58,6 +64,7 @@ class Records:
             status=EvidenceResultStatus(status),
             facts=facts,
             unanswered_point_ids=missing,
+            unanswered_reasons=tuple(UnansweredPoint(point_id=p, reason=UnansweredReason.NOT_PROVEN) for p in missing),
         )
 
 
@@ -70,6 +77,83 @@ class TestARecordServiceKeepsTheContract(AdapterContract):
 
     def cannot_answer(self):
         return Case(Records(raises=[RetrievalFailedError("NO_SUCH_ACCOUNT")]), REQUEST)
+
+
+class Answers(Records):
+    """Answers as told: the facts and reasons given, whatever was asked."""
+
+    def __init__(self, facts=(), reasons=()):
+        super().__init__()
+        self.facts, self.reasons = facts, reasons
+
+    async def retrieve(self, request, context):
+        return EvidenceResult(
+            request_id=request.request_id,
+            service_id=self.service_id,
+            service_version=self.version,
+            status="PARTIAL" if self.facts else "NOT_FOUND",
+            facts=self.facts,
+            unanswered_point_ids=tuple(r.point_id for r in self.reasons),
+            unanswered_reasons=self.reasons,
+        )
+
+
+def test_a_record_service_shows_an_absence_a_partial_count_or_a_reason():
+    """The three answers C08 must tell apart (LDR-0060), through the wrapper every service goes through."""
+    first, second = REQUEST.point_ids
+    seen = {
+        "source": "label",
+        "observed_at": datetime(2026, 12, 1, tzinfo=UTC),
+        "temporal_quality": "HISTORICAL_VERIFIED",
+    }
+    searched = Searched(
+        start=date(2026, 6, 1),
+        end=date(2026, 6, 30),
+        complete_through=date(2026, 11, 29),
+        time_zone="America/Phoenix",
+        records_seen=37,
+        confirmed=tuple(SearchCondition),
+    )
+    absent = EvidenceFact(fact_id="f1", point_id=first, name="reversed", absent=True, searched=searched, **seen)
+    partial = EvidenceFact(
+        fact_id="f1", point_id=first, name="attempts", value=Value(value=500), incomplete="TRUNCATED", **seen
+    )
+    not_loaded = (UnansweredPoint(point_id=second, reason="DATA_NOT_LOADED"),)
+    for fact in (absent, partial):
+        result = run(Answers((fact,), not_loaded), REQUEST)
+        assert result.facts == (fact,) and result.unsearched_point_ids == (second,)
+    both = tuple(UnansweredPoint(point_id=p, reason="NOT_PROVEN") for p in REQUEST.point_ids)
+    assert run(Answers(reasons=both), REQUEST).unsearched_point_ids == ()
+
+
+def test_a_finding_that_breaks_the_rules_fails_its_service_only_and_is_asked_for_once(caplog):
+    class Wrong(Records):
+        async def retrieve(self, request, context):
+            self.calls += 1
+            Value(value="SECRET 49,90", unit="USD")
+
+    adapter = Wrong()
+    result = run(adapter, REQUEST)
+    assert (result.status, result.error_code, adapter.calls) == (EvidenceResultStatus.FAILED, "RESULT_INVALID", 1)
+    assert "invalid Value" in caplog.text and "SECRET" not in caplog.text
+
+
+def test_a_fact_on_an_account_nobody_asked_about_fails_the_result_unless_it_says_so():
+    first, second = REQUEST.point_ids
+    reason = (UnansweredPoint(point_id=second, reason="NO_HISTORY"),)
+    for outside, code in ((True, None), (False, "RESULT_MISMATCH")):
+        fact = EvidenceFact(
+            fact_id="f1",
+            point_id=first,
+            name="hold_placed",
+            value=Value(value=True),
+            source="label",
+            observed_at=datetime(2026, 12, 1, tzinfo=UTC),
+            temporal_quality="HISTORICAL_VERIFIED",
+            account_ref="A2",
+            outside_request=outside,
+        )
+        assert run(Answers((fact,), reason), REQUEST).error_code == code
 
 
 def test_an_outage_is_retried_then_recorded_so_the_case_goes_on():

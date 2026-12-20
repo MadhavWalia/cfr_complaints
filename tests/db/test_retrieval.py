@@ -27,6 +27,7 @@ from cfr_v2.contracts import (
     TaskEdge,
     TaskKind,
     TaskNode,
+    UnansweredPoint,
     VerificationScope,
     canonical_json,
     request_id_for,
@@ -69,13 +70,13 @@ def _node(claim_id: str, service_id: str, runnable: bool = True) -> TaskNode:
     )
 
 
-def _planning(claims=("c1", "c2")):
-    """A ``c05.planning`` handler: two searches and a service that isn't connected, per claim."""
+def _planning(claims=("c1", "c2"), records=False):
+    """A ``c05.planning`` handler: two searches and a record service, connected if ``records``, per claim."""
 
     def handle(inp) -> StageOutput:
         nodes, edges = [], []
         for c in claims:
-            retrievals = [_node(c, s) for s in SERVICES] + [_node(c, "structured_data", runnable=False)]
+            retrievals = [_node(c, s) for s in SERVICES] + [_node(c, "structured_data", runnable=records)]
             coverage = TaskNode(
                 node_id=f"coverage.{c}",
                 kind=TaskKind.COVERAGE,
@@ -95,7 +96,7 @@ def _planning(claims=("c1", "c2")):
             verification_ref=REF,
             routing_ref=REF,
             evidence_services_version="evidence-services-3",
-            runnable_retrievals=2 * len(claims),
+            runnable_retrievals=(2 + records) * len(claims),
         )
         result = PlanningResult(
             plan=plan,
@@ -126,7 +127,11 @@ class Service:
             service_version=self.version,
             status=EvidenceResultStatus.NOT_FOUND,
             unanswered_point_ids=request.point_ids,
+            unanswered_reasons=self.reasons(request),
         )
+
+    def reasons(self, request):
+        return ()
 
 
 def _start(running, store, *, retrieves=True, claims=("c1", "c2"), **settings):
@@ -189,6 +194,26 @@ def test_a_plans_retrievals_run_after_it_and_are_indexed(running, store):
         assert commits[entry.node_id].output_artifact_refs == (entry.result_ref,)
         content = store.get(entry.result_ref, classification=Classification.INTERNAL, authorization=READER)
         assert EvidenceResult.model_validate_json(content).status is entry.status
+
+
+class RecordService(Service):
+    """A record service: no record for the first claim, and no way to look for the second."""
+
+    def reasons(self, request):
+        reason = "NOT_PROVEN" if request.claim_id == "c1" else "DATA_NOT_LOADED"
+        return tuple(UnansweredPoint(point_id=p, reason=reason) for p in request.point_ids)
+
+
+def test_the_index_lists_what_could_not_be_looked_for_and_leaves_review_to_c08(running, store):
+    ref, _ = _start(running, store)
+    running.handlers["c05.planning"] = _planning(records=True)
+    running.retrieval.adapters["structured_data"] = RecordService("structured_data")
+    _, handle = submit(make_request("not-loaded"), release_manifest_ref=ref)
+    assert handle.get_result() == "EVIDENCE_READY"
+    _, _, _, index = _read(running, store, "not-loaded")
+    unsearched = {e.node_id: e.unsearched_point_ids for e in index.entries if e.unsearched_point_ids}
+    assert unsearched == {"retrieve.c2.structured_data": ("v1",)}
+    assert not index.needs_review
 
 
 def test_a_release_without_retrieval_ends_at_the_plan(running, store):

@@ -644,7 +644,7 @@ class PointEvidence:
     point_id: str
     question: str
     passages: tuple[PassageView, ...]
-    blocked: bool  # the gateway blocked its search: nothing found may not mean nothing there
+    outcome: str  # what came of it, in words: "Nothing found" only when it was looked for
 
 
 @dataclass(frozen=True)
@@ -652,7 +652,8 @@ class RetrievalView:
     node_id: str
     service: str
     status: str
-    said: str  # what came back, in words
+    said: str  # what came back: a badge
+    detail: str
     points: tuple[PointEvidence, ...]
     ref: str
     problem: str | None = None  # why its result can't be shown
@@ -670,6 +671,71 @@ class EvidenceView:
     unread: int = 0  # retrievals whose result can't be shown: the counts leave them out
 
 
+# Why a record service has no answer (LDR-0060). Only the first two looked.
+REASON_WORDS = {
+    "NOTHING_FOUND": "Nothing found",
+    "NOT_PROVEN": "No record found, but it may exist",
+    "NOT_KEPT": "This source doesn't keep that",
+    "NO_KEY": "No key to look it up by",
+    "NO_THEME": "No data for this yet",
+    "NO_CHECK": "No check for this yet",
+    "NO_DATES": "The claim gives no date to search by",
+    "NOT_APPROVED": "Not approved for this use",
+    "NO_HISTORY": "The source keeps no history",
+    "OUTSIDE_WINDOW": "Older than the data we have",
+    "DATA_NOT_LOADED": "The data wasn't loaded",
+    "TRUNCATED": "Too many records to read",
+    "AMBIGUOUS": "Several records fit",
+}
+LOOKED = ("NOTHING_FOUND", "NOT_PROVEN")
+
+
+def _facts_outcome(facts: Sequence[Mapping[str, Any]]) -> str:
+    """A record service's facts for a point: a summary by its count, not by the events listed under it."""
+    said = []
+    for f in facts:
+        if f.get("summary"):
+            count = (f.get("value") or {}).get("value")
+            said.append(f"{'at least ' if f.get('incomplete') else ''}{count} event{'' if count == 1 else 's'}")
+    single = [f for f in facts if not (f.get("summary") or f.get("listed_in") or f.get("absent"))]
+    if single:
+        partial = " from part of the data" if any(f.get("incomplete") for f in single) else ""
+        said.append(f"{len(single)} fact{'' if len(single) == 1 else 's'}{partial}")
+    absent = sum(1 for f in facts if f.get("absent"))
+    if absent:
+        said.append("shown not to be recorded" if absent == len(facts) else f"{absent} shown not to be recorded")
+    words = ", ".join(said)
+    return words[:1].upper() + words[1:]
+
+
+def _point_outcome(result: Mapping[str, Any], point_id: str, passages: int, reason: str) -> str:
+    if passages:
+        return f"{passages} passage{'' if passages == 1 else 's'}"
+    if facts := [f for f in result.get("facts") or () if f.get("point_id") == point_id]:
+        return _facts_outcome(facts)
+    if point_id in (result.get("blocked_point_ids") or ()):
+        return "Blocked by the gateway"
+    if result.get("status") == "FAILED":
+        return "Not searched"
+    return REASON_WORDS.get(reason, "No answer")
+
+
+def _said(status: str, reasons: Mapping[str, str], points: int, answered: int, error: str | None) -> tuple[str, str]:
+    """What came back, as a badge of at most three words (the DLS Badge's limit) and its detail."""
+    if status == "PARTIAL":
+        return "Partly found", f"{answered} of {points} points" if points else ""
+    if status == "FAILED":
+        return "Failed", error or ""
+    if status == "NOT_FOUND":  # it may not have been able to look (LDR-0060)
+        unsearched = sum(1 for r in reasons.values() if r not in LOOKED)
+        if unsearched:
+            return "Couldn't look", "" if unsearched == points else f"for {unsearched} of {points} points"
+        return ("Not proven", "no record found") if "NOT_PROVEN" in reasons.values() else ("Nothing found", "")
+    return {"ANSWERED": ("Found", "something for every point"), "NOT_AVAILABLE": ("Not connected yet", "")}.get(
+        status, (status, "")
+    )
+
+
 def evidence_view(results: Mapping[str, Any], evidence: Mapping[str, Any]) -> EvidenceView | None:
     """What the case page shows under C07; ``None`` without an index."""
     index, verification = results.get("c07.retrieval"), results.get("c05.verification")
@@ -682,37 +748,39 @@ def evidence_view(results: Mapping[str, Any], evidence: Mapping[str, Any]) -> Ev
     for entry in index["entries"]:
         status, result = entry.get("status"), evidence.get(entry.get("node_id"))
         views: list[PointEvidence] = []
+        reasons: dict[str, str] = {}
+        answered: set[str] = set()
         if isinstance(result, Mapping):
-            blocked = set(result.get("blocked_point_ids") or ())
+            reasons = {u.get("point_id"): u.get("reason") for u in result.get("unanswered_reasons") or ()}
             by_point: dict[str, list[Mapping[str, Any]]] = {p: [] for p in result.get("unanswered_point_ids") or ()}
+            for fact in result.get("facts") or ():
+                by_point.setdefault(fact.get("point_id"), [])
             for passage in result.get("passages") or ():
                 by_point.setdefault(passage.get("point_id"), []).append(passage)
+            answered = set(by_point) - set(result.get("unanswered_point_ids") or ())
             for point_id, passages in sorted(by_point.items(), key=lambda kv: int(kv[0][1:])):
                 shown = tuple(
                     PassageView(cited({**p, "url": None}), excerpt(p.get("text", "")), _web_address(p.get("url")))
                     for p in sorted(passages, key=lambda p: p.get("rank") or 0)
                 )
-                views.append(PointEvidence(point_id, questions.get(point_id, ""), shown, point_id in blocked))
+                said_of = _point_outcome(result, point_id, len(shown), reasons.get(point_id, "NOTHING_FOUND"))
+                views.append(PointEvidence(point_id, questions.get(point_id, ""), shown, said_of))
         if status != "NOT_AVAILABLE":
             asked += 1
         searched += len(views)
-        with_hits = sum(1 for v in views if v.passages)
+        with_hits = len(answered)
         found += with_hits
-        said = {
-            "ANSWERED": "Found something for every point",
-            "PARTIAL": f"Found something for {with_hits} of {len(views)} points"
-            if views
-            else "Found something for some points",
-            "NOT_FOUND": "Found nothing",
-            "FAILED": f"Failed ({result.get('error_code')})" if isinstance(result, Mapping) else "Failed",
-            "NOT_AVAILABLE": "Not connected yet",
-        }.get(status, status or "")
+        error = result.get("error_code") if isinstance(result, Mapping) else None
+        said, detail = _said(status or "", reasons, len(views), with_hits, error)
+        if status == "NOT_FOUND" and not isinstance(result, Mapping):  # unread: it may not have looked
+            said, detail = "Can't be shown", ""
         branches.setdefault(entry.get("claim_id"), []).append(
             RetrievalView(
                 entry.get("node_id") or "",
                 entry.get("service_id") or "",
                 status or "",
                 said,
+                detail,
                 tuple(views),
                 entry.get("result_ref") or "",
                 result.reason if isinstance(result, Withheld) else None,
