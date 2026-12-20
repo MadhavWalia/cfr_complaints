@@ -23,6 +23,7 @@ from cfr_v2.contracts import (
     UnansweredReason,
     Value,
 )
+from cfr_v2.contracts.coverage import SEARCHED
 
 from .evidence import FoundFact, PointEvidence
 
@@ -49,13 +50,19 @@ def judge_unread(evidence: PointEvidence, due_on: date | None = None) -> PointCo
         raise ValueError(f"{evidence.point.point_id} has sections to read")
     if (records := judge_records(evidence, due_on)) is not None:
         return records
-    # A second search that failed doesn't undo what the first one showed
-    reasons = {s.reason for s in evidence.sources if not s.second_search}
-    searched = all(s.is_guidance for s in evidence.sources) and reasons <= {R.NOTHING_FOUND, R.NOT_CONNECTED}
-    if searched and R.NOTHING_FOUND in reasons:
+    why = unsearched(evidence)
+    if why is None:
         return _covered(evidence, PointOutcome.NOT_FOUND, reason=R.NOTHING_FOUND)
-    why = min((r for r in reasons if r is not None and r is not R.NOTHING_FOUND), key=REASON_ORDER.index)
     return _covered(evidence, PointOutcome.UNAVAILABLE, reason=why)
+
+
+def unsearched(evidence: PointEvidence) -> UnansweredReason | None:
+    """Why "nothing there answers it" can't be said, or None if everything we have was searched."""
+    # A second search that failed doesn't undo what the first one showed
+    first = [s for s in evidence.sources if not s.second_search]
+    looked = any(s.is_guidance and s.reason in (None, R.NOTHING_FOUND) for s in first)
+    holding = {s.reason for s in first if not (looked and s.is_guidance and s.reason in SEARCHED)}
+    return min((r for r in holding if r not in (None, R.NOTHING_FOUND)), key=REASON_ORDER.index, default=None)
 
 
 def judge_records(evidence: PointEvidence, due_on: date | None = None) -> PointCoverage | None:

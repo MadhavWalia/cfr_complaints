@@ -66,6 +66,7 @@ ANSWERED, PARTIAL, NOT_FOUND, UNAVAILABLE = PointOutcome
     [
         lambda: point(ANSWERED, quotes=(quote(),), applies_when=("consumer cards",)),
         lambda: point(ANSWERED, source(), source(PROCEDURES), quotes=(quote(), quote(PROCEDURES))),
+        lambda: point(ANSWERED, quotes=(quote(PROCEDURES),)),  # a section found for another question
         lambda: point(ANSWERED, source(RECORDS), facts=(fact(),), searched_through=date(2026, 7, 5)),
         lambda: point(ANSWERED, source(), source(PROCEDURES, R.FAILED), quotes=(quote(),)),
         lambda: point(PARTIAL, quotes=(quote(),), missing="what applies to this product"),
@@ -123,7 +124,7 @@ def test_each_outcome_as_the_design_has_it(made):
         (lambda: point(PARTIAL, quotes=(quote(),), missing=" "), "never empty"),
         # evidence is from where it says
         (lambda: point(ANSWERED, facts=(fact(CHC),)), "a record service"),
-        (lambda: point(ANSWERED, quotes=(quote(PROCEDURES),)), "a guidance store that gave"),
+        (lambda: point(ANSWERED, source(RECORDS), quotes=(quote(),)), "needs guidance"),
         (lambda: point(ANSWERED, source(), source(), quotes=(quote(),)), "listed once"),
         (lambda: point(ANSWERED, quotes=(quote(), quote())), "cited once"),
         (lambda: point(ANSWERED, quotes=(quote(),), searched_through=date(2026, 7, 5)), "only an absence"),

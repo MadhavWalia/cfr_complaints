@@ -117,6 +117,7 @@ class EvidencePassage(Contract):
     url: str | None = None  # an article's
     page_start: int | None = Field(default=None, ge=1)  # a procedure's
     page_end: int | None = Field(default=None, ge=1)
+    revised_on: date | None = None  # the procedure's latest revision or review; articles give none
     text: str  # redacted when the snapshot was made
     rank: int = Field(ge=1)  # 1 is the best of its point's; LightRAG gives no score
 

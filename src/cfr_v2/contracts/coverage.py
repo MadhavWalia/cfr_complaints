@@ -185,9 +185,9 @@ class PointCoverage(Contract):
         gave = {s.node_id: s for s in self.sources if s.reason is None}
         if any(f.node_id not in gave or gave[f.node_id].is_guidance for f in self.facts):
             raise ValueError("a fact comes from a record service that gave something")
-        read = {s.service_id for s in gave.values() if s.is_guidance}
-        if any(q.section.service_id not in read for q in self.quotes):
-            raise ValueError("a quote comes from a guidance store that gave something")
+        # From any store: a section found for one question may answer another
+        if self.quotes and not any(s.is_guidance for s in gave.values()):
+            raise ValueError("a quote needs guidance that gave something")
         for cited in (self.facts, self.quotes):
             if len(cited) != len(set(cited)):
                 raise ValueError("a fact or a quote is cited once")

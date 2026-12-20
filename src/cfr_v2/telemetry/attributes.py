@@ -75,6 +75,11 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
         "runnable_retrievals",
         "found",
         "unanswered",
+        # C08 coverage (counts only)
+        "questions",
+        "asked_again",
+        "not_verified",
+        "answered",
         # C03 selection (counts and statuses only)
         "selection_status",
         "candidates",

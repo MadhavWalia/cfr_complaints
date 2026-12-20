@@ -21,6 +21,7 @@ from .chc import (
 )
 from .coverage import (
     COVERAGE_CAUSES,
+    QUOTES_MAX,
     ClaimCoverage,
     CoverageReason,
     CoverageReport,
@@ -184,6 +185,7 @@ __all__ = [
     "ANSWER_KINDS",
     "COVERAGE_CAUSES",
     "MANDATORY_TASK_KINDS",
+    "QUOTES_MAX",
     "REQUIRED_CHECK",
     "RESERVED_CAPABILITIES",
     "RESERVED_VERSION",

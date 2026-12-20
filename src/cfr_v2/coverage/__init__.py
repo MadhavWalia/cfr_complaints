@@ -4,13 +4,19 @@ lld/components/c08-coverage/README.md). It never says whether American Express m
 from __future__ import annotations
 
 from .evidence import PointEvidence, Retrieved, gather
+from .program import COVER_PROGRAM_ID, COVER_VERSION
 from .readiness import claims_coverage, review_flags
+from .reading import Subject, cover
 from .rules import judge_records, judge_unread, needs_reading
 
 __all__ = [
+    "COVER_PROGRAM_ID",
+    "COVER_VERSION",
     "PointEvidence",
     "Retrieved",
+    "Subject",
     "claims_coverage",
+    "cover",
     "gather",
     "judge_records",
     "judge_unread",
