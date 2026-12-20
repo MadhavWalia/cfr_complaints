@@ -270,6 +270,19 @@ after review.
 it the default (`IntakeSettings.release_id`, `.env.example`). A unit test fails until you do, and
 workers refuse to start while runs of the old release are queued (LDR-0022).
 
+## Finding systems we don't have (LDR-0061)
+
+```bash
+python -m cfr_v2.gaps systems    # reads the procedure and CHC snapshots the current release pins
+```
+
+It writes `var/gaps/systems.xlsx`: the names our own documents use as places to look ("log in to X", "the X system"), each
+with where it was found, for a person to check. It uses no model and no customer data, and prints counts only. **The workbook
+quotes internal documents and names internal systems: keep it local.** Systems already known go in
+`config/structured_data/known-systems.csv` (columns `name`, `aliases` separated by `;`, `status`), and terms that are no
+system in `not-systems.csv` beside it (`term`, `match`: `name` for the whole name or `word`, `why`). Git ignores both. Listed
+terms are pruned after the search, to a sheet called "left out".
+
 ## Prompt optimization (LDR-0027)
 
 Every model prompt is a DSPy program with one predictor whose instructions can be optimized
