@@ -20,6 +20,7 @@ from .chc import (
     ChcSnapshotEntry,
 )
 from .coverage import (
+    COVERAGE_CAUSES,
     ClaimCoverage,
     CoverageReason,
     CoverageReport,
@@ -181,6 +182,7 @@ from .verification import (
 
 __all__ = [
     "ANSWER_KINDS",
+    "COVERAGE_CAUSES",
     "MANDATORY_TASK_KINDS",
     "REQUIRED_CHECK",
     "RESERVED_CAPABILITIES",

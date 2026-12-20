@@ -36,9 +36,10 @@ class CoverageReason(StrEnum):
     NOT_VERIFIED = "NOT_VERIFIED"  # the model gave an answer, and no quote that is really in the section
     NO_DUE_DATE = "NO_DUE_DATE"  # no record that a promise was kept, and no date it was due by
     NOT_DUE_YET = "NOT_DUE_YET"  # it was due after the last day searched
+    SEARCHED_LATER = "SEARCHED_LATER"  # the days searched begin after it was due
 
 
-NOT_DECIDABLE = frozenset({CoverageReason.NO_DUE_DATE, CoverageReason.NOT_DUE_YET})
+NOT_DECIDABLE = frozenset({CoverageReason.NO_DUE_DATE, CoverageReason.NOT_DUE_YET, CoverageReason.SEARCHED_LATER})
 
 
 # What a guidance store may say for "nothing there answers" to hold: it was searched, or we don't have it yet.
@@ -282,7 +283,7 @@ class ReviewCause(StrEnum):
 
 
 # The causes an open point's own reason gives, besides its claim being LIMITED.
-CAUSES: dict[UnansweredReason | CoverageReason, ReviewCause] = {
+COVERAGE_CAUSES: dict[UnansweredReason | CoverageReason, ReviewCause] = {
     UnansweredReason.FAILED: ReviewCause.RETRIEVAL_FAILED,
     UnansweredReason.BLOCKED: ReviewCause.SEARCH_BLOCKED,
     CoverageReason.NOT_VERIFIED: ReviewCause.NOT_VERIFIED,
@@ -302,7 +303,7 @@ class ReviewFlag(Contract):
             raise ValueError("a flag names points by their ids")
         if self.cause is ReviewCause.NOT_ASSESSED and self.point_ids:
             raise ValueError("a claim that wasn't assessed has no points")
-        if self.cause in CAUSES.values() and not self.point_ids:
+        if self.cause in COVERAGE_CAUSES.values() and not self.point_ids:
             raise ValueError("such a flag names its points")
         return self
 
@@ -342,6 +343,6 @@ class CoverageReport(Contract):
             if limited is not None and set(limited) != {p.point_id for p in c.open_points}:
                 raise ValueError("a LIMITED flag names the claim's open points")
             for p in c.open_points:
-                if (cause := CAUSES.get(p.reason)) and p.point_id not in flagged.get((cause, c.claim_id), ()):
+                if (cause := COVERAGE_CAUSES.get(p.reason)) and p.point_id not in flagged.get((cause, c.claim_id), ()):
                     raise ValueError(f"an open point that is {p.reason} is flagged {cause}")
         return self
