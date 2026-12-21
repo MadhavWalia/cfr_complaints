@@ -73,7 +73,7 @@ def test_changes_need_the_pages_csrf_token(tmp_path):
 
 def _status(**kw):
     line = tuple(
-        pipeline.Stop(s, label, n) for (s, label), n in zip(pipeline.LINE, (2, 3, 1, 0, 0, 48, 0, 0), strict=True)
+        pipeline.Stop(s, label, n) for (s, label), n in zip(pipeline.LINE, (2, 3, 1, 0, 0, 48, 0, 0, 0, 0), strict=True)
     )
     return pipeline.PipelineStatus(
         line=line, failed=kw.get("failed", 0), releases=kw.get("releases", ()), workers=kw.get("workers", ())

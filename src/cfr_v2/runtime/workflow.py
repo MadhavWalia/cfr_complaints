@@ -38,9 +38,10 @@ from cfr_v2.telemetry import (
 
 from . import jobs, metrics, workers
 from .context import Runtime
+from .coverage_exec import CoverageFailedError
 from .outputs import described, register_described
 from .plan_exec import PlanNotRunnableError, execute_plan
-from .stages import FINAL_STATE, RETRIEVAL, STAGES, PermanentStageError, Stage, StageInput
+from .stages import COVERAGE, FINAL_STATE, RETRIEVAL, STAGES, PermanentStageError, Stage, StageInput
 
 logger = get_logger(__name__)
 
@@ -203,6 +204,8 @@ def _execute(rt: Runtime, run_id: str) -> None:
             execute_plan(rt, run_id, upstream[-1], release)
         except PlanNotRunnableError as exc:
             raise StageFailedError(RETRIEVAL.logical_task_id) from exc
+        except CoverageFailedError as exc:  # the model's own error, when it is the cause
+            raise StageFailedError(COVERAGE.logical_task_id) from (exc.__cause__ or exc)
         except ModelError as exc:  # raised only when the model itself can't be used, or for a later retry
             if exc.task_status is TaskStatus.FAILED_PERMANENT:
                 raise StageFailedError(RETRIEVAL.logical_task_id) from exc

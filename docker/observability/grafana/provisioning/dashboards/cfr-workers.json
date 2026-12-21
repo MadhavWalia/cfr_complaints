@@ -676,6 +676,14 @@
                       "EVIDENCE_READY": {
                         "text": "Evidence ready",
                         "index": 7
+                      },
+                      "COVERING": {
+                        "text": "C08 coverage",
+                        "index": 8
+                      },
+                      "COVERAGE_READY": {
+                        "text": "Coverage ready",
+                        "index": 9
                       }
                     }
                   }

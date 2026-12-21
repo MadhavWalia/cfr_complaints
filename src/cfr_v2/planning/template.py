@@ -8,7 +8,7 @@ service the pinned registry marks NOT_AVAILABLE is planned with ``runnable=False
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from cfr_v2.contracts import (
     RESERVED_CAPABILITIES,
@@ -32,7 +32,7 @@ from cfr_v2.contracts import (
 )
 
 PLAN_PROGRAM_ID = "c05.planning"
-PLAN_VERSION = "plan-2"  # bump on any change to the template's branches, requests, nodes or edges
+PLAN_VERSION = "plan-3"  # bump on any change to the template's branches, requests, nodes or edges
 CASE = "case"  # the case-level branch's key in node ids
 DEFAULT_LOOKBACK_MONTHS = 6  # Historical Calls (LDR-0047 decision 2); a setting
 
@@ -42,13 +42,21 @@ def branch_key(claim_id: str | None) -> str:
 
 
 def stage_node(
-    kind: TaskKind, node_id: str, *, claim_id: str | None = None, vertical_id: str | None = None, injected: bool = False
+    kind: TaskKind,
+    node_id: str,
+    *,
+    claim_id: str | None = None,
+    vertical_id: str | None = None,
+    injected: bool = False,
+    capabilities: Mapping[str, str] | None = None,
 ) -> TaskNode:
+    """A C08-C13 task, at the version the release lists for it, else ``reserved``: one that won't run yet."""
+    capability = RESERVED_CAPABILITIES[kind]
     return TaskNode(
         node_id=node_id,
         kind=kind,
-        capability_id=RESERVED_CAPABILITIES[kind],
-        capability_version=RESERVED_VERSION,
+        capability_id=capability,
+        capability_version=(capabilities or {}).get(capability, RESERVED_VERSION),
         claim_id=claim_id,
         vertical_id=vertical_id,
         scope=VerificationScope.CLAIM if claim_id else VerificationScope.CASE,
@@ -118,7 +126,13 @@ def template_plan(
     *,
     run_id: str,
     lookback_months: int = DEFAULT_LOOKBACK_MONTHS,
+    capabilities: Mapping[str, str] | None = None,
 ) -> ExecutionPlan:
+    """``capabilities``: the versions the run's release lists for C08 to C13."""
+
+    def stage(kind: TaskKind, node_id: str, **kw) -> TaskNode:
+        return stage_node(kind, node_id, capabilities=capabilities, **kw)
+
     nodes: list[TaskNode] = []
     edges: list[TaskEdge] = []
     critiques: list[str] = []
@@ -154,17 +168,19 @@ def template_plan(
             )
             nodes.append(node)
             retrievals.append(node.node_id)
-        if claim_id is None:  # the case-level branch: one conduct check (LDR-0052 §6)
+        coverage = f"coverage.{key}"
+        if claim_id is None:  # the case-level branch: coverage, then one conduct check (LDR-0052 §6, LDR-0062)
             conduct = f"conduct.{key}"
-            nodes.append(stage_node(TaskKind.CASE_CONDUCT, conduct))
-            edges += [TaskEdge(upstream=r, downstream=conduct) for r in retrievals]
+            nodes += [stage(TaskKind.COVERAGE, coverage), stage(TaskKind.CASE_CONDUCT, conduct)]
+            edges += [TaskEdge(upstream=r, downstream=coverage) for r in retrievals]
+            edges.append(TaskEdge(upstream=coverage, downstream=conduct))
             critiques.append(conduct)
             continue
-        coverage, assess, critique = f"coverage.{key}", f"assess.{key}", f"critique.{key}"
+        assess, critique = f"assess.{key}", f"critique.{key}"
         nodes += [
-            stage_node(TaskKind.COVERAGE, coverage, claim_id=claim_id, vertical_id=vertical_id),
-            stage_node(TaskKind.ASSESSMENT, assess, claim_id=claim_id, vertical_id=vertical_id),
-            stage_node(TaskKind.CRITIQUE, critique, claim_id=claim_id, vertical_id=vertical_id),
+            stage(TaskKind.COVERAGE, coverage, claim_id=claim_id, vertical_id=vertical_id),
+            stage(TaskKind.ASSESSMENT, assess, claim_id=claim_id, vertical_id=vertical_id),
+            stage(TaskKind.CRITIQUE, critique, claim_id=claim_id, vertical_id=vertical_id),
         ]
         edges += [TaskEdge(upstream=r, downstream=coverage) for r in retrievals]
         edges += [TaskEdge(upstream=coverage, downstream=assess), TaskEdge(upstream=assess, downstream=critique)]
@@ -178,9 +194,9 @@ def template_plan(
                 if edge not in edges:
                     edges.append(edge)
     nodes += [
-        stage_node(TaskKind.RECONCILIATION, "reconcile"),
-        stage_node(TaskKind.AGGREGATION, "aggregate"),
-        stage_node(TaskKind.PUBLICATION_CHECK, "publication_check"),
+        stage(TaskKind.RECONCILIATION, "reconcile"),
+        stage(TaskKind.AGGREGATION, "aggregate"),
+        stage(TaskKind.PUBLICATION_CHECK, "publication_check"),
     ]
     edges += [TaskEdge(upstream=c, downstream="reconcile") for c in critiques]
     edges += [

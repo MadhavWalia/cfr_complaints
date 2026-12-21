@@ -33,10 +33,10 @@ FOUNDATIONS = {
     "results": {"contracts", "telemetry", "state", "artifacts"},
 }
 
-# C02-C07, which the worker runs. A stage is a function of its input: it takes the stage interface from
+# C02-C08, which the worker runs. A stage is a function of its input: it takes the stage interface from
 # the runtime and nothing else, and gets other stages' results as artifacts. Commands may wire stages
 # together. Intake isn't one: it submits runs.
-STAGES = {"understanding", "selection", "routing", "planning", "verification", "retrieval"}
+STAGES = {"understanding", "selection", "routing", "planning", "verification", "retrieval", "coverage"}
 STAGE_INTERFACE = "cfr_v2.runtime.stages"
 SHARED_BY_STAGES = {"cfr_v2.routing.verticals"}  # reference data: the vertical definitions
 

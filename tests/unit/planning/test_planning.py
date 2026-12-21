@@ -13,8 +13,10 @@ from cfr_v2.contracts import (
     PlanIssue,
     PlanningResult,
     PlanRevisionTrigger,
+    ProgramRef,
     ReleaseManifest,
     RoutingResult,
+    TaskKind,
     VerificationIssue,
     VerificationScope,
     VerificationSet,
@@ -87,7 +89,8 @@ def test_the_template_plans_each_verified_claim_and_the_case(verification):
         "critique.c3",
         "retrieve.case.historical_calls",
         "retrieve.case.structured_data",
-        "conduct.case",  # the case-level branch: one conduct check (LDR-0052 §6)
+        "coverage.case",  # the case-level branch: coverage, then one conduct check (LDR-0052 §6, LDR-0062)
+        "conduct.case",
         "reconcile",
         "aggregate",
         "publication_check",
@@ -108,13 +111,49 @@ def test_the_template_plans_each_verified_claim_and_the_case(verification):
     assert order.index("conduct.case") < order.index("reconcile") < order.index("publication_check")
     assert nodes["conduct.case"].scope is VerificationScope.CASE and nodes["conduct.case"].claim_id is None
     assert nodes["conduct.case"].capability_id == "c09.case_conduct"
-    assert {e.upstream for e in plan.edges if e.downstream == "conduct.case"} == {
+    assert {e.upstream for e in plan.edges if e.downstream == "coverage.case"} == {
         "retrieve.case.historical_calls",
         "retrieve.case.structured_data",
     }
+    assert {e.upstream for e in plan.edges if e.downstream == "conduct.case"} == {"coverage.case"}
     assert (
         nodes["coverage.c1"].capability_id == "c08.coverage" and nodes["coverage.c1"].capability_version == "reserved"
     )
+
+
+def test_c08_tasks_run_at_the_version_the_release_lists(verification):
+    """LDR-0062: a release that lists C08 gets coverage tasks that run; the rest stay reserved."""
+    capabilities = {"c08.coverage": "cover-1"}
+    plan = _plan(verification, capabilities=capabilities)
+    versions = {n.node_id: n.capability_version for n in plan.nodes if n.kind is not TaskKind.RETRIEVAL}
+    assert {i for i, v in versions.items() if v == "cover-1"} == {"coverage.c1", "coverage.c3", "coverage.case"}
+    assert versions["assess.c1"] == versions["conduct.case"] == "reserved"
+    _checked, report = _check(plan, verification, capabilities=capabilities)
+    assert report.valid
+    _, report = _check(plan, verification)  # a plan made for another release's versions
+    assert not report.valid
+
+
+def test_a_coverage_task_put_back_gets_the_releases_version(verification):
+    capabilities = {"c08.coverage": "cover-1"}
+    plan = _plan(verification, capabilities=capabilities)
+    cut = plan.model_copy(
+        update={
+            "nodes": tuple(n for n in plan.nodes if n.node_id != "coverage.c1"),
+            "edges": tuple(e for e in plan.edges if "coverage.c1" not in (e.upstream, e.downstream)),
+        }
+    )
+    checked, report = _check(ExecutionPlan.model_validate(cut.model_dump()), verification, capabilities=capabilities)
+    assert report.valid and report.injected_node_ids == ("coverage.c1",)
+    assert next(n for n in checked.nodes if n.node_id == "coverage.c1").capability_version == "cover-1"
+
+
+def test_the_planner_reads_c08s_version_from_the_release():
+    manifest = _manifest().model_copy(
+        update={"programs": (ProgramRef(program_id="c08.coverage", version="cover-1", module="m"),)}
+    )
+    services = PinnedServices(lambda ref: manifest, lambda v: REGISTRY)
+    assert services.capabilities("m@1") == {"c08.coverage": "cover-1"} and services.capabilities(None) == {}
 
 
 def test_requests_carry_the_claim_context_and_the_lookback(verification):
@@ -322,8 +361,8 @@ def test_a_missing_case_conduct_check_is_injected(verification):
     checked, report = _check(ExecutionPlan.model_validate(cut.model_dump()), verification)
     assert report.valid and report.injected_node_ids == ("conduct.case",)
     edges = {(e.upstream, e.downstream) for e in checked.edges}
-    assert ("conduct.case", "reconcile") in edges and ("retrieve.case.structured_data", "conduct.case") in edges
-    assert not any(n.node_id.startswith(("coverage.case", "critique.case")) for n in checked.nodes)
+    assert ("conduct.case", "reconcile") in edges and ("coverage.case", "conduct.case") in edges
+    assert not any(n.node_id.startswith("critique.case") for n in checked.nodes)
 
 
 def test_lookback_is_a_setting():
@@ -409,7 +448,7 @@ def test_a_release_without_c05_pins_cannot_verify_or_plan():
 def test_c05_runs_last_as_two_stages_under_planning():
     ids = [s.logical_task_id for s in STAGES]
     assert ids[-2:] == ["c05.verification", "c05.planning"] and {s.state for s in STAGES[-2:]} == {"PLANNING"}
-    assert (VERIFY.program_version, PLAN.program_version) == ("verify-2", "plan-2")
+    assert (VERIFY.program_version, PLAN.program_version) == ("verify-2", "plan-3")
 
 
 def test_the_verification_stage_reads_the_baseline_pass_2_used(loop):

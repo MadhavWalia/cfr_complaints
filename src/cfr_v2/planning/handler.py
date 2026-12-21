@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 
 from cfr_v2.artifacts import ArtifactStore
 from cfr_v2.contracts import (
+    RESERVED_CAPABILITIES,
     AuthorizationContext,
     ClaimSetRevision,
     Classification,
@@ -64,6 +65,13 @@ class PinnedServices:
         self._cache: dict[str, EvidenceServiceRegistry] = {}
         self._lock = threading.Lock()
 
+    def capabilities(self, manifest_ref: str | None) -> dict[str, str]:
+        """The versions the run's release lists for C08 to C13: their tasks will run at those."""
+        if manifest_ref is None:
+            return {}
+        built = set(RESERVED_CAPABILITIES.values())
+        return {p.program_id: p.version for p in self.manifests(manifest_ref).programs if p.program_id in built}
+
     def __call__(self, manifest_ref: str | None) -> EvidenceServiceRegistry:
         if manifest_ref is None:
             raise PlanningSetupError("the case run has no release manifest, so nothing names its services")
@@ -103,11 +111,19 @@ def make_planning_handler(
             except PlanningSetupError as exc:  # the runner logs only the type; this says what to fix
                 logger.error("planning: run %s can't plan: %s", inp.case_run_id, exc)
                 raise
+            capabilities = getattr(services, "capabilities", lambda _: {})(inp.release_manifest_ref)
             proposed = template_plan(
-                claim_set, verification, verification_ref, registry, run_id=inp.case_run_id, lookback_months=months
+                claim_set,
+                verification,
+                verification_ref,
+                registry,
+                run_id=inp.case_run_id,
+                lookback_months=months,
+                capabilities=capabilities,
             )
             plan, report = validate(
                 proposed,
+                capabilities=capabilities,
                 claim_set_hash=claim_set.claim_set_hash,
                 routing_ref=routing_ref,
                 verification=verification,

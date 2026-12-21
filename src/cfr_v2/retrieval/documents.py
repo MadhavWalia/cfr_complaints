@@ -45,7 +45,13 @@ OpenSearch = Callable[[str, AsyncExitStack], Awaitable[Any]]  # (snapshot ref, w
 
 
 def procedure_citation(hit: ProcedureHit) -> dict[str, Any]:
-    return {"document": hit.procedure_name, "page_start": hit.page_start, "page_end": hit.page_end}
+    dates = [d for d in (hit.monthly_revision_date, hit.annual_review_date) if d]
+    return {
+        "document": hit.procedure_name,
+        "page_start": hit.page_start,
+        "page_end": hit.page_end,
+        "revised_on": max(dates, default=None),
+    }
 
 
 def article_citation(hit: ChcHit) -> dict[str, Any]:

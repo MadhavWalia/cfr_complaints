@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from cfr_v2.contracts import EvidenceServiceRegistry, ReleaseManifest, ServiceKind, ServiceStatus
 
-from .stages import RETRIEVAL, STAGES, Stage
+from .stages import COVERAGE, RETRIEVAL, STAGES, Stage
 
 
 @dataclass(frozen=True)
@@ -36,15 +36,14 @@ class Mismatch:
 
 
 def stage_mismatches(manifest: ReleaseManifest, stages: Sequence[Stage] = STAGES) -> list[Mismatch]:
-    """Stages whose version in the release differs from the version this code runs. Retrieval counts
-    only when the release lists it: one that doesn't ends its runs at the plan (LDR-0053)."""
+    """Stages whose version in the release differs from the version this code runs. Retrieval and coverage
+    count only when the release lists them: one that doesn't ends its runs earlier (LDR-0053, LDR-0062)."""
     pinned = {p.program_id: p.version for p in manifest.programs}
-    retrieval = pinned.get(RETRIEVAL.logical_task_id, RETRIEVAL.program_version)
-    late = (
-        []
-        if retrieval == RETRIEVAL.program_version
-        else [Mismatch(RETRIEVAL.logical_task_id, RETRIEVAL.program_version, retrieval)]
-    )
+    late = [
+        Mismatch(step.logical_task_id, step.program_version, pinned[step.logical_task_id])
+        for step in (RETRIEVAL, COVERAGE)
+        if pinned.get(step.logical_task_id, step.program_version) != step.program_version
+    ]
     return [
         Mismatch(s.logical_task_id, s.program_version, pinned.get(s.logical_task_id))
         for s in stages

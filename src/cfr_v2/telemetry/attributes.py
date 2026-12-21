@@ -69,12 +69,23 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
         "items",
         "case_points",
         "case_items",
+        # C05 planning: counts and whether the plan is valid
+        "nodes",
+        "injected",
+        "issues",
+        "warnings",
+        "valid",
         # C07 retrieval: the service's id and counts only
         "service",
         "retrievals",
         "runnable_retrievals",
         "found",
         "unanswered",
+        # C08 coverage (counts only)
+        "questions",
+        "asked_again",
+        "not_verified",
+        "answered",
         # C03 selection (counts and statuses only)
         "selection_status",
         "candidates",

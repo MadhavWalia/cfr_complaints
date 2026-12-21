@@ -116,8 +116,11 @@ def plan_retrieval(
     clients: tuple[Metered, GatewayEmbeddingClient],
 ) -> Retrieval:
     """What runs the plans of releases that have retrieval (C07): the document services' adapters, over
-    the stores those releases pin, each opened on first use. No other service is connected yet."""
+    the stores those releases pin, each opened on first use; and C08's reading, for releases that list it.
+    No other service is connected yet."""
+    from cfr_v2.coverage.run import Coverage
     from cfr_v2.llm import model_loop
+    from cfr_v2.llm.dspy_lm import gateway_lm
     from cfr_v2.registry import load_pinned
     from cfr_v2.retrieval import RetrievalSettings, document_adapters
     from cfr_v2.state import Database
@@ -136,6 +139,7 @@ def plan_retrieval(
         lambda ref: load_pinned(ref, store=store, db=context.current().db, authorization=_RETRIEVAL_READER),
         adapters,
         settings,
+        coverage=Coverage(gateway_lm(client, client.inner.settings.model_id)),
     )
 
 
