@@ -33,8 +33,10 @@ def _results(request: str = REQUEST, *, upto: int = len(STAGES), versions: dict[
     return found
 
 
-def _source(run="run-1", state="PLAN_READY", job="SUCCEEDED"):
-    return Source(run, "GC-1", "case-1", 0, "batch", REQUEST, "cfr-v2-phase-e", state, job)
+def _source(run="run-1", state="PLAN_READY", job="SUCCEEDED", case=None, retired=False):
+    """A source run, of a case of its own unless ``case`` says which."""
+    case = case or f"case-{run}"
+    return Source(run, f"GC-{case}", case, 0, "batch", REQUEST, "cfr-v2-phase-e", state, job, retired)
 
 
 def test_a_stage_is_named_by_id_or_short_name():
@@ -165,3 +167,50 @@ def test_a_retired_run_is_not_re_run():
     retired = Source("old", "GC-1", "case-1", 0, "batch", REQUEST, "cfr-v2-phase-d", "PLAN_READY", "SUCCEEDED", True)
     [p] = plan([retired], [("old", r) for r in _results()], set(), start=3, manifest_ref=MANIFEST, include_failed=True)
     assert (p.status, p.reason) == ("skipped", "retired")
+
+
+def test_a_case_selected_twice_is_re_run_once_from_its_latest_run():
+    """LDR-0063: re-running both runs of a case gave it two new runs, and the next re-run four."""
+    sources = [_source("older", case="c"), _source("newer", case="c"), _source("alone")]  # oldest first per case
+    results = [(s.case_run_id, r) for s in sources for r in _results()]
+    planned = {
+        p.source.case_run_id: (p.status, p.reason)
+        for p in plan(sources, results, set(), start=3, manifest_ref=MANIFEST, include_failed=False)
+    }
+    assert planned == {
+        "older": ("skipped", "a newer run of the case is selected"),
+        "newer": ("rerun", None),
+        "alone": ("rerun", None),
+    }
+
+
+def test_a_retired_newer_run_leaves_the_older_one_to_re_run():
+    sources = [_source("older", case="c"), _source("newer", case="c", retired=True)]
+    results = [(s.case_run_id, r) for s in sources for r in _results()]
+    planned = {
+        p.source.case_run_id: p.status
+        for p in plan(sources, results, set(), start=3, manifest_ref=MANIFEST, include_failed=False)
+    }
+    assert planned == {"older": "rerun", "newer": "skipped"}
+
+
+def test_a_newer_run_that_cant_be_re_run_leaves_the_older_one_to_be():
+    """The newest failed, or is still queued: the case is re-run from the finished older run."""
+    for newer in (_source("newer", state="FAILED", job="FAILED", case="c"), _source("newer", job="QUEUED", case="c")):
+        sources = [_source("older", case="c"), newer]
+        results = [(s.case_run_id, r) for s in sources for r in _results()]
+        planned = {
+            p.source.case_run_id: p.status
+            for p in plan(sources, results, set(), start=3, manifest_ref=MANIFEST, include_failed=False)
+        }
+        assert planned == {"older": "rerun", "newer": "skipped"}
+
+
+def test_a_case_whose_newer_run_was_already_re_run_gets_no_second():
+    sources = [_source("older", case="c"), _source("newer", case="c")]
+    results = [(s.case_run_id, r) for s in sources for r in _results()]
+    planned = {
+        p.source.case_run_id: (p.status, p.reason)
+        for p in plan(sources, results, {"newer"}, start=3, manifest_ref=MANIFEST, include_failed=False)
+    }
+    assert planned["older"] == ("skipped", "a newer run of the case is selected") and planned["newer"][0] == "exists"

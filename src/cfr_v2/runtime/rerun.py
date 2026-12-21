@@ -17,7 +17,8 @@ A source run qualifies when it is Plan ready (or Failed, with ``--include-failed
 running or retired, and each stage before ``--stage`` succeeded at the version this code runs: a result made by
 an older version isn't reused under a release that pins a newer one. Re-running from Pass 1 reuses
 nothing, so any finished run qualifies. A re-run is unique per source, release and stage: asking
-twice queues it once.
+twice queues it once. Given two runs of one case, only the latest is re-run (LDR-0063): re-running both would
+give the case two new runs, and the next re-run four.
 
 ``--count-only`` writes nothing. Output is counts and ids, never case text.
 """
@@ -188,29 +189,43 @@ def plan(
     by_run: dict[str, list[Result]] = {}
     for run_id, result in results:
         by_run.setdefault(run_id, []).append(result)
-    stage_id = STAGES[start].logical_task_id
     allowed = {*FINISHED_STATES, "FAILED"} if include_failed else set(FINISHED_STATES)
-    planned = []
-    for s in sources:
-        if s.retired:
-            planned.append(Planned(s, "skipped", "retired"))
-            continue
-        if s.job_status in ("QUEUED", "RUNNING"):
-            planned.append(Planned(s, "skipped", "queued or running"))
-            continue
-        if s.state not in allowed:
-            label = "failed" if s.state == "FAILED" else f"not finished ({(s.state or 'no state').lower()})"
-            planned.append(Planned(s, "skipped", label))
-            continue
-        if s.case_run_id in existing:
-            planned.append(Planned(s, "exists", "already re-run from this stage under this release"))
-            continue
-        chain = copy_chain(s.request_ref, by_run.get(s.case_run_id, []), start)
-        if isinstance(chain, str):
-            planned.append(Planned(s, "skipped", chain))
-            continue
-        planned.append(Planned(s, "rerun", chain=chain, rerun_id=rerun_id(s.case_run_id, manifest_ref, stage_id)))
-    return planned
+    planned = [_planned(s, by_run, existing, start=start, manifest_ref=manifest_ref, allowed=allowed) for s in sources]
+    # One re-run per case (LDR-0063): of the runs that could be re-run, or already were, the latest. Sources come
+    # oldest first per case.
+    latest = {p.source.case_id: p.source.case_run_id for p in planned if p.status in ("rerun", "exists")}
+    return [
+        Planned(p.source, "skipped", "a newer run of the case is selected")
+        if p.status == "rerun" and latest[p.source.case_id] != p.source.case_run_id
+        else p
+        for p in planned
+    ]
+
+
+def _planned(
+    s: Source,
+    by_run: dict[str, list[Result]],
+    existing: set[str],
+    *,
+    start: int,
+    manifest_ref: str,
+    allowed: set[str],
+) -> Planned:
+    if s.retired:
+        return Planned(s, "skipped", "retired")
+    if s.job_status in ("QUEUED", "RUNNING"):
+        return Planned(s, "skipped", "queued or running")
+    if s.state not in allowed:
+        label = "failed" if s.state == "FAILED" else f"not finished ({(s.state or 'no state').lower()})"
+        return Planned(s, "skipped", label)
+    if s.case_run_id in existing:
+        return Planned(s, "exists", "already re-run from this stage under this release")
+    chain = copy_chain(s.request_ref, by_run.get(s.case_run_id, []), start)
+    if isinstance(chain, str):
+        return Planned(s, "skipped", chain)
+    return Planned(
+        s, "rerun", chain=chain, rerun_id=rerun_id(s.case_run_id, manifest_ref, STAGES[start].logical_task_id)
+    )
 
 
 def summary(planned: Sequence[Planned], stage: Stage, release_id: str) -> list[str]:
