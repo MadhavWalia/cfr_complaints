@@ -243,8 +243,8 @@ def _checked(
     whole = answer.verdict == "ANSWERS" and not unfound
     missing = _text(answer.missing) or (PART_UNSHOWN if unfound else UNSAID)
     records = judge_records(e, due_on)
-    if records is not None and not whole:
-        return records  # each has a part of the answer, and a record's part is proven
+    if records is not None and (not whole or records.is_open):
+        return records  # a record's part is proven; and guidance never settles what the records leave open
     against = {i for i in answer.contradicts or () if i in sections}
     return PointCoverage(
         point_id=e.point.point_id,

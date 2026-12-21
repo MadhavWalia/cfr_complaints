@@ -42,10 +42,12 @@ def _issue(code: PlanIssue, message: str, node_id: str | None = None) -> Validat
     return ValidationIssue(code=code.value, message=message, node_id=node_id)
 
 
-def inject_mandatory(plan: ExecutionPlan) -> tuple[ExecutionPlan, tuple[str, ...]]:
+def inject_mandatory(
+    plan: ExecutionPlan, capabilities: Mapping[str, str] | None = None
+) -> tuple[ExecutionPlan, tuple[str, ...]]:
     """Adds a claim branch's missing coverage or critique, the case-level branch's missing conduct
     check (LDR-0052 §6), and the case's missing reconciliation or publication check, wired where the
-    template would put them."""
+    template would put them. ``capabilities``: the release's versions for C08 to C13, which they are given."""
     nodes = list(plan.nodes)
     edges = list(plan.edges)
     injected: list[str] = []
@@ -74,30 +76,49 @@ def inject_mandatory(plan: ExecutionPlan) -> tuple[ExecutionPlan, tuple[str, ...
         if claim_id is None:
             if not of(TaskKind.CASE_CONDUCT, key):
                 node_id = free(f"conduct.{key}")
-                add(stage_node(TaskKind.CASE_CONDUCT, node_id, injected=True))
-                edges += [TaskEdge(upstream=r, downstream=node_id) for r in of(TaskKind.RETRIEVAL, key)]
+                add(stage_node(TaskKind.CASE_CONDUCT, node_id, injected=True, capabilities=capabilities))
+                before = of(TaskKind.COVERAGE, key) or of(TaskKind.RETRIEVAL, key)  # plan-3 judges the evidence first
+                edges += [TaskEdge(upstream=b, downstream=node_id) for b in before]
                 edges += [TaskEdge(upstream=node_id, downstream=r) for r in of_kind(nodes, TaskKind.RECONCILIATION)]
             continue
         if not of(TaskKind.COVERAGE, key):
             node_id = free(f"coverage.{key}")
-            add(stage_node(TaskKind.COVERAGE, node_id, claim_id=claim_id, vertical_id=vertical_id, injected=True))
+            add(
+                stage_node(
+                    TaskKind.COVERAGE,
+                    node_id,
+                    claim_id=claim_id,
+                    vertical_id=vertical_id,
+                    injected=True,
+                    capabilities=capabilities,
+                )
+            )
             edges += [TaskEdge(upstream=r, downstream=node_id) for r in of(TaskKind.RETRIEVAL, key)]
             edges += [TaskEdge(upstream=node_id, downstream=a) for a in of(TaskKind.ASSESSMENT, key)]
         if not of(TaskKind.CRITIQUE, key):
             node_id = free(f"critique.{key}")
-            add(stage_node(TaskKind.CRITIQUE, node_id, claim_id=claim_id, vertical_id=vertical_id, injected=True))
+            add(
+                stage_node(
+                    TaskKind.CRITIQUE,
+                    node_id,
+                    claim_id=claim_id,
+                    vertical_id=vertical_id,
+                    injected=True,
+                    capabilities=capabilities,
+                )
+            )
             before = of(TaskKind.ASSESSMENT, key) or of(TaskKind.COVERAGE, key)
             edges += [TaskEdge(upstream=b, downstream=node_id) for b in before]
             edges += [TaskEdge(upstream=node_id, downstream=r) for r in of_kind(nodes, TaskKind.RECONCILIATION)]
     if not of_kind(nodes, TaskKind.RECONCILIATION):
         node_id = free("reconcile")
-        add(stage_node(TaskKind.RECONCILIATION, node_id, injected=True))
+        add(stage_node(TaskKind.RECONCILIATION, node_id, injected=True, capabilities=capabilities))
         ends = of_kind(nodes, TaskKind.CRITIQUE) + of_kind(nodes, TaskKind.CASE_CONDUCT)
         edges += [TaskEdge(upstream=c, downstream=node_id) for c in ends]
         edges += [TaskEdge(upstream=node_id, downstream=a) for a in of_kind(nodes, TaskKind.AGGREGATION)]
     if not of_kind(nodes, TaskKind.PUBLICATION_CHECK):
         node_id = free("publication_check")
-        add(stage_node(TaskKind.PUBLICATION_CHECK, node_id, injected=True))
+        add(stage_node(TaskKind.PUBLICATION_CHECK, node_id, injected=True, capabilities=capabilities))
         before = of_kind(nodes, TaskKind.AGGREGATION) or of_kind(nodes, TaskKind.RECONCILIATION)
         edges += [TaskEdge(upstream=b, downstream=node_id) for b in before]
     if not injected:
@@ -158,7 +179,7 @@ def validate(  # noqa: C901
         )
 
     # 9: mandatory stages, before the checks that read the nodes.
-    plan, injected = inject_mandatory(plan)
+    plan, injected = inject_mandatory(plan, capabilities)
 
     # 3: acyclic (the contract refuses a cyclic plan, so this only guards a future change).
     if plan.topological_order() is None:

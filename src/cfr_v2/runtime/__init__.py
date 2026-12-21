@@ -6,6 +6,7 @@ from .app import RunHandle, WorkflowFailedError, reject, start_runtime, stop_run
 from .context import Runtime, current
 from .settings import RuntimeSettings
 from .stages import (
+    COVERAGE,
     FINAL_STATE,
     FINISHED_STATES,
     RETRIEVAL,
@@ -19,6 +20,7 @@ from .stages import (
 from .workflow import WORKFLOW_NAME, StageFailedError, run_job, stage_input_hash
 
 __all__ = [
+    "COVERAGE",
     "FINAL_STATE",
     "FINISHED_STATES",
     "RETRIEVAL",

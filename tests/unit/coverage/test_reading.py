@@ -191,12 +191,18 @@ async def test_nothing_to_read_costs_nothing():
     assert [c.outcome for c in covered] == [NOT_FOUND, ANSWERED] and not client.requests
 
 
-async def test_a_records_part_stands_beside_the_guidance():
+async def test_guidance_never_settles_a_promise_the_records_leave_open():
+    from tests.unit.coverage.test_rules import absence
+
+    promise = a_point(check=CheckKind.KEPT)
+    (c,) = await read(replies([answer()]), got(RECORDS, absence()), got(CHC, passage()), points=[promise])
+    assert (c.outcome, c.reason) == (PARTIAL, CoverageReason.NO_DUE_DATE) and not c.quotes
+
+
+async def test_what_the_records_leave_open_the_guidance_never_closes():
     part = a_fact(incomplete=R.TRUNCATED)
     both = got(RECORDS, part), got(CHC, passage())
-    (c,) = await read(replies([answer()]), *both, points=[a_point()])
-    assert c.outcome is ANSWERED and c.facts and c.quotes
-    for reply in (answer(**NO), answer(verdict="PARTLY", missing="x")):
+    for reply in (answer(), answer(**NO), answer(verdict="PARTLY", missing="x")):  # a rule never fills in a fact
         (c,) = await read(replies([reply]), *both, points=[a_point()])
         assert (c.outcome, c.reason) == (PARTIAL, R.TRUNCATED)
 

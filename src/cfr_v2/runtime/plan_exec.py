@@ -2,7 +2,8 @@
 
 After ``c05.planning`` commits, the same job reads the plan and answers its RETRIEVAL nodes, a few at
 a time, each through its service's adapter (``cfr_v2.retrieval``). Then it commits an ``EvidenceIndex``
-and the run is EVIDENCE_READY. C08 to C13's nodes are left as they are until those stages exist.
+and the run is EVIDENCE_READY. For a release that lists C08 too, its coverage tasks follow
+(``coverage_exec``) and the run ends COVERAGE_READY. C09 to C13's nodes are left as they are.
 
 - Only a run whose release lists ``c07.retrieval`` gets here; any other ends at PLAN_READY.
 - Each node is a task of its own: checkpointed once answered, then committed under its node id, its
@@ -39,15 +40,17 @@ from cfr_v2.contracts import (
     canonical_hash,
     canonical_json,
 )
-from cfr_v2.llm import ModelLoop, model_loop
+from cfr_v2.coverage import Retrieved
+from cfr_v2.llm import ModelError, ModelLoop, model_loop
 from cfr_v2.retrieval import EvidenceAdapter, RetrievalContext, RetrievalSettings, run_retrieval
 from cfr_v2.state import CaseStateRepository
 from cfr_v2.telemetry import get_logger, set_attributes, span
 
 from . import jobs, metrics
 from .context import Runtime
+from .coverage_exec import CoverageExecutor, CoverageFailedError, CoverageNotRunnableError, Coverer
 from .outputs import described, register_described
-from .stages import RETRIEVAL
+from .stages import COVERAGE, RETRIEVAL
 
 logger = get_logger(__name__)
 
@@ -67,6 +70,7 @@ class Retrieval:
     adapters: Mapping[str, EvidenceAdapter]  # by service id
     settings: RetrievalSettings
     loop: ModelLoop | None = None  # the process's own, unless a test brings one
+    coverage: Coverer | None = None  # judges the evidence (C08) for a release that lists it
 
     def __post_init__(self) -> None:
         self._releases: dict[str, ReleaseManifest] = {}
@@ -86,16 +90,20 @@ class Retrieval:
 
 
 def execute_plan(rt: Runtime, run_id: str, plan_ref: str, manifest: ReleaseManifest) -> None:
-    """Answer the plan's retrieval nodes, commit the index, and finish the run and its job."""
+    """Answer the plan's retrieval nodes and commit the index; then, if the release lists C08, judge the evidence.
+    The last of them finishes the run and its job."""
     assert rt.retrieval is not None
     started = time.perf_counter()
     stored = rt.store.get(plan_ref, classification=Classification.INTERNAL, authorization=_READER)
     planned = PlanningResult.model_validate_json(stored)
     if not planned.report.valid:
         raise PlanNotRunnableError("the plan's report is not valid")
+    covers = any(p.program_id == COVERAGE.logical_task_id for p in manifest.programs)
+    if covers and rt.retrieval.coverage is None:
+        raise CoverageNotRunnableError("the release lists coverage, and this worker can't judge evidence")
     with rt.db.transaction() as tx:
         repo = CaseStateRepository(tx)
-        repo.record_state(run_id, RETRIEVAL.state)
+        case_id = repo.case_run(run_id)["case_id"]
         committed = {
             (c.logical_task_id, c.input_hash, c.program_version, c.plan_revision): c.output_artifact_refs[0]
             for c in repo.committed_results(run_id)
@@ -103,6 +111,13 @@ def execute_plan(rt: Runtime, run_id: str, plan_ref: str, manifest: ReleaseManif
         }
         saved = jobs.checkpoints(tx, run_id)
     executor = _Executor(rt, run_id, plan_ref, planned.plan, manifest, committed, saved)
+    index_ref = committed.get(executor.index_key)
+    if index_ref is not None:  # a retry after the index was committed, which C08 failed after: read, never redone
+        (rt.retrieval.loop or model_loop()).run(executor.run())
+        _judge(rt, executor, case_id, index_ref, committed, saved)
+        return
+    with rt.db.transaction() as tx:
+        CaseStateRepository(tx).record_state(run_id, RETRIEVAL.state)
     with span(
         "stage.c07.retrieval",
         stage=RETRIEVAL.logical_task_id,
@@ -113,12 +128,62 @@ def execute_plan(rt: Runtime, run_id: str, plan_ref: str, manifest: ReleaseManif
     ) as stage_span:
         try:
             index = (rt.retrieval.loop or model_loop()).run(executor.run())
-            executor.finish(index)
+            index_ref = executor.finish(index, last=not covers)
         except Exception:
             metrics.stage_outcomes.add(1, {"stage": RETRIEVAL.logical_task_id, "outcome": "failed"})
             raise
         set_attributes(stage_span, outcome="review" if index.needs_review else "committed")
     labels = {"stage": RETRIEVAL.logical_task_id, "outcome": "committed"}
+    metrics.stage_outcomes.add(1, labels)
+    metrics.stage_duration.record(time.perf_counter() - started, labels)
+    if covers:
+        _judge(rt, executor, case_id, index_ref, committed, saved)
+
+
+def _judge(
+    rt: Runtime,
+    retrieval: _Executor,
+    case_id: str,
+    index_ref: str,
+    committed: Mapping[tuple[str, str, str, int], str],
+    saved: Mapping[str, Any],
+) -> None:
+    """C08: the plan's coverage tasks, then the report, which finishes the run."""
+    assert rt.retrieval is not None and rt.retrieval.coverage is not None
+    started = time.perf_counter()
+    executor = CoverageExecutor(
+        rt,
+        rt.retrieval.coverage,
+        run_id=retrieval.run_id,
+        case_id=case_id,
+        plan=retrieval.plan,
+        index_ref=index_ref,
+        retrieved=retrieval.retrieved,
+        committed=committed,
+        saved=saved,
+        concurrency=rt.retrieval.settings.node_concurrency,
+    )
+    with rt.db.transaction() as tx:
+        CaseStateRepository(tx).record_state(retrieval.run_id, COVERAGE.state)
+    with span(
+        "stage.c08.coverage",
+        stage=COVERAGE.logical_task_id,
+        program_version=COVERAGE.program_version,
+        case_run_id=retrieval.run_id,
+    ) as stage_span:
+        try:
+            report = (rt.retrieval.loop or model_loop()).run(executor.run())
+            executor.finish(report)
+        except ModelError as exc:
+            metrics.stage_outcomes.add(1, {"stage": COVERAGE.logical_task_id, "outcome": "failed"})
+            if exc.task_status is TaskStatus.FAILED_PERMANENT:  # blamed on C08, not on the retrieval before it
+                raise CoverageFailedError("the model can't judge evidence") from exc
+            raise
+        except Exception:
+            metrics.stage_outcomes.add(1, {"stage": COVERAGE.logical_task_id, "outcome": "failed"})
+            raise
+        set_attributes(stage_span, outcome="review" if report.needs_review else "committed")
+    labels = {"stage": COVERAGE.logical_task_id, "outcome": "committed"}
     metrics.stage_outcomes.add(1, labels)
     metrics.stage_duration.record(time.perf_counter() - started, labels)
 
@@ -144,6 +209,9 @@ class _Executor:
         by_id = {n.node_id: n for n in plan.nodes}
         order = plan.topological_order() or ()  # the contract refuses a plan with a cycle
         self.nodes = [by_id[i] for i in order if by_id[i].kind is TaskKind.RETRIEVAL]
+        self._found: dict[str, tuple[Retrieved, str]] = {}  # each node and its result, for C08
+        index_hash = canonical_hash({"plan_ref": plan_ref, "pins": self.pins})
+        self.index_key = (RETRIEVAL.logical_task_id, index_hash, RETRIEVAL.program_version, plan.revision)
 
     async def run(self) -> EvidenceIndex:
         gate = asyncio.Semaphore(self.rt.retrieval.settings.node_concurrency)
@@ -247,6 +315,7 @@ class _Executor:
             )
 
     def _entry(self, node: TaskNode, ref: str, result: EvidenceResult) -> EvidenceIndexEntry:
+        self._found[node.node_id] = (Retrieved(node, result), ref)
         return EvidenceIndexEntry(
             node_id=node.node_id,
             service_id=node.capability_id,
@@ -257,8 +326,13 @@ class _Executor:
             unsearched_point_ids=result.unsearched_point_ids,
         )
 
-    def finish(self, index: EvidenceIndex) -> None:
-        """The index, the run's last state and the job's end, in one transaction."""
+    @property
+    def retrieved(self) -> list[tuple[Retrieved, str]]:
+        """In the plan's order, never the order they finished in: C08's input must be the same every time."""
+        return [self._found[n.node_id] for n in self.nodes if n.node_id in self._found]
+
+    def finish(self, index: EvidenceIndex, *, last: bool = True) -> str:
+        """The index and the state it brings, in one transaction; ``last``: the job's end too. Its ref."""
         stored = self._put(canonical_json(index))
         statuses = [e.status.value for e in index.entries]
         detail = {"needs_review": index.needs_review} | {s: statuses.count(s) for s in sorted(set(statuses))}
@@ -270,14 +344,16 @@ class _Executor:
                 logical_task_id=RETRIEVAL.logical_task_id,
                 plan_revision=self.plan.revision,
                 program_version=RETRIEVAL.program_version,
-                input_hash=canonical_hash({"plan_ref": self.plan_ref, "pins": self.pins}),
+                input_hash=self.index_key[1],
                 result=TaskResult(
                     task_id=RETRIEVAL.logical_task_id, status=TaskStatus.SUCCEEDED, output_artifact_refs=(ref,)
                 ),
             )
             repo.record_state(self.run_id, RETRIEVAL.done_state, detail)
-            jobs.finish(tx, self.run_id, status="SUCCEEDED")
+            if last:
+                jobs.finish(tx, self.run_id, status="SUCCEEDED")
         logger.info("retrieval: run %s: %s", self.run_id, ", ".join(f"{s} {statuses.count(s)}" for s in set(statuses)))
+        return ref
 
 
 def canonical_ref(result: EvidenceResult) -> str:

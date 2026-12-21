@@ -231,13 +231,13 @@ def test_phase_j_release_is_phase_i_with_verify_2_plan_2_and_services_3():
     before, after = ({p.program_id: p for p in m.programs} for m in (i, j))
     assert {k for k in after if after[k] != before[k]} == {"c05.verification", "c05.planning"}
     assert (after["c05.verification"].version, after["c05.planning"].version) == ("verify-2", "plan-2")
-    assert IntakeSettings().release_id != "cfr-v2-phase-j" and not stage_mismatches(j)  # phase K followed
+    assert IntakeSettings().release_id != "cfr-v2-phase-j"
+    assert [str(m) for m in stage_mismatches(j)] == ["c05.planning: code runs plan-3, release pins plan-2"]
 
 
 def test_phase_k_release_is_phase_j_with_retrieval_and_its_chc_snapshot():
     """C07 (LDR-0053): the plan's document searches run, over the CHC store its snapshot names."""
-    from cfr_v2.intake.settings import IntakeSettings
-    from cfr_v2.runtime.release_check import has_retrieval, require_compatible
+    from cfr_v2.runtime.release_check import has_retrieval, stage_mismatches
     from cfr_v2.stores import chc_store_name
 
     registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
@@ -247,5 +247,22 @@ def test_phase_k_release_is_phase_j_with_retrieval_and_its_chc_snapshot():
     assert k.programs[:-1] == j.programs and k.programs[-1].program_id == "c07.retrieval"
     assert chc_store_name(k.chc_snapshot) == "cfr_chc_4a086d6ad750"
     assert has_retrieval(k) and not has_retrieval(j)
-    require_compatible(k)  # its stages are this code's, and every connected store is pinned
-    assert IntakeSettings().release_id == "cfr-v2-phase-k"
+    assert [m.stage for m in stage_mismatches(k)] == ["c05.planning"]  # plan-3 came with phase L
+
+
+def test_phase_l_release_is_phase_k_with_coverage_and_plan_3():
+    """C08 (LDR-0062): the evidence is judged after retrieval."""
+    from cfr_v2.intake.settings import IntakeSettings
+    from cfr_v2.runtime.release_check import require_compatible
+
+    registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
+    k, l = registry.load("cfr-v2-phase-k"), registry.load("cfr-v2-phase-l")
+    differ = {f for f in type(k).model_fields if f not in ("release_id", "checksum") and getattr(k, f) != getattr(l, f)}
+    assert differ == {"programs"}
+    before, after = ({p.program_id: p.version for p in m.programs} for m in (k, l))
+    assert {p: v for p, v in after.items() if before.get(p) != v} == {
+        "c05.planning": "plan-3",
+        "c08.coverage": "cover-1",
+    }
+    require_compatible(l)  # its stages are this code's, and every connected store is pinned
+    assert IntakeSettings().release_id == "cfr-v2-phase-l"

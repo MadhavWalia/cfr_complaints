@@ -26,6 +26,16 @@ from cfr_v2.runtime.release_check import (
 REGISTRY = ReleaseRegistry(Path(__file__).resolve().parents[3] / DEFAULT_REGISTRY_DIR)
 
 
+def _planning_only() -> ReleaseManifest:
+    """The current release, without retrieval or coverage: one this code runs and that ends at the plan. Phase J
+    was such a release until plan-3."""
+    current = REGISTRY.load(IntakeSettings().release_id)
+    body = current.model_dump(exclude={"checksum", "release_id"}) | {"chc_snapshot": None}
+    later = ("c07.retrieval", "c08.coverage")
+    body["programs"] = tuple(p for p in current.programs if p.program_id not in later)
+    return ReleaseManifest.build(release_id="cfr-v2-phase-j", **body)
+
+
 def test_the_default_release_matches_the_stages_this_code_runs():
     """Change a stage's version, and this fails until a release pins the new one and becomes the
     default: otherwise every run admitted would be refused by the worker."""
@@ -40,7 +50,7 @@ def test_an_older_release_names_what_differs():
     assert found == {
         "c04.routing": ("route-2", "placeholder-0"),
         "c05.verification": ("verify-2", None),
-        "c05.planning": ("plan-2", "placeholder-0"),
+        "c05.planning": ("plan-3", "placeholder-0"),
     }
     with pytest.raises(IncompatibleReleaseError, match="c04.routing: code runs route-2, release pins placeholder-0"):
         require_compatible(manifest)
@@ -53,6 +63,8 @@ def test_an_older_release_names_what_differs():
 
 
 def _resolve(ref):
+    if ref.startswith("cfr-v2-phase-j"):
+        return _planning_only()
     if ref.startswith("cfr-v2-phase-"):
         return REGISTRY.load(ref.split("@")[0])
     raise ManifestError(f"manifest {ref!r} was never pinned")
@@ -87,7 +99,7 @@ def test_a_worker_wont_run_work_whose_procedure_store_isnt_in_postgres():
         raise RuntimeError(f"no store for {snapshot[:15]}: import its folder")
 
     problems = store_problems(releases, _resolve, missing)
-    assert len(problems) == 2 and checked == [REGISTRY.load("cfr-v2-phase-j").procedure_snapshot] * 2
+    assert len(problems) == 2 and checked == [_planning_only().procedure_snapshot] * 2
     assert problems[0].startswith("3 queued and 0 running under cfr-v2-phase-j@1: no store for sha256:9fa877e")
     assert store_problems(releases, _resolve, lambda snapshot: None) == []  # every store there
     # an incompatible release is already reported, and its store isn't looked at
@@ -115,7 +127,7 @@ def test_intake_refuses_a_release_that_does_not_match_the_code(monkeypatch, caps
 def test_a_connected_document_store_without_a_pin_is_named():
     """C07 decision 4: checked for a release that runs retrieval."""
     directory = Path(__file__).resolve().parents[3] / DEFAULT_REGISTRY_DIR
-    j = REGISTRY.load("cfr-v2-phase-j")
+    j = _planning_only()
     services = load_services(j.evidence_services, directory)
     assert unpinned_stores(j, services) == ["documents.chc is connected, but the release pins no chc_snapshot"]
     assert unpinned_stores(j.model_copy(update={"chc_snapshot": "sha256:" + "4" * 64}), services) == []
@@ -134,16 +146,28 @@ def test_a_connected_document_store_without_a_pin_is_named():
 
 
 def _retrieving(version="retrieve-1", **pins) -> ReleaseManifest:
-    """Phase J, with retrieval added."""
-    j = REGISTRY.load("cfr-v2-phase-j")
+    """A release that ends at the plan, with retrieval added."""
+    j = _planning_only()
     body = j.model_dump(exclude={"checksum", "release_id"}) | pins
     body["programs"] = (*j.programs, ProgramRef(program_id="c07.retrieval", version=version, module="m"))
     return ReleaseManifest.build(release_id="cfr-v2-retrieving", **body)
 
 
+def test_coverage_is_checked_only_for_a_release_that_has_it():
+    current = REGISTRY.load(IntakeSettings().release_id)
+    old = tuple(
+        p.model_copy(update={"version": "cover-0"}) if p.program_id == "c08.coverage" else p for p in current.programs
+    )
+    stale = ReleaseManifest.build(
+        release_id="x", **current.model_dump(exclude={"checksum", "release_id"}) | {"programs": old}
+    )
+    with pytest.raises(IncompatibleReleaseError, match="code runs cover-1, release pins cover-0"):
+        require_compatible(stale)
+
+
 def test_retrieval_is_checked_only_for_a_release_that_has_it():
     snapshot = "sha256:" + "4" * 64
-    assert not has_retrieval(REGISTRY.load("cfr-v2-phase-j"))  # pins no CHC store, and needs none
+    assert not has_retrieval(_planning_only())  # pins no CHC store, and needs none
     ready = _retrieving(chc_snapshot=snapshot)
     assert has_retrieval(ready) and stage_mismatches(ready) == []
     require_compatible(ready)
@@ -164,8 +188,8 @@ def test_a_worker_wont_retrieve_from_a_chc_store_that_isnt_complete():
 
     problems = store_problems(releases, lambda ref: _retrieving(chc_snapshot=snapshot), lambda ref: None, unfinished)
     assert problems == ["2 queued and 0 running under r@1: the store of sha256:444444 isn't complete"]
-    j = assess_queue([("j@1", "QUEUED", 2)], lambda ref: REGISTRY.load("cfr-v2-phase-j"))
-    assert store_problems(j, lambda ref: REGISTRY.load("cfr-v2-phase-j"), lambda ref: None, unfinished) == []
+    j = assess_queue([("j@1", "QUEUED", 2)], lambda ref: _planning_only())
+    assert store_problems(j, lambda ref: _planning_only(), lambda ref: None, unfinished) == []
 
 
 def test_a_worker_refuses_a_retrieving_release_admitted_without_its_pins(tmp_path):

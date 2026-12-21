@@ -24,6 +24,7 @@ CONTRACTS = {
     "ModelClient": "tests/contracts/model_clients.py",
 }
 WITHOUT = {
+    "Coverer": "one implementation, which the worker's tests run with a fake model",
     "GoldSpec": "one per prompt, each tested itself; nothing stands in for one",
     "Passage": "a shape of data, not behaviour",
     "ProcedureSearch": "one implementation; the tests' stand-ins are checked below",

@@ -12,7 +12,7 @@ from .source import DEFAULT_SQL_DIR
 
 @dataclass(frozen=True)
 class IntakeSettings:
-    release_id: str = "cfr-v2-phase-k"
+    release_id: str = "cfr-v2-phase-l"
     registry_dir: Path = DEFAULT_REGISTRY_DIR
     # V1 toxic_words.txt; without it profanity is not masked (as in V1).
     toxic_words_file: Path | None = None

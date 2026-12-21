@@ -28,7 +28,7 @@ STAGES: tuple[Stage, ...] = (
     # C05 (LDR-0046; lld/components/c05-planner/flow.md): cfr_v2.verification VERIFY_VERSION, then
     # cfr_v2.planning PLAN_VERSION. Both under PLANNING, as C02's two passes are under UNDERSTANDING.
     Stage("PLANNING", "c05.verification", "verify-2"),  # LDR-0052: draft, then review
-    Stage("PLANNING", "c05.planning", "plan-2"),  # LDR-0052: the case conduct branch, warnings
+    Stage("PLANNING", "c05.planning", "plan-3"),  # LDR-0062: C08's version from the release, case coverage
 )
 FINAL_STATE = "PLAN_READY"  # after STAGES; where a run ends whose release has no retrieval
 
@@ -44,7 +44,9 @@ class RetrievalStage:
 # C07, after the plan (LDR-0053): its nodes are tasks of their own, so it isn't one of STAGES. A run
 # gets it only if its release lists the program (phase K on); the others end at FINAL_STATE.
 RETRIEVAL = RetrievalStage("RETRIEVING", "EVIDENCE_READY", "c07.retrieval", "retrieve-1")
-FINISHED_STATES = (FINAL_STATE, RETRIEVAL.done_state)
+# C08, after retrieval (LDR-0062), for a release that lists it as well: the plan's coverage tasks, then the report.
+COVERAGE = RetrievalStage("COVERING", "COVERAGE_READY", "c08.coverage", "cover-1")
+FINISHED_STATES = (FINAL_STATE, RETRIEVAL.done_state, COVERAGE.done_state)
 
 
 @dataclass(frozen=True)

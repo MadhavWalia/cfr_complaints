@@ -41,6 +41,8 @@ CASE_RUN_STATES = (
     "PLAN_READY",
     "RETRIEVING",
     "EVIDENCE_READY",
+    "COVERING",
+    "COVERAGE_READY",
     "FAILED",
     "CANCELLED",
 )

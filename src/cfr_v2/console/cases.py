@@ -41,6 +41,7 @@ STAGE_LABELS = {
     "c05.verification": "C05 verification",
     "c05.planning": "C05 planning",
     "c07.retrieval": "C07 retrieval",
+    "c08.coverage": "C08 coverage",
 }
 PAGE_ROWS = 50
 
@@ -124,6 +125,7 @@ class CaseRow:
         return {
             "PLAN_READY": "done",
             "EVIDENCE_READY": "done",
+            "COVERAGE_READY": "done",
             "FAILED": "failed",
             "CANCELLED": "waiting",
             "ADMITTED": "waiting",
@@ -199,7 +201,8 @@ class Step:
     ended: datetime | None = None  # when it failed or was cancelled in this stage
 
 
-TERMINAL = ("PLAN_READY", "EVIDENCE_READY", "FAILED", "CANCELLED")
+ENDS = ("PLAN_READY", "EVIDENCE_READY", "COVERAGE_READY")  # where a run that went well can end
+TERMINAL = ("PLAN_READY", "EVIDENCE_READY", "COVERAGE_READY", "FAILED", "CANCELLED")
 
 
 def steps(run: CaseRun) -> list[Step]:
@@ -212,8 +215,8 @@ def steps(run: CaseRun) -> list[Step]:
     for state, label in LINE:
         event = reached.get(state)
         if event is None:
-            if last == "PLAN_READY":
-                break  # its release has no retrieval, so the plan is where the run ends (LDR-0053)
+            if last in ENDS:
+                break  # its release stops there: no retrieval, or no coverage (LDR-0053, LDR-0062)
             found.append(Step(label, "todo"))
             continue
         kind = "current" if state == last and last not in TERMINAL else "done"

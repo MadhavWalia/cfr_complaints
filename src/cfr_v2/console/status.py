@@ -24,6 +24,8 @@ LINE = (
     ("PLAN_READY", "Plan ready"),
     ("RETRIEVING", "C07 retrieval"),
     ("EVIDENCE_READY", "Evidence ready"),
+    ("COVERING", "C08 coverage"),
+    ("COVERAGE_READY", "Coverage ready"),
 )
 
 # Each run's latest state, under one release (the current one, by default: LDR-0029) or all.

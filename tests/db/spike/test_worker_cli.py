@@ -70,7 +70,7 @@ def test_worker_cli_runs_queued_jobs_and_stops_on_sigterm(runtime_settings, s3_s
 
     proc = _worker(runtime_settings, s3_settings, stores_url=stores_url)
     try:
-        wait_for_state(runtime_settings.state_database_url, [run_id("cli-1")], "EVIDENCE_READY", timeout=60)
+        wait_for_state(runtime_settings.state_database_url, [run_id("cli-1")], "COVERAGE_READY", timeout=60)
     finally:
         proc.send_signal(signal.SIGTERM)
         out, _ = proc.communicate(timeout=30)
