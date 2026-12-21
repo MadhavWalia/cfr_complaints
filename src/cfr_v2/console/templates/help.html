@@ -70,6 +70,7 @@
     <li>From the preview's job page, <strong>Re-run them</strong>: the same runs, queued. Then <a href="/system#system.worker">start a worker</a>.</li>
   </ol>
   <p class="muted">Each run gets a new run under the current release that reuses the stages before the one chosen. The runs it started from stay as they are, so both can be exported and compared on Evaluation.</p>
+  <p class="muted">A case is re-run once, from the latest of its runs you selected: older runs of it are skipped and counted. The list shows the latest run of each case unless <em>Runs of a case</em> (under more filters) says otherwise.</p>
 </section>
 
 <section class="section howto" id="retire" aria-labelledby="retire-h">
@@ -78,6 +79,7 @@
     <li>On <a href="/cases">Cases</a>, filter to the runs you're done with, an early release's say, and select them (rows, the page, or all matching).</li>
     <li>Choose <strong>Retire…</strong>, give a few words of reason for the record, and start it. Runs queued or running are skipped: cancel them first.</li>
     <li>Retired runs leave the list, the evaluation exports, the pipeline counts and re-runs. Nothing is deleted.</li>
+    <li>To retire the older copies left when a case was re-run twice, set <em>Runs of a case</em> to <em>Only older runs</em>, select all, and retire them.</li>
     <li>To bring runs back, set <em>Retired runs</em> (under more filters) to show them, select them, and choose <strong>Restore…</strong>; or use Restore on a retired run's own page.</li>
     <li>To delete retired runs for good, set <em>Retired runs</em> to <em>Only retired runs</em>, select them, and choose <strong>Purge…</strong>, typing the number selected to confirm. A run whose re-runs aren't selected too is skipped. A log keeps what was purged; once a case's admitted run is purged, intake can admit it again.</li>
   </ol>

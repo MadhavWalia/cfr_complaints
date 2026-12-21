@@ -72,6 +72,7 @@
         {{ select("failed_at", "Failed at", choices.failed_at, filters.failed_at) }}
         {{ select("evidence", "Evidence (C07)", choices.evidence, filters.evidence) }}
         {{ select("retired", "Retired runs", choices.retired, filters.retired, any="Hidden") }}
+        {{ select("copies", "Runs of a case", choices.copies, filters.copies, any="Only the latest") }}
       </fieldset>
     </div>
     <div class="filter-actions">

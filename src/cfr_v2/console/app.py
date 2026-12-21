@@ -501,6 +501,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:  # noqa: C901
                 "grounding": cases.GROUNDING,
                 "account": cases.ACCOUNTS,
                 "retired": cases.RETIRED,
+                "copies": cases.COPIES,
             },
             verticals=sorted((set(verticals) | set(filters.vertical)) - set(cases.ROUTING_OUTCOMES))
             + list(cases.ROUTING_OUTCOMES),

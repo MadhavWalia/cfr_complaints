@@ -75,6 +75,13 @@ CASES_SQL = (
     " WHERE (%(state)s::text[] IS NULL OR l.state = ANY(%(state)s))"
     " AND (%(retired)s::text = 'show' OR (x.case_run_id IS NOT NULL) = (%(retired)s::text = 'only'))"
     " AND (%(release)s::text IS NULL OR rm.release_id = %(release)s)"
+    # One run per case unless asked (LDR-0063): a newer run of the case, under the release shown, not retired
+    " AND (%(copies)s::text = 'every' OR r.case_run_id = %(q)s OR EXISTS (SELECT 1 FROM case_run n"
+    " LEFT JOIN release_manifest nm ON nm.manifest_ref = n.release_manifest_ref"
+    " WHERE n.case_id = r.case_id AND (n.created_at, n.case_run_id) > (r.created_at, r.case_run_id)"
+    " AND (%(release)s::text IS NULL OR nm.release_id = %(release)s)"
+    " AND NOT EXISTS (SELECT 1 FROM case_run_retired y WHERE y.case_run_id = n.case_run_id))"
+    " = (%(copies)s::text = 'older'))"
     " AND (%(q)s::text IS NULL OR c.source_case_id ILIKE %(like)s OR r.case_run_id = %(q)s)"
     " AND (%(admitted_from)s::date IS NULL OR r.created_at >= %(admitted_from)s::date)"
     " AND (%(admitted_to)s::date IS NULL OR r.created_at < %(admitted_to)s::date + 1)"
@@ -261,6 +268,7 @@ ACCOUNTS = {
 }
 EVIDENCE = {"review": "Needs review: a retrieval failed or was blocked", "clear": "No retrieval failed"}
 RETIRED = {"show": "Shown with the rest", "only": "Only retired runs"}  # unset: hidden (LDR-0045)
+COPIES = {"every": "Every run", "older": "Only older runs"}  # unset: the latest of each case (LDR-0063)
 ROUTING_OUTCOMES = ("UNMAPPED", "NO_ELIGIBLE_VERTICAL")
 MAX_CLAIMS = 99
 
@@ -314,6 +322,13 @@ class CaseFilters:
     grounding: str | None = None
     account: str | None = None
     retired: str | None = None  # "show" or "only"; unset: retired runs are hidden
+    copies: str | None = None  # "every" or "older"; unset: each case's latest run only
+
+    @property
+    def shown_copies(self) -> str:
+        """Which runs of a case to list. Asking for retired runs shows every one of them: a retired older copy would
+        otherwise stay hidden behind the run that replaced it, and couldn't be restored or purged."""
+        return self.copies or ("every" if self.retired else "latest")
 
     RESULT_FIELDS = ("claims_min", "claims_max", "primary", "vertical", "grounding", "account")
     MORE_FIELDS = (
@@ -324,6 +339,7 @@ class CaseFilters:
         "failed_at",
         "evidence",
         "retired",
+        "copies",
         *RESULT_FIELDS,
     )
 
@@ -352,6 +368,7 @@ class CaseFilters:
             grounding=_one_of(params.get("grounding"), GROUNDING),
             account=_one_of(params.get("account"), ACCOUNTS),
             retired=_one_of(params.get("retired"), RETIRED),
+            copies=_one_of(params.get("copies"), COPIES),
         )
 
     @property
@@ -398,8 +415,12 @@ class CaseFilters:
             found.append(
                 (f"Evidence: {EVIDENCE[self.evidence][0].lower()}{EVIDENCE[self.evidence][1:]}", ("evidence",))
             )
-        if self.retired:
-            found.append(("Retired runs shown" if self.retired == "show" else "Only retired runs", ("retired",)))
+        shown = {"show": "Retired runs shown", "only": "Only retired runs"}
+        found += [
+            (label[value], (name,))
+            for name, value, label in (("retired", self.retired, shown), ("copies", self.copies, COPIES))
+            if value
+        ]
         lo, hi = self.claims_min, self.claims_max
         if lo is not None or hi is not None:
             if lo == hi:
@@ -472,6 +493,7 @@ def list_cases(
         "failed_at": filters.failed_at,
         "needs_review": {"review": "true", "clear": "false"}.get(filters.evidence or ""),
         "retired": filters.retired or "hide",
+        "copies": filters.shown_copies,
         "limit": None if on_results else PAGE_ROWS + 1,  # one more: is there a next page
         "offset": 0 if on_results else offset,
     }
@@ -518,6 +540,7 @@ def matching_runs(db, *, release: str | None, filters: CaseFilters, facts=None) 
         "failed_at": filters.failed_at,
         "needs_review": {"review": "true", "clear": "false"}.get(filters.evidence or ""),
         "retired": filters.retired or "hide",
+        "copies": filters.shown_copies,
         "limit": None,
         "offset": 0,
     }

@@ -58,3 +58,44 @@ def test_a_retired_run_is_hidden_everywhere_until_restored(running, store):
     assert rows == [(True,), (False,)]  # both changes on record
     with pytest.raises(Exception, match="append-only"), running.db.transaction() as tx:
         tx.execute("UPDATE case_run_retirement SET reason = 'x'")  # a change is a new row, never an edit
+
+
+def test_the_list_shows_each_cases_latest_run_unless_asked_and_older_ones_can_be_picked_out(running, store):
+    """LDR-0063: a case re-run twice listed both runs, so selecting all and re-running doubled them."""
+    from cfr_v2.state import CaseStateRepository
+
+    ref = pin_manifest(ReleaseManifest.build(release_id="cfr-v2-runs"), store=store, db=running.db)
+    for case in ("RN-1", "RN-2"):
+        submit(make_request(case), release_manifest_ref=ref)
+    first, other = run_id("RN-1"), run_id("RN-2")
+    wait_for_state(running.settings.state_database_url, [first, other], FINAL_STATE, timeout=60)
+    again = "00000000-0000-4000-8000-0000000000aa"
+    with running.db.transaction() as tx:
+        repo = CaseStateRepository(tx)
+        assert repo.create_rerun(
+            repo.case_run(first), case_run_id=again, release_manifest_ref=ref, rerun_from="c04.routing"
+        )
+        repo.record_state(again, "ADMITTED")
+
+    def listed(copies=None, q="", retired=None):
+        filters = cases.CaseFilters(copies=copies, q=q, retired=retired)
+        page = {r.case_run_id for r in cases.list_cases(running.db, release="cfr-v2-runs", filters=filters).rows}
+        assert page == set(cases.matching_runs(running.db, release="cfr-v2-runs", filters=filters).ids)
+        return page
+
+    assert listed() == {again, other}  # each case's latest
+    assert listed("every") == {first, again, other}
+    assert listed("older") == {first}
+    assert listed(q=first) == {first}  # asked for by its id, it is shown
+    with running.db.transaction() as tx:
+        apply(tx, "retire", [again], "test")
+    assert listed() == {first, other}  # retired, the newer run no longer hides the older one
+    assert listed("older") == set()
+    assert cases.CaseFilters.parse({"copies": "older"}).copies == "older"
+    assert cases.CaseFilters.parse({"copies": "drop table"}).copies is None
+    # an older copy, retired: found again to restore or purge it
+    with running.db.transaction() as tx:
+        apply(tx, "restore", [again], None)
+        apply(tx, "retire", [first], "duplicate")
+    assert listed() == {again, other} and listed(retired="only") == {first}
+    assert listed(retired="show") == {first, again, other}
