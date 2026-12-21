@@ -319,3 +319,37 @@ def test_a_release_without_coverage_ends_at_the_evidence(running, store):
     ref, _, model = _start(running, store, covers=False)
     _, handle = submit(make_request("evidence-only"), release_manifest_ref=ref)
     assert handle.get_result() == "EVIDENCE_READY" and not model.client.requests
+
+
+def test_the_summary_reads_a_releases_cases_and_gives_counts_only(running, store):
+    from cfr_v2.coverage.__main__ import read_cases
+    from cfr_v2.coverage.summary import lines, tally
+    from cfr_v2.results import ResultReader
+
+    ref, _, _ = _start(running, store)
+    for case in ("summary-1", "summary-2"):
+        _, handle = submit(make_request(case), release_manifest_ref=ref)
+        assert handle.get_result() == "COVERAGE_READY"
+    reader = ResultReader(running.db, store, principal="test", purpose="check")
+    read = read_cases(running.db, reader, "cfr-v2-coverage-test")
+    found = tally(read)
+    assert (found.runs, read.unreadable, found.readiness) == (2, 0, {"READY": 2, "LIMITED": 2})
+    assert found.outcomes["guidance", "CORE", "ANSWERED"] == 2 and found.second_searches == 2
+    text = "\n".join(lines(found))
+    assert "summary-1" not in text and "seven calendar days" not in text and "cases: 2" in text
+    assert tally(read_cases(running.db, reader, "another-release")).runs == 0
+
+    class Missing:  # one case's report is gone from the store
+        def __init__(self):
+            self.calls = 0
+
+        def result(self, run, ref):
+            self.calls += 1
+            if self.calls == 1:
+                from cfr_v2.artifacts import ArtifactNotFoundError
+
+                raise ArtifactNotFoundError(ref)
+            return reader.result(run, ref)
+
+    read = read_cases(running.db, Missing(), "cfr-v2-coverage-test")
+    assert (tally(read).runs, read.unreadable) == (1, 1)  # the other one is still counted
