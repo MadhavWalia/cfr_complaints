@@ -353,3 +353,20 @@ def test_the_summary_reads_a_releases_cases_and_gives_counts_only(running, store
 
     read = read_cases(running.db, Missing(), "cfr-v2-coverage-test")
     assert (tally(read).runs, read.unreadable) == (1, 1)  # the other one is still counted
+
+
+def test_a_covered_case_exports_for_review(running, store):
+    from cfr_v2.evaluation.coverage import Coverage
+    from cfr_v2.evaluation.source import Reader, Run
+
+    ref, _, _ = _start(running, store)
+    _, handle = submit(make_request("review-1"), release_manifest_ref=ref)
+    assert handle.get_result() == "COVERAGE_READY"
+    reader = Reader(running.db, store)
+    stage = Coverage()
+    stored = reader.results(run_id("review-1"), stage.tasks)
+    rows = list(stage.rows(Run(run_id("review-1"), "review-1", None), stored, reader))
+    said = {r.values[3]: r.values[9] for r in rows}
+    assert said == {"v1": "ANSWERED", "v2": "NOT_FOUND (NOTHING_FOUND)"}  # no section came back for v2
+    quoted = next(r.values[10] for r in rows if r.values[3] == "v1")
+    assert QUOTE in quoted and "Holds · Release" in quoted

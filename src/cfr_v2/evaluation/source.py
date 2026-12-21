@@ -156,6 +156,16 @@ class Reader:
             raise UnreadableEvidenceError(f"{unread} of {len(found)} retrieval results can't be read")
         return found
 
+    def coverage(self, results: Results) -> list[Any]:
+        """The run's coverage results (C08), one per claim with points of its own, as its report lists them. One
+        that can't be read raises, as with the evidence."""
+        report = results.get("c08.coverage")
+        refs = [c.get("result_ref") for c in (report or {}).get("claims") or () if c.get("result_ref")]
+        try:
+            return [parse_result(self.reader.result(results.run, r)) for r in refs]
+        except NotShown as exc:
+            raise UnreadableEvidenceError(f"a coverage result of {len(refs)} can't be read") from exc
+
     def baseline(self, results: Results) -> Any:
         """The baseline profile the run's Pass 2 was given, or None."""
         pass2 = results.get("c02.pass2")

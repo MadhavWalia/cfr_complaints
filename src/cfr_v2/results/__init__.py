@@ -4,12 +4,13 @@ the console and the evaluation exports."""
 from __future__ import annotations
 
 from .reader import (
-    RETRIEVAL_NODE,
+    STAGE_TASK,
     NotShown,
     ResultReader,
     RunResults,
     StageResult,
     Withheld,
+    is_stage,
     parse_result,
     read_run,
     run_tasks,
@@ -17,7 +18,7 @@ from .reader import (
 from .shapes import CustomerData, cited, customer_data, excerpt
 
 __all__ = [
-    "RETRIEVAL_NODE",
+    "STAGE_TASK",
     "CustomerData",
     "NotShown",
     "ResultReader",
@@ -27,6 +28,7 @@ __all__ = [
     "cited",
     "customer_data",
     "excerpt",
+    "is_stage",
     "parse_result",
     "read_run",
     "run_tasks",

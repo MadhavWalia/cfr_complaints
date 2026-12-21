@@ -676,6 +676,12 @@ REVIEWED = (
         "one row per verification point and store searched, with the query and the passages it found",
         "Relevant hits",
     ),
+    (
+        "coverage",
+        "Coverage (C08)",
+        "one row per guidance question, with the sections found, C08's outcome and the words it quoted",
+        "C08 right",
+    ),
 )
 WHICH = (("all", "All cases"), ("sample", "Random sample"), ("chosen", "Chosen cases"))
 CASES_MIN, CASES_MAX = 10, 500

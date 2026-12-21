@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from cfr_v2.contracts import ReleaseManifest
 from cfr_v2.runtime.release_check import QUEUE_SQL, QueuedRelease, assess_queue
+from cfr_v2.runtime.stages import FINISHED_STATES
 
 if TYPE_CHECKING:
     from .jobs import Job
@@ -48,6 +49,11 @@ class Stop:
     state: str
     label: str
     count: int
+
+    @property
+    def kind(self) -> str:
+        """How the line shows it: waiting to start, finished, or under way."""
+        return "wait" if self.state == "ADMITTED" else "done" if self.state in FINISHED_STATES else "busy"
 
 
 @dataclass(frozen=True)

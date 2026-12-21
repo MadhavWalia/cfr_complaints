@@ -24,7 +24,7 @@ from cfr_v2.registry.evidence_services import load_services
 from cfr_v2.results import StageResult as StoredResult
 from cfr_v2.results import Withheld, cited, excerpt, run_tasks
 from cfr_v2.runtime.release_check import Mismatch, has_retrieval, retrieval_problems, stage_mismatches
-from cfr_v2.runtime.stages import STAGES
+from cfr_v2.runtime.stages import FINISHED_STATES, STAGES
 from cfr_v2.telemetry import get_logger
 
 from .status import LINE
@@ -123,9 +123,7 @@ class CaseRow:
     @property
     def pill(self) -> str:
         return {
-            "PLAN_READY": "done",
-            "EVIDENCE_READY": "done",
-            "COVERAGE_READY": "done",
+            **dict.fromkeys(ENDS, "done"),
             "FAILED": "failed",
             "CANCELLED": "waiting",
             "ADMITTED": "waiting",
@@ -186,7 +184,7 @@ class CaseRun:
     stages: tuple[StageResult, ...]
     job: WorkflowJob | None
     retired: tuple[datetime, str | None] | None = None  # when and why, if retired (LDR-0045)
-    nodes: tuple[StageResult, ...] = ()  # its plan's retrievals (C07), by node id: shown under C07's index
+    nodes: tuple[StageResult, ...] = ()  # its plan's own tasks, by node id: retrievals are shown under C07's index
 
 
 @dataclass(frozen=True)
@@ -201,36 +199,86 @@ class Step:
     ended: datetime | None = None  # when it failed or was cancelled in this stage
 
 
-ENDS = ("PLAN_READY", "EVIDENCE_READY", "COVERAGE_READY")  # where a run that went well can end
-TERMINAL = ("PLAN_READY", "EVIDENCE_READY", "COVERAGE_READY", "FAILED", "CANCELLED")
+ENDS = FINISHED_STATES  # where a run that went well can end, by its release (LDR-0053, LDR-0062)
+TERMINAL = (*ENDS, "FAILED", "CANCELLED")
+
+
+REUSED = {"reused": "from the run it re-ran"}
+WILL_REUSE = {"will reuse": "the result of the run it re-runs"}  # a re-run not started yet
+WOULD_HAVE_REUSED = {"would have reused": "the result of the run it re-ran"}  # stopped before it started
+STOPS = ("FAILED", "CANCELLED")
+
+
+def rerun_start(run: CaseRun) -> int | None:
+    """Where in ``STAGES`` a re-run starts (LDR-0045), from what its admission recorded; None for a first run."""
+    admitted = next((e for e in run.events if e.state == "ADMITTED"), None)
+    start = (admitted.detail or {}).get("from") if admitted else None
+    ids = [s.logical_task_id for s in STAGES]
+    return ids.index(start) if start in ids else None
+
+
+def reused_states(run: CaseRun) -> frozenset[str]:
+    """The stages a re-run copied from the run it re-ran: those before the one it re-ran from, but not one that shares
+    its state with it (Pass 1 and Pass 2 are both UNDERSTANDING)."""
+    at = rerun_start(run)
+    return frozenset() if at is None else frozenset(s.state for s in STAGES[:at]) - {STAGES[at].state}
+
+
+def position(run: CaseRun) -> str | None:
+    """The furthest stage of the line the run has reached. A retry records its first stage again, and a re-run records
+    UNDERSTANDING when it starts, though both go on from further along: neither moves a run back."""
+    states = [state for state, _ in LINE]
+    reused, at = reused_states(run), rerun_start(run)
+    seen = [e.state for e in run.events if e.state in states]
+    if at is not None:  # a state it reused stands for the first stage it runs itself
+        seen = [STAGES[at].state if state in reused else state for state in seen]
+    return max(seen, key=states.index, default=None)
 
 
 def steps(run: CaseRun) -> list[Step]:
-    """Every stage of the line, in order: the ones reached with their time, the latest one current
-    while the run goes on, the one it failed or was cancelled in marked so, then the ones not reached."""
-    reached = {e.state: e for e in run.events}
-    last = run.events[-1].state if run.events else None
+    """Every stage of the line, in order: the ones passed, with their time where one was recorded; the ones a re-run
+    reused; where the run is, as current, or failed or cancelled there; then the ones to come. A run that finished stops
+    at its last stage: its release goes no further. Every shape is in tests/unit/console/test_tracker.py."""
+    reached = {e.state: e for e in run.events}  # the latest of each
+    stop = next((reached[s] for s in STOPS if s in reached), None)
+    reused = reused_states(run)
+    started = any(e.state not in ("ADMITTED", *STOPS) for e in run.events)
+    at = position(run)
+    here = [state for state, _ in LINE].index(at) if at else -1
+    finished = stop is None and at in ENDS
     found: list[Step] = []
     previous: datetime | None = None
-    for state, label in LINE:
-        event = reached.get(state)
-        if event is None:
-            if last in ENDS:
+    for i, (state, label) in enumerate(LINE):
+        if state in reused:  # copied at admission; shown as done once the re-run is under way
+            if started:
+                found.append(Step(label, "done", detail=REUSED))
+            else:
+                found.append(Step(label, "todo", detail=WOULD_HAVE_REUSED if stop else WILL_REUSE))
+            continue
+        if i > here:
+            if finished:
                 break  # its release stops there: no retrieval, or no coverage (LDR-0053, LDR-0062)
             found.append(Step(label, "todo"))
             continue
-        kind = "current" if state == last and last not in TERMINAL else "done"
-        found.append(Step(label, kind, event.at, _gap(previous, event.at), event.detail))
-        previous = event.at
-    stopped = next((reached[s] for s in ("FAILED", "CANCELLED") if s in reached), None)
-    if stopped is not None:
-        kind = "failed" if stopped.state == "FAILED" else "stopped"
-        where = max((i for i, step in enumerate(found) if step.kind != "todo"), default=None)
-        if where is None:
-            found.insert(0, Step(STATE_LABELS[stopped.state], kind, stopped.at, None, stopped.detail))
-        else:  # the stage it was in when it failed or was cancelled
-            step = found[where]
-            found[where] = Step(step.label, kind, step.at, step.gap, {**step.detail, **stopped.detail}, stopped.at)
+        event = reached.get(state)
+        when = {"at": event.at, "gap": _gap(previous, event.at), "detail": event.detail} if event else {}
+        if event:
+            previous = event.at
+        if i < here:
+            found.append(Step(label, "done", **when))  # passed: with no record of it, there is no time to show
+        elif stop is not None:  # where it failed or was cancelled
+            kind = "failed" if stop.state == "FAILED" else "stopped"
+            detail = {**(event.detail if event else {}), **stop.detail}
+            found.append(Step(label, kind, when.get("at"), when.get("gap"), detail, stop.at))
+        else:
+            found.append(Step(label, "done" if finished else "current", **when))
+    if stop is not None and here < 0:  # stopped before anything: no stage to mark
+        found.insert(
+            0,
+            Step(
+                STATE_LABELS[stop.state], "failed" if stop.state == "FAILED" else "stopped", stop.at, None, stop.detail
+            ),
+        )
     return found
 
 

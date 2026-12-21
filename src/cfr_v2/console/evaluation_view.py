@@ -106,6 +106,17 @@ STAGES = (
             "A point searched in two stores has a row for each. Points whose services aren't connected yet have none.",
         ),
     ),
+    StageView(
+        "coverage",
+        "Coverage",
+        "Coverage (C08)",
+        "C08 reads the guidance found for each question and says whether it answers it, quoting the words that do. The review asks: is C08 right?",
+        (
+            "Is C08 right? is Y when the sections answer the question as C08 says: fully, in part, or not at all. When it's N, give the right outcome.",
+            "Saying ANSWERED when the sections don't is the worst mistake: it misleads every stage after C08. Check each quote supports the answer, not just the topic.",
+            "Only questions guidance answers have rows. Those only records could answer aren't connected yet, so nothing was read.",
+        ),
+    ),
 )
 BY_KEY = {s.key: s for s in STAGES}
 
