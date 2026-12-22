@@ -61,8 +61,17 @@ _LAST_OK = (  # the latest successful result of a stage
     "(SELECT t.output_artifact_refs->>0 FROM task_execution t WHERE t.case_run_id = r.case_run_id"
     " AND t.logical_task_id = '{task}' AND t.status = 'SUCCEEDED' ORDER BY t.created_at DESC LIMIT 1)"
 )
+# Each case's newest run under the release shown, not retired (LDR-0063), worked out once: asking "is there a newer
+# run?" row by row scanned the runs once per run, 9 s for 10,000 runs (2026-12-22)
+_NEWEST = (
+    "SELECT DISTINCT ON (n.case_id) n.case_id, n.created_at, n.case_run_id FROM case_run n"
+    " LEFT JOIN release_manifest nm ON nm.manifest_ref = n.release_manifest_ref"
+    " WHERE (%(release)s::text IS NULL OR nm.release_id = %(release)s)"
+    " AND NOT EXISTS (SELECT 1 FROM case_run_retired y WHERE y.case_run_id = n.case_run_id)"
+    " ORDER BY n.case_id, n.created_at DESC, n.case_run_id DESC"
+)
 CASES_SQL = (
-    f"WITH latest AS ({_LATEST})"
+    f"WITH latest AS ({_LATEST}), newest AS ({_NEWEST})"
     " SELECT r.case_run_id, c.source_case_id, rm.release_id, r.release_manifest_ref, r.lane, l.state,"
     " r.created_at, l.created_at, "
     + ", ".join(_LAST_OK.format(task=task) for task in ("c02.pass2", "c03.primary_selection", "c04.routing"))
@@ -73,16 +82,13 @@ CASES_SQL = (
     " LEFT JOIN case_run_event a ON a.case_run_id = r.case_run_id AND a.state = 'ADMITTED'"
     " LEFT JOIN case_run_event v ON v.case_run_id = r.case_run_id AND v.state = 'EVIDENCE_READY'"
     " LEFT JOIN case_run_retired x ON x.case_run_id = r.case_run_id"
+    " LEFT JOIN newest w ON w.case_id = r.case_id"
     " WHERE (%(state)s::text[] IS NULL OR l.state = ANY(%(state)s))"
     " AND (%(retired)s::text = 'show' OR (x.case_run_id IS NOT NULL) = (%(retired)s::text = 'only'))"
     " AND (%(release)s::text IS NULL OR rm.release_id = %(release)s)"
-    # One run per case unless asked (LDR-0063): a newer run of the case, under the release shown, not retired
-    " AND (%(copies)s::text = 'every' OR r.case_run_id = %(q)s OR EXISTS (SELECT 1 FROM case_run n"
-    " LEFT JOIN release_manifest nm ON nm.manifest_ref = n.release_manifest_ref"
-    " WHERE n.case_id = r.case_id AND (n.created_at, n.case_run_id) > (r.created_at, r.case_run_id)"
-    " AND (%(release)s::text IS NULL OR nm.release_id = %(release)s)"
-    " AND NOT EXISTS (SELECT 1 FROM case_run_retired y WHERE y.case_run_id = n.case_run_id))"
-    " = (%(copies)s::text = 'older'))"
+    # One run per case unless asked (LDR-0063): is there a newer run of the case, under the release shown, not retired
+    " AND (%(copies)s::text = 'every' OR r.case_run_id = %(q)s"
+    " OR coalesce((w.created_at, w.case_run_id) > (r.created_at, r.case_run_id), false) = (%(copies)s::text = 'older'))"
     " AND (%(q)s::text IS NULL OR c.source_case_id ILIKE %(like)s OR r.case_run_id = %(q)s)"
     " AND (%(admitted_from)s::date IS NULL OR r.created_at >= %(admitted_from)s::date)"
     " AND (%(admitted_to)s::date IS NULL OR r.created_at < %(admitted_to)s::date + 1)"
