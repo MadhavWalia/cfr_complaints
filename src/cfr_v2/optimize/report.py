@@ -39,8 +39,11 @@ class Report:
     baseline: dict[str, float] = field(default_factory=dict)  # test scores per case
     candidate: dict[str, float] = field(default_factory=dict)
     errors: dict[str, int] = field(default_factory=dict)  # failed calls on test, baseline and candidate
+    # Items of each prompt's output on test a review judged, and those nobody did (LDR-0065): [judged, unjudged]
+    judged: dict[str, list[int]] = field(default_factory=dict)
     instructions_before: str = ""
     instructions_after: str = ""
+    kept_frozen: bool = True  # False: the candidate changed text its prompt shares (LDR-0065 A1): never offered
     seconds: float = 0.0
     stopped: str | None = None  # why the run ended early, if it did
 
@@ -50,9 +53,17 @@ class Report:
 
     @property
     def better(self) -> bool:
-        """Better on test, and the interval is above zero."""
+        """Better on test, the interval above zero, and neither score untrusted for items nobody reviewed."""
         mean, low, _ = self.difference
-        return bool(self.candidate) and mean > 0 and low > 0 and self.instructions_after != self.instructions_before
+        trusted = all((unjudged_share(self.judged.get(n)) or 0) <= UNTRUSTED for n in ("baseline", "candidate"))
+        return (
+            bool(self.candidate)
+            and mean > 0
+            and low > 0
+            and trusted
+            and self.kept_frozen
+            and self.instructions_after != self.instructions_before
+        )
 
     def changed(self) -> tuple[list[str], list[str]]:
         """Cases that scored higher, and lower, with the candidate."""
@@ -99,8 +110,11 @@ class Report:
         ]
         if self.stopped:
             out.append(f"stopped early: {self.stopped}")
+        if not self.kept_frozen:
+            out.append("the candidate changed the rules its prompt shares with the others: it can't be offered")
         if self.baseline:
             out.append(f"test score: baseline {_mean(self.baseline):.3f}")
+        out += unjudged_lines(self.judged)
         if self.candidate:
             out += [
                 (
@@ -110,9 +124,30 @@ class Report:
                 f"cases better: {len(up)}; worse: {len(down)}; same: {len(self.baseline) - len(up) - len(down)}",
                 "result: the candidate is better on test: review patch.diff"
                 if self.better
-                else "result: not better on test: no patch",
+                else "result: not better on test, or its score can't be trusted: no patch",
             ]
         return out
+
+
+UNTRUSTED = 1 / 3  # LDR-0065: over this share of items nobody judged, the score can't be trusted
+
+
+def unjudged_share(counts: list[int] | None) -> float | None:
+    judged, unjudged = counts or (0, 0)
+    return unjudged / (judged + unjudged) if judged + unjudged else None
+
+
+def unjudged_lines(judged: dict[str, list[int]]) -> list[str]:
+    """The share of each prompt's items nobody reviewed, when it was scored on a review."""
+    out = []
+    for name in ("baseline", "candidate"):
+        share = unjudged_share(judged.get(name))
+        if share is None:
+            continue
+        out.append(f"{name}: {share:.0%} of its items nobody reviewed (counted, not scored)")
+        if share > UNTRUSTED:
+            out.append(f"{name}: over a third of its items nobody reviewed: its score can't be trusted")
+    return out
 
 
 def _mean(scores: dict[str, float]) -> float:
@@ -157,6 +192,16 @@ def patched(prompt: Prompt, instructions: str, *, source: Path | None = None) ->
             raise PatchError(f"no docstring for {cls} in {name}")
         indented = "\n".join(("    " + line) if line.strip() else "" for line in new.splitlines()).lstrip()
         body = indented + ("\n    " if found.group(2).endswith("\n    ") else "")
+    elif prompt.frozen:  # NAME = f"""…{FROZEN}…""": the new words around the frozen text, which stays shared
+        found = re.search(rf'(^{prompt.instructions} = f""")(.*?)(""")', text, re.DOTALL | re.MULTILINE)
+        if not found:
+            raise PatchError(f'no {prompt.instructions} = f"""…""" in {name}')
+        frozen = prompt.frozen_text() or ""
+        if new.count(frozen) != 1:
+            raise PatchError(f"the candidate changed the shared {prompt.frozen}: it can't be written back")
+        before, after = new.split(frozen)
+        escape = lambda part: part.replace("{", "{{").replace("}", "}}")
+        body = escape(before) + "{" + prompt.frozen + "}" + escape(after)
     else:
         found = re.search(rf'(^{prompt.instructions} = """)(.*?)(""")', text, re.DOTALL | re.MULTILINE)
         if not found:
@@ -184,4 +229,14 @@ def patch(prompt: Prompt, instructions: str, *, source: Path | None = None) -> s
     )
 
 
-__all__ = ["PatchError", "Report", "next_version", "paired_difference", "patch", "patched"]
+__all__ = [
+    "UNTRUSTED",
+    "PatchError",
+    "Report",
+    "next_version",
+    "paired_difference",
+    "patch",
+    "patched",
+    "unjudged_lines",
+    "unjudged_share",
+]

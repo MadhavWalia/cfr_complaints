@@ -168,16 +168,10 @@ def _sections(batch: Sequence[PointEvidence], shown: Sequence[PointEvidence] = (
     return {s.section_id: s for s in by_ref.values()}
 
 
-async def _ask(
-    asking: Sequence[PointEvidence],
-    sections: Mapping[str, _Section],
-    subject: Subject,
-    lm: dspy.LM,
-    problems: Mapping[str, str],
-    trace_id: str | None,
-) -> dict[str, Any]:
-    from cfr_v2.llm.dspy_lm import ProgramCall, run_program
-
+def reading_inputs(
+    asking: Sequence[PointEvidence], sections: Mapping[str, _Section], subject: Subject, problems: Mapping[str, str]
+) -> dict[str, str]:
+    """One call's inputs, as the reading program takes them."""
     points = [e.point for e in asking]
     claim = {
         "statement": subject.statement,
@@ -207,6 +201,50 @@ async def _ask(
         }
         for s in sections.values()
     ]
+    return {
+        "claim": _json(claim),
+        "questions": _json(questions),
+        "sections": _json(shown),
+        "earlier_problem": "; ".join(f"{i}: {why}" for i, why in problems.items() if why),
+    }
+
+
+def reading_calls(
+    evidence: Sequence[PointEvidence], subject: Subject, shown: Sequence[PointEvidence] = ()
+) -> list[tuple[tuple[str, ...], dict[str, str]]]:
+    """The calls ``cover`` makes on its first try, each with the ids it asks about and its inputs, built as it
+    builds them: to optimize the prompt on exactly what it read (LDR-0065)."""
+    to_read = [e for e in evidence if needs_reading(e)]
+    return [
+        (tuple(e.point.point_id for e in batch), reading_inputs(batch, _sections(batch, shown), subject, {}))
+        for batch in batches(to_read)
+    ]
+
+
+def found_quotes(given: Iterable[Any], sections: Mapping[str, str]) -> tuple[int, int]:
+    """How many of an answer's quotes the stage finds in the sections (by id, the text), and how many it doesn't:
+    its own check, the named section first, then any other."""
+    found = unfound = 0
+    for quote in given or ():
+        named = sections.get(getattr(quote, "section_id", ""))
+        texts = (*([named] if named is not None else []), *(t for t in sections.values() if t is not named))
+        if any(is_in(getattr(quote, "text", "") or "", t) for t in texts):
+            found += 1
+        else:
+            unfound += 1
+    return found, unfound
+
+
+async def _ask(
+    asking: Sequence[PointEvidence],
+    sections: Mapping[str, _Section],
+    subject: Subject,
+    lm: dspy.LM,
+    problems: Mapping[str, str],
+    trace_id: str | None,
+) -> dict[str, Any]:
+    from cfr_v2.llm.dspy_lm import ProgramCall, run_program
+
     prediction = await run_program(
         Reader(),
         lm=lm,
@@ -218,10 +256,7 @@ async def _ask(
             redacted=True,  # questions and statements paraphrase redacted text; sections are redacted at snapshot
             trace_id=trace_id,
         ),
-        claim=_json(claim),
-        questions=_json(questions),
-        sections=_json(shown),
-        earlier_problem="; ".join(f"{i}: {why}" for i, why in problems.items() if why),
+        **reading_inputs(asking, sections, subject, problems),
     )
     answers: dict[str, Any] = {}
     for answer in prediction.answers or ():

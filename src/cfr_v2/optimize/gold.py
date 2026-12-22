@@ -46,13 +46,18 @@ class GoldSet:
 class Score:
     score: float  # 0 to 1
     feedback: str  # what was wrong, for GEPA's reflection; no case text beyond the program's own output
+    # For a label from a review (LDR-0065): the new output's items a reviewer judged, and those nobody did, which
+    # are counted and never scored. Both 0 where every item has a label.
+    judged: int = 0
+    unjudged: int = 0
 
 
 class GoldSpec(Protocol):
-    prompt_id: str
+    """A spec with a ``review_stage`` reads its stage's reviewed workbook (LDR-0065) and has no template; one
+    without writes its own gold workbook with ``template(case_ids, out, ctx)``, returning the ids it couldn't
+    include, with why."""
 
-    def template(self, case_ids: Sequence[str], out: Path, ctx: Any) -> list[str]:
-        """Write the template workbook for ``case_ids``; return the ids it couldn't include, with why."""
+    prompt_id: str
 
     def read(self, paths: Sequence[Path], ctx: Any) -> GoldSet: ...
 

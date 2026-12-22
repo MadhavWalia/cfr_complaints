@@ -24,12 +24,13 @@ from cfr_v2.contracts import (
 from cfr_v2.contracts.evidence import DOCUMENT_SERVICES
 
 from .evidence import Retrieved
-from .program import COVER_VERSION
 
 SECOND_SEARCHES_PER_CASE = 3  # LDR-0062 §5
 AGAIN = ".again"  # the new retrieval's id: the first one's, and this
 FIRST_VERSION = "cover-1"  # C08 without the second search: phase L's runs keep it
-VERSIONS = (FIRST_VERSION, COVER_VERSION)  # what the worker runs; the last is the current one
+# What the worker runs, the current one last. Listed, not derived from COVER_VERSION: a new version (an optimized
+# prompt, LDR-0065) is added here and in runtime.stages, so the runs pinned at the older ones still run.
+VERSIONS = (FIRST_VERSION, "cover-2")
 
 # The better outcome stands. UNAVAILABLE says nothing about the guidance, so it is the worst.
 RANK = {PointOutcome.ANSWERED: 3, PointOutcome.PARTIAL: 2, PointOutcome.NOT_FOUND: 1, PointOutcome.UNAVAILABLE: 0}

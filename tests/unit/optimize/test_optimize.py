@@ -176,9 +176,11 @@ def test_the_difference_and_its_interval():
 
 def test_a_patch_puts_the_instructions_in_and_bumps_the_version(tmp_path):
     assert [next_version(v) for v in ("pass1-2", "route-9", "select-10")] == ["pass1-3", "route-10", "select-11"]
-    new = "Do the task well.\n\nA second paragraph."
+    plain = "Do the task well.\n\nA second paragraph."
     for prompt in PROMPTS:
-        path = tmp_path / f"{prompt.prompt_id}.py"
+        # A prompt sharing frozen text (C05's RULES) keeps it: new words go around it, braces and all
+        new = f"Do the task {{well}}.\n\n{prompt.frozen_text()}\n\nA second paragraph." if prompt.frozen else plain
+        path = tmp_path / f"{prompt.prompt_id.replace(':', '_')}.py"
         path.write_text(patched(prompt, new))
         name = prompt.module.rsplit(".", 1)[0] + "._patched_test"
         spec = importlib.util.spec_from_file_location(name, path)
@@ -189,11 +191,15 @@ def test_a_patch_puts_the_instructions_in_and_bumps_the_version(tmp_path):
         finally:
             del sys.modules[name]
         kind = prompt.instructions
-        got = getattr(module, kind[4:]).instructions if kind.startswith("doc:") else module.INSTRUCTIONS.strip()
+        got = getattr(module, kind[4:]).instructions if kind.startswith("doc:") else getattr(module, kind).strip()
         assert got == new, prompt.prompt_id
         assert getattr(module, prompt.version_constant) == next_version(prompt.current_version())
     with pytest.raises(ValueError, match='contain """'):
         patched(PROMPTS[0], 'Say """ hi')
+    claim = next(p for p in PROMPTS if p.frozen)
+    with pytest.raises(ValueError, match="changed the shared RULES"):
+        patched(claim, "Rules rewritten.")
+    assert "{RULES}" in patched(claim, f"New words.\n\n{claim.frozen_text()}")  # still shared, not copied out
 
 
 # --- the command ------------------------------------------------------------------------------
@@ -228,6 +234,9 @@ def test_failed_examples_never_reach_the_logs(toy, tmp_path, caplog, capfd):
 def test_each_pipeline_program_exposes_its_instructions_and_keeps_its_prompt():
     """One named predictor per program holds the editable instructions; per-call signatures add the
     taxonomy, claim ids or verticals around them, giving exactly the prompt the stage sent before."""
+    from cfr_v2.coverage import program as coverage
+    from cfr_v2.optimize.spec_verification import Planner
+    from cfr_v2.registry.evidence_services import load_services
     from cfr_v2.registry.evidence_sources import load_taxonomy
     from cfr_v2.routing import router
     from cfr_v2.selection import selector
@@ -240,6 +249,9 @@ def test_each_pipeline_program_exposes_its_instructions_and_keeps_its_prompt():
         "c02.pass2": (pass2.Pass2(taxonomy), lambda p: (p.signature(), f"{pass2.INSTRUCTIONS}\n\n{pass2.render_source_types(taxonomy)}")),
         "c03.primary_selection": (selector.Selector(), lambda p: (p.signature(["c1", "c2"]), selector.INSTRUCTIONS)),
         "c04.routing": (router.Router(CATALOG), lambda p: (p.signature(["S1"]), router.INSTRUCTIONS + CATALOG.text)),
+        "c08.coverage": (coverage.Reader(), None),
+        **{f"c05.verification:{f}": (Planner(load_services("evidence-services-3"), f), None)
+           for f in ("claim", "case", "review_claim", "review_case")},
     }  # fmt: skip
     for prompt in PROMPTS:
         program, built = programs[prompt.prompt_id]
@@ -249,3 +261,63 @@ def test_each_pipeline_program_exposes_its_instructions_and_keeps_its_prompt():
         if built is not None:
             signature, before = built(program)
             assert signature.instructions == dspy.Signature({"x": (str, dspy.InputField())}, before).instructions
+
+
+def test_every_prompts_version_is_the_one_the_worker_pins():
+    """An optimized prompt's patch bumps its version constant (LDR-0065): it must reach the worker's pins in the same
+    change, or the runs pinned at the new version, or the old one, would have no program to run."""
+    from cfr_v2.coverage.again import VERSIONS
+    from cfr_v2.coverage.program import COVER_VERSION
+    from cfr_v2.runtime.stages import COVERAGE, STAGES
+
+    pinned = {s.logical_task_id: s.program_version for s in STAGES} | {
+        COVERAGE.logical_task_id: COVERAGE.program_version
+    }
+    for prompt in PROMPTS:
+        assert prompt.source_version() == pinned[prompt.stage], prompt.prompt_id
+    assert VERSIONS == COVERAGE.versions and VERSIONS[-1] == COVER_VERSION  # every C08 version the worker still runs
+
+
+def test_the_report_gives_the_share_nobody_reviewed_and_says_when_it_cant_be_trusted():
+    from cfr_v2.optimize.report import Report
+
+    report = Report("c02.pass1", "pass1-2", "gepa", "light", 1, "m", "sha256:x", {"test": 2}, 10,
+                    baseline={"A": 0.5}, judged={"baseline": [3, 1], "candidate": [1, 2]})  # fmt: skip
+    lines = report.lines()
+    assert "baseline: 25% of its items nobody reviewed (counted, not scored)" in lines
+    assert "candidate: over a third of its items nobody reviewed: its score can't be trusted" in lines
+    assert not any("baseline: over a third" in line for line in lines)
+    assert Report.from_json(report.to_json()).judged == {"baseline": [3, 1], "candidate": [1, 2]}
+    plain = Report("p", "v", "gepa", "light", 1, "m", "d", {}, 10, baseline={"A": 1.0}).lines()
+    assert not any("nobody reviewed" in line for line in plain)  # a gold set labels every item
+
+
+def test_a_candidate_whose_score_cant_be_trusted_is_never_offered():
+    from cfr_v2.optimize.report import Report
+
+    def report(judged):
+        return Report("c02.pass1", "pass1-2", "gepa", "light", 1, "m", "d", {"test": 3}, 10,
+                      baseline={"A": 0.2, "B": 0.2, "C": 0.2}, candidate={"A": 0.9, "B": 0.9, "C": 0.9},
+                      instructions_before="old", instructions_after="new", judged=judged)  # fmt: skip
+
+    assert report({"baseline": [9, 1], "candidate": [9, 1]}).better
+    untrusted = report({"baseline": [9, 1], "candidate": [1, 9]})
+    assert (
+        not untrusted.better
+        and "result: not better on test, or its score can't be trusted: no patch" in untrusted.lines()
+    )
+
+
+def test_a_c05_candidate_that_changed_the_shared_rules_is_never_offered():
+    from cfr_v2.optimize.prompts import BY_ID
+    from cfr_v2.optimize.report import Report
+
+    claim = BY_ID["c05.verification:claim"]
+    rules = claim.frozen_text()
+    assert claim.keeps_frozen(f"Better words.\n\n{rules}") and not claim.keeps_frozen("Better words, rules rewritten.")
+    assert BY_ID["c03.primary_selection"].keeps_frozen("anything")  # nothing frozen
+    report = Report("c05.verification:claim", "verify-2", "gepa", "light", 1, "m", "d", {"test": 3}, 10,
+                    baseline={"A": 0.2, "B": 0.2, "C": 0.2}, candidate={"A": 0.9, "B": 0.9, "C": 0.9},
+                    instructions_before="old", instructions_after="new", kept_frozen=False)  # fmt: skip
+    assert not report.better
+    assert "the candidate changed the rules its prompt shares with the others: it can't be offered" in report.lines()

@@ -6,7 +6,7 @@ from __future__ import annotations
 from .evidence import PointEvidence, Retrieved, gather
 from .program import COVER_PROGRAM_ID, COVER_VERSION
 from .readiness import claims_coverage, review_flags
-from .reading import Subject, cover
+from .reading import Subject, cover, found_quotes, reading_calls
 from .rules import judge_records, judge_unread, needs_reading
 
 __all__ = [
@@ -17,9 +17,11 @@ __all__ = [
     "Subject",
     "claims_coverage",
     "cover",
+    "found_quotes",
     "gather",
     "judge_records",
     "judge_unread",
     "needs_reading",
+    "reading_calls",
     "review_flags",
 ]

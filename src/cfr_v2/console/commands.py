@@ -512,6 +512,13 @@ def _prompts(ctx: Context) -> list[tuple[str, str]]:
     return [(p.prompt_id, f"{p.title} ({p.source_version()})") for p in PROMPTS]
 
 
+def _gold_prompts(ctx: Context) -> list[tuple[str, str]]:
+    """The prompts with a gold workbook of their own to fill (Pass 1); the rest are labelled by their review."""
+    from cfr_v2.optimize.specs import SPECS
+
+    return [(i, t) for i, t in _prompts(ctx) if hasattr(SPECS.get(i), "template")]
+
+
 def _prompt_title(prompt_id: str) -> str:
     from cfr_v2.optimize.prompts import BY_ID
 
@@ -1736,12 +1743,12 @@ CATALOGUE: tuple[Command, ...] = (
         id="optimize.template",
         area="optimize",
         title="Gold template",
-        effect="Writes the prompt's gold workbook for the cases listed: its inputs taken from their committed "
-        "results and locked, the answers to fill, with dropdowns. Reads the state database and the artifact store. "
-        f"The workbook holds case text. {KEEP_LOCAL}",
+        effect="Pass 1 only: writes its gold workbook for the cases listed, every item to label. The other prompts "
+        "are labelled by their stage's review: export it on the Evaluation page. Reads the state database and the "
+        f"artifact store. The workbook holds case text. {KEEP_LOCAL}",
         module="cfr_v2.optimize",
         fields=(
-            Field("prompt", "Prompt", "choice", required=True, default="c02.pass1", choices=_prompts),
+            Field("prompt", "Prompt", "choice", required=True, default="c02.pass1", choices=_gold_prompts),
             Field("case_nos", "Case numbers", "lines", help="One per line.", either=True),
             Field("cases_file", "Or a text file of them", "file", accept=".txt,.csv", either=True),
         ),
@@ -1773,12 +1780,13 @@ CATALOGUE: tuple[Command, ...] = (
         id="optimize.check",
         area="optimize",
         title="Check the gold set",
-        effect="Reads filled workbooks back into examples, lists what to fix (by case and row) and shows the "
-        "train, validation and test split. Fewer than 20 examples is refused. Keeps the workbooks for the runs.",
+        effect="Reads reviewed workbooks (the stage's review, exported on the Evaluation page) or Pass 1's filled gold "
+        "workbooks back into examples, lists what to fix (by case and row) and shows the train, validation and test "
+        "split. Rows nobody answered are left out. Fewer than 20 examples is refused. Keeps the workbooks for the runs.",
         module="cfr_v2.optimize",
         fields=(
             Field("prompt", "Prompt", "choice", required=True, default="c02.pass1", choices=_prompts),
-            Field("gold", "Filled workbooks", "files", required=True, accept=".xlsx"),
+            Field("gold", "Reviewed or filled workbooks", "files", required=True, accept=".xlsx"),
             Field("seed", "Split seed", "int", required=True, default=1, minimum=0),
         ),
         args=lambda v, folder: ["check", v["prompt"], *map(str, v["gold"]), "--seed", str(v["seed"])],

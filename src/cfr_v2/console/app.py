@@ -70,8 +70,8 @@ LEDES = {  # one line under an area's title: what it's for
     "to a snapshot, a snapshot to its store; the policy store to come. Build, append, search and delete.",
     "/evaluation": "Review each stage's results: export them to a workbook, review it, upload it, and get the "
     "stage's metrics.",
-    "/optimize": "Improve a prompt's instructions with DSPy against a gold set: write the template, check the "
-    "filled workbooks, score the baseline, optimize, and review the patch.",
+    "/optimize": "Improve a prompt's instructions with DSPy against its stage's reviewed workbook: export and review "
+    "it, check it, score the baseline, optimize, and review the patch.",
     "/system": "Start and stop the worker, check the gateway, run migrations and tests, and see the settings in use.",
 }
 ERROR_TITLES = {

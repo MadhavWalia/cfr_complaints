@@ -54,12 +54,22 @@ class Context:
 
         return latest_runs(self.db, list(case_nos)) if case_nos else {}
 
-    def committed(self, run_id: str, task: str, model) -> Any:
-        """The run's committed result for ``task``, parsed as ``model``, with its artifact ref; (None, None) if none."""
+    def request_ref(self, run_id: str) -> str | None:
+        """The ingestion request a run was admitted from."""
+        with self.db.transaction() as tx:
+            return tx.scalar("SELECT request_ref FROM case_run WHERE case_run_id = %(r)s", {"r": run_id})
+
+    def committed(self, run_id: str, task: str, model, revision: int | None = None) -> Any:
+        """The run's committed result for ``task`` (at plan ``revision``, if given), parsed as ``model``, with its
+        artifact ref; (None, None) if none."""
         from cfr_v2.state import CaseStateRepository
 
         with self.db.transaction() as tx:
-            done = [c for c in CaseStateRepository(tx).committed_results(run_id) if c.logical_task_id == task]
+            done = [
+                c
+                for c in CaseStateRepository(tx).committed_results(run_id)
+                if c.logical_task_id == task and (revision is None or c.plan_revision == revision)
+            ]
         if not done:
             return None, None
         ref = done[-1].output_artifact_refs[0]

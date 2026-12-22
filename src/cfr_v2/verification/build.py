@@ -21,6 +21,7 @@ Point ids run v1, v2… through the case: claims in claim-set order, then the ca
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -118,6 +119,20 @@ def _reason(reason: Any) -> ReviewReason | None:
         return ReviewReason(reason) if reason is not None else None
     except ValueError:
         return None
+
+
+def draft_shown(draft: Sequence[Any]) -> tuple[tuple[str, ...], str]:
+    """A draft as its review is shown it: the ids d1, d2… and the points with them, as JSON."""
+    ids = draft_ids(draft)
+    shown = [{"id": i, **_json_ready(p)} for i, p in zip(ids, draft, strict=True)]
+    return ids, json.dumps(shown, ensure_ascii=False)
+
+
+def _json_ready(point: Any) -> dict[str, Any]:
+    if isinstance(point, dict):
+        return point
+    dump = getattr(point, "model_dump", None)
+    return dump(mode="json") if callable(dump) else dict(vars(point))
 
 
 def draft_ids(draft: Sequence[Any]) -> tuple[str, ...]:

@@ -1,13 +1,14 @@
 """Optimize a pipeline prompt with DSPy, against a gold set (LDR-0027).
 
     python -m cfr_v2.optimize prompts
-    python -m cfr_v2.optimize template c03.primary_selection --case-no GC-1 --case-no GC-2 --out gold.xlsx
-    python -m cfr_v2.optimize check c03.primary_selection gold_AB.xlsx gold_CD.xlsx
+    python -m cfr_v2.optimize template c02.pass1 --case-no GC-1 --case-no GC-2 --out gold.xlsx
+    python -m cfr_v2.optimize check c03.primary_selection selection_review.xlsx
     python -m cfr_v2.optimize baseline c03.primary_selection gold_*.xlsx
     python -m cfr_v2.optimize run c03.primary_selection gold_*.xlsx --method gepa --budget light --cap 500 --out run1
     python -m cfr_v2.optimize report run1/report.json
 
-``run`` scores the current prompt on a held-out test split, optimizes its instructions on the
+Most prompts are labelled by their stage's reviewed workbook, the one ``python -m cfr_v2.evaluation export``
+writes (LDR-0065); Pass 1 also reads its own gold workbooks. ``run`` scores the current prompt on a held-out test split, optimizes its instructions on the
 train and validation splits (GEPA, MIPROv2 without demos, or COPRO), scores the candidate on the
 same test split and writes ``report.json``; when the candidate is better on test, also its
 instructions and ``patch.diff`` to review, commit, and release (LDR-0022). Every model call goes
@@ -77,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                        ("run", "optimize the prompt's instructions and compare on the test split")):  # fmt: skip
         step = sub.add_parser(name, help=text)
         step.add_argument("prompt")
-        step.add_argument("gold", type=Path, nargs="+", help="filled gold workbooks")
+        step.add_argument("gold", type=Path, nargs="+", help="reviewed or filled gold workbooks")
         step.add_argument("--seed", type=int, default=1, help="the split's (and the optimizer's) seed")
         if name in ("baseline", "run"):
             step.add_argument("--cap", type=int, default=500, help="model calls at most (default 500)")
@@ -110,6 +111,14 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args, parser, prompt, spec, ctx) -> int:
     if args.command == "template":
+        stage = getattr(spec, "review_stage", None)
+        if stage:  # LDR-0065: its labels are its stage's review
+            print(
+                f"error: {prompt.title} is optimized from its reviewed workbook: export it with "
+                f"`python -m cfr_v2.evaluation export {stage} ...`, review it, then check it here",
+                file=sys.stderr,
+            )
+            return 2
         cases = _cases(args)
         if not cases:
             parser.error("give --case-no or --cases-file")

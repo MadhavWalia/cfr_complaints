@@ -3,14 +3,15 @@
   <h2 id="prompts-h">Prompts</h2>
   <div class="table-wrap">
     <table class="stack">
-      <caption class="visually-hidden">The pipeline's prompts, their gold sets and last runs</caption>
-      <thead><tr><th scope="col">Prompt</th><th scope="col">Version</th><th scope="col">Gold Sets</th><th scope="col">Last Run</th><th scope="col"><span class="visually-hidden">Choose</span></th></tr></thead>
+      <caption class="visually-hidden">The pipeline's prompts, what labels them, their gold sets and last runs</caption>
+      <thead><tr><th scope="col">Prompt</th><th scope="col">Version</th><th scope="col">Labels</th><th scope="col">Gold Sets</th><th scope="col">Last Run</th><th scope="col"><span class="visually-hidden">Choose</span></th></tr></thead>
       <tbody>
       {% for row in prompt_rows %}
       {% set current = chosen is not none and chosen.prompt.prompt_id == row.prompt.prompt_id %}
       <tr{% if current %} class="chosen"{% endif %}>
         <td data-label="Prompt"><span><a href="/optimize?prompt={{ row.prompt.prompt_id }}">{{ row.prompt.title }}</a><span class="detail">{{ row.prompt.does }}</span></span></td>
         <td data-label="Version"><span class="mono">{{ row.version }}</span></td>
+        <td data-label="Labels"><span>{% if row.review %}<a href="/evaluation/{{ row.review[0] }}#evaluation.{{ row.review[0] }}_export">{{ row.review[1] }} review</a>{% if row.gold %}<span class="detail">or its own gold workbook</span>{% endif %}{% elif row.gold %}Its gold workbook{% else %}<span class="muted">none yet</span>{% endif %}</span></td>
         <td data-label="Gold sets"><span>{% if row.gold_sets %}{{ row.gold_sets | length }}<span class="detail">latest: {{ row.gold_sets[0].summary or "checked" }}</span>{% else %}<span class="muted">none yet</span>{% endif %}</span></td>
         <td data-label="Last run"><span>{% if row.last_run %}<span class="pill {{ row.last_run.job.status.pill }}">{{ row.last_run.job.status.value }}</span><span class="detail">{{ row.last_run.job.summary or row.last_run.job.created_at | stamp }}</span>{% else %}<span class="muted">none yet</span>{% endif %}</span></td>
         <td data-label=""><span>{# DLS Secondary button: the chosen prompt's stays in its Pressed state, a tick before "Chosen". #}{% if current %}<a class="btn secondary sm pressed" href="/optimize?prompt={{ row.prompt.prompt_id }}" aria-current="true" aria-label="{{ row.prompt.title }}: chosen"><svg class="icon" aria-hidden="true"><use href="#i-tick"/></svg>Chosen</a>{% else %}<a class="btn secondary sm" href="/optimize?prompt={{ row.prompt.prompt_id }}" aria-label="Choose {{ row.prompt.title }}">Choose</a>{% endif %}</span></td>
@@ -19,5 +20,5 @@
       </tbody>
     </table>
   </div>
-  <p class="muted note">{% if chosen %}The forms below are set to {{ chosen.prompt.title }}{% if chosen.gold_sets %} and its latest gold set{% endif %}. {% endif %}The steps, in order: write the gold template, label it, check the filled workbooks, score the baseline, optimize. Gold workbooks hold case text: keep them on this machine.</p>
+  <p class="muted note">{% if chosen %}The forms below are set to {{ chosen.prompt.title }}{% if chosen.gold_sets %} and its latest gold set{% endif %}. {% endif %}The steps, in order: {% if chosen and chosen.review %}<a href="/evaluation/{{ chosen.review[0] }}#evaluation.{{ chosen.review[0] }}_export">export the {{ chosen.review[1] }} review</a>{% else %}export the prompt's stage for review on the Evaluation page{% endif %} and review it{% if not chosen or chosen.gold %} (Pass 1 can use a gold template instead){% endif %}, check the reviewed workbooks, score the baseline, optimize. A row nobody answered is left out, and an item of the new prompt's output nobody reviewed is counted, never scored. Workbooks hold case text: keep them on this machine.</p>
 </section>

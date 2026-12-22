@@ -15,7 +15,7 @@
         <td data-label="Status"><span><span class="pill {{ run.job.status.pill }}">{{ run.job.status.value }}</span></span></td>
         <td data-label="Baseline" class="num"><span>{{ "%.3f" | format(run.baseline) if run.baseline is not none else "—" }}</span></td>
         <td data-label="Candidate" class="num"><span>{{ "%.3f" | format(run.candidate) if run.candidate is not none else "—" }}</span></td>
-        <td data-label="Result"><span>{% if run.report and run.report.better %}better: patch ready{% elif run.report and run.report.stopped %}stopped{% elif run.report and run.candidate is not none %}not better{% elif run.job.status.value == "running" %}<span class="muted">running</span>{% else %}<span class="muted">—</span>{% endif %}</span></td>
+        <td data-label="Result"><span>{% if run.report and run.report.better %}better: patch ready{% elif run.report and run.report.stopped %}stopped{% elif run.report and not run.report.kept_frozen %}rules changed: not offered{% elif run.report and run.untrusted %}can't be trusted{% elif run.report and run.candidate is not none %}not better{% elif run.job.status.value == "running" %}<span class="muted">running</span>{% else %}<span class="muted">—</span>{% endif %}</span></td>
       </tr>
       {% endfor %}
       </tbody>
@@ -47,12 +47,15 @@
     <p class="verdict">
       {% if report.better %}<strong>Better on test: {{ "%+.3f" | format(mean) }}</strong> (95% interval {{ "%+.3f" | format(low) }} to {{ "%+.3f" | format(high) }}). The patch is ready to review.
       {% elif report.stopped %}<strong>Stopped early:</strong> {{ report.stopped }}
+      {% elif not report.kept_frozen %}<strong>Not offered:</strong> the candidate changed the rules C05's four prompts share word for word, which only a person may change. No patch.
+      {% elif shown.untrusted %}<strong>Can't be trusted:</strong> over a third of {{ "the candidate's" if (shown.unjudged("candidate") or 0) > 1 / 3 else "the baseline's" }} items nobody reviewed, so its score rests on too few. Review a fresh export of the stage, with the candidate's output in it, before trusting a difference. No patch.
       {% else %}<strong>Not better on test:</strong> {{ "%+.3f" | format(mean) }} (95% interval {{ "%+.3f" | format(low) }} to {{ "%+.3f" | format(high) }}). No patch.{% endif %}
     </p>
     <dl class="pins">
       <div><dt>Prompt</dt><dd><span class="mono">{{ report.prompt_id }}</span> {{ report.program_version }}</dd></div>
       <div><dt>Method</dt><dd>{{ report.method }}, {{ report.budget }} budget, seed {{ report.seed }}, model <span class="mono">{{ report.model_id }}</span></dd></div>
       <div><dt>Examples</dt><dd>{{ report.sizes.get("train", 0) }} train, {{ report.sizes.get("val", 0) }} validation, {{ report.sizes.get("test", 0) }} test</dd></div>
+      {% if shown.unjudged("baseline") is not none or shown.unjudged("candidate") is not none %}<div><dt>Nobody reviewed</dt><dd>{% for name in ("baseline", "candidate") %}{% set share = shown.unjudged(name) %}{% if share is not none %}{{ name | capitalize if loop.first else name }} {{ "%.0f" | format(share * 100) }}% of its items{% if not loop.last and shown.unjudged("candidate") is not none %}, {% endif %}{% endif %}{% endfor %}: counted, never scored</dd></div>{% endif %}
       <div><dt>Cases on test</dt><dd>{{ up | length }} better, {{ down | length }} worse, {{ (report.baseline | length) - (up | length) - (down | length) }} the same</dd></div>
       <div><dt>Model calls</dt><dd>{{ "{:,}".format(report.calls_used) }} of {{ "{:,}".format(report.calls_cap) }}, {{ report.seconds | took }}</dd></div>
       <div><dt>Dataset</dt><dd>{{ fields.copy(report.dataset) }}</dd></div>
