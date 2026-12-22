@@ -21,7 +21,6 @@ from cfr_v2.optimize import session
 from cfr_v2.optimize.prompts import BY_ID
 from cfr_v2.optimize.spec_pass1 import SPEC as PASS1
 from cfr_v2.optimize.spec_pass2 import SPEC as PASS2
-from cfr_v2.optimize.spec_pass2 import GoldClaim
 from cfr_v2.optimize.spec_routing import SPEC as ROUTING
 from cfr_v2.optimize.spec_selection import SPEC as SELECTION
 from cfr_v2.optimize.specs import SPECS
@@ -94,6 +93,9 @@ class FakeContext:
 
     def committed(self, run_id, task, model):
         return self.results.get(task, (None, None))
+
+    def request_ref(self, run_id):
+        return f"req-{run_id}"
 
     def request(self, ref):
         return SimpleNamespace(baseline_ref=None, source_record_ref=None, transcript_ref="sha256:" + "1" * 64)
@@ -199,53 +201,86 @@ def test_c03_metric():
 # --- Pass 2 ----------------------------------------------------------------------------------
 
 
-def test_pass2_template_and_reading_the_claims(tmp_path):
-    ctx = FakeContext()
-    path = tmp_path / "pass2.xlsx"
-    assert PASS2.template(["GC-1", "GC-2"], path, ctx) == []
-    book = load_workbook(path)
-    assert [r[2].value for r in book["allegations"].iter_rows(min_row=2)][:1] == [ALLEGATIONS[0].text]
-    assert book["allegations"].protection.sheet and not book["claims"].protection.sheet  # claims: add rows
-    claims = [
-        [("case_no", "GC-1"), ("claim_no", 1), ("allegation_nos", "2, 3"), ("about_an_account", "N"),
-         ("event_window_start", "2026-09-03"), ("event_window_end", "2026-09-03"), ("time_quality", "EXACT")],
-        [("case_no", "GC-1"), ("claim_no", 2), ("allegation_nos", "1"), ("about_an_account", "N"),
-         ("time_quality", "UNKNOWN")],
-        [("case_no", "GC-2"), ("claim_no", 1), ("allegation_nos", "1, 9"), ("about_an_account", "N"),
-         ("time_quality", "UNKNOWN")],
-    ]  # fmt: skip
-    _fill(path, "claims", {str(i): row for i, row in enumerate(claims, start=1)})
-    gold = PASS2.read([path], ctx)
-    assert [e.case_id for e in gold.examples] == ["GC-1"]
-    assert any("GC-2" in p and "isn't one of the case's 1 to 3" in p for p in gold.problems)
-    example = gold.examples[0]
-    assert example.inputs == program_inputs(PASS1_RESULT, None, None)
-    assert example.label[0] == GoldClaim(frozenset({"a2", "a3"}), False, ("2026-09-03", "2026-09-03"), "EXACT")
-    assert "evidence_1" not in [c.value for c in book["claims"][1]]  # needs are C05's now (LDR-0046)
+def _pass2_review(tmp_path, answers, missed=1):
+    """The run's claims as the Pass 2 review shows them: C1 is c2 (a1), C2 is c1 (a2, a3), in the order raised."""
+    from cfr_v2.evaluation.pass2 import Pass2
 
-
-def _claim(ids, about=False, start=None, end=None, quality="UNKNOWN", sources=()):
-    needs = [SimpleNamespace(source_type=s) for s in sources]
-    return SimpleNamespace(allegation_ids=list(ids), about_an_account=about, event_window_start=start,
-                           event_window_end=end, time_quality=quality, evidence_needs=needs)  # fmt: skip
-
-
-def test_pass2_metric():
-    label = (
-        GoldClaim(frozenset({"a2", "a3"}), False, ("2026-09-03", "2026-09-03"), "EXACT"),
-        GoldClaim(frozenset({"a1"}), False, (None, None), "UNKNOWN"),
+    trip = RoundTrip(tmp_path, Pass2())
+    trip.export(
+        list(
+            Pass2().rows(
+                ev_run("GC-1", "run-GC-1"), ev_results(**{"c02.pass2": CLAIM_SET.model_dump(mode="json")}), FakeReader()
+            )
+        )
     )
-    right = [_claim(["a2", "a3"], start="2026-09-03", end="2026-09-03", quality="EXACT", sources=["transactions"]),
-             _claim(["a1"])]  # fmt: skip
-    assert PASS2.metric(label, SimpleNamespace(claims=right)).score == 1.0
-    merged = PASS2.metric(label, SimpleNamespace(claims=[_claim(["a1", "a2", "a3"])]))
-    assert merged.score <= 0.5 and "1 of 2 matched" in merged.feedback  # it overlaps one well enough
-    no_needs = PASS2.metric(label, SimpleNamespace(claims=[_claim(["a2", "a3"], start="2026-09-03",
-                                                                  end="2026-09-03", quality="EXACT"), _claim(["a1"])]))  # fmt: skip
-    assert no_needs.score == 1.0  # evidence needs are no longer scored
-    window = PASS2.metric(label, SimpleNamespace(claims=[_claim(["a2", "a3"], quality="EXACT"), _claim(["a1"])]))
-    assert 0.8 < window.score < 1.0 and "window wrong on 1 of 2" in window.feedback
-    assert PASS2.metric((), SimpleNamespace(claims=[])).score == 1.0
+    trip.answer("claims", answers)
+    trip.answer("cases", {2: {"Missed claims": missed}})
+    return trip, FakeContext({"c02.pass1": (PASS1_RESULT, "ref-pass1"), "c02.pass2": (CLAIM_SET, "sha256:0")})
+
+
+def _claim(ids, about=False, start=None, end=None, quality="UNKNOWN"):
+    """A claim as Pass 2's model writes it."""
+    return SimpleNamespace(statement="Customer says x", allegation_ids=list(ids), about_an_account=about, account_refs=[],
+                           entities=[], event_window_start=start, event_window_end=end, time_quality=quality,
+                           grounding_note=None, evidence_needs=[])  # fmt: skip
+
+
+def _claims(*claims):
+    return SimpleNamespace(claims=list(claims), other_checks=[])
+
+
+def test_pass2_labels_come_from_its_review_and_inputs_from_the_run(tmp_path):
+    trip, ctx = _pass2_review(tmp_path, {
+        2: {"Claim correct? (Y/Partly/N)": "Y", "Grouping": "Right", "Account right?": "Not about an account"},
+        3: {"Claim correct? (Y/Partly/N)": "N"},
+    })  # fmt: skip
+    gold = PASS2.read([trip.path], ctx)
+    assert gold.problems == [] and len(gold.examples) == 1
+    (example,) = gold.examples
+    assert example.inputs == program_inputs(PASS1_RESULT, None, None)
+    rude, charged = example.label.claims
+    assert (rude.claim.allegations, rude.right, rude.account) == (frozenset({"a1"}), True, "Not about an account")
+    assert (charged.claim.allegations, charged.right, example.label.missed) == (frozenset({"a2", "a3"}), False, 1)
+
+    kept = PASS2.metric(example.label, _claims(_claim(["a1"]), _claim(["a2", "a3"])))
+    assert (kept.score, kept.judged, kept.unjudged) == (pytest.approx(1 / 3), 2, 0)  # the claim judged wrong kept
+    assert (
+        "claims the reviewer judged wrong kept: 1" in kept.feedback
+        and "1 claims the reviewer says were missed" in kept.feedback
+    )
+    account = PASS2.metric(example.label, _claims(_claim(["a1"], about=True), _claim(["a2", "a3"])))
+    assert account.score == pytest.approx(0.5 / 3) and "account unlike" in account.feedback
+    merged = PASS2.metric(example.label, _claims(_claim(["a1", "a2", "a3"])))
+    assert merged.score == 0.0 and "claims the reviewer judged right lost: 1" in merged.feedback
+
+
+def test_pass2_a_prediction_is_judged_as_the_stage_keeps_it(tmp_path):
+    """The stage gives an allegation in no claim a claim of its own: a prediction leaving a2 and a3 out is judged on
+    the claims the stage would have made."""
+    trip, ctx = _pass2_review(tmp_path, {2: {"Claim correct? (Y/Partly/N)": "Y"}}, missed=0)
+    (example,) = PASS2.read([trip.path], ctx).examples
+    left_out = PASS2.metric(example.label, _claims(_claim(["a1"])))
+    assert (left_out.score, left_out.judged, left_out.unjudged) == (1.0, 1, 2)  # a2's and a3's own claims: unjudged
+
+
+def test_pass2_a_claim_to_split_scores_when_regrouped_and_a_review_of_a_rerun_is_refused(tmp_path):
+    trip, ctx = _pass2_review(
+        tmp_path, {3: {"Claim correct? (Y/Partly/N)": "Y", "Grouping": "Should be split"}}, missed=0
+    )
+    (example,) = PASS2.read([trip.path], ctx).examples
+    assert PASS2.metric(example.label, _claims(_claim(["a1"]), _claim(["a2"]), _claim(["a3"]))).score == 1.0
+    assert PASS2.metric(example.label, _claims(_claim(["a1"]), _claim(["a2", "a3"]))).score == 0.0
+    ctx.results["c02.pass2"] = (CLAIM_SET, "sha256:newer")
+    gold = PASS2.read([trip.path], ctx)
+    assert gold.examples == [] and gold.problems == ["GC-1: Pass 2 ran again for its run since the export"]
+
+
+def test_pass2_a_pass1_result_other_than_the_claims_were_made_from_is_refused(tmp_path):
+    trip, ctx = _pass2_review(tmp_path, {2: {"Claim correct? (Y/Partly/N)": "Y"}})
+    other = PASS1_RESULT.model_copy(update={"allegations": PASS1_RESULT.allegations[:1]})
+    ctx.results["c02.pass1"] = (other, "ref")
+    gold = PASS2.read([trip.path], ctx)
+    assert gold.examples == [] and gold.problems == ["GC-1: its Pass 1 result isn't the one its claims were made from"]
 
 
 # --- C04 -------------------------------------------------------------------------------------
@@ -538,3 +573,153 @@ def test_c04_marked_wrong_but_given_the_same_vertical_is_no_label(tmp_path):
     assert gold.examples == [] and gold.problems == [
         "GC-1: routing row 2: marked N but given the vertical it was routed to"
     ]
+
+
+# --- Pass 1 from its review (LDR-0065) ------------------------------------------------------------
+
+
+def _extracted(text, quote, kind="CLAIM"):
+    from cfr_v2.understanding.pass1 import ExtractedAllegation
+
+    return ExtractedAllegation(allegation=text, kind=kind, about="system", quotes=[quote], details=[],
+                               issue_indicators=[], ambiguous=False, ambiguity_note=None)  # fmt: skip
+
+
+def _refund():
+    from cfr_v2.understanding.pass1 import ExtractedRequest
+
+    return ExtractedRequest(request="Customer asks for a refund", type="refund_or_credit", quotes=["refund the fee"],
+                            for_allegations=[1], ambiguous=False, ambiguity_note=None)  # fmt: skip
+
+
+def _pass1_review(tmp_path, monkeypatch):
+    """A Pass 1 run's items, exported for review: a1 judged right, r1 wrong; one allegation missed."""
+    from cfr_v2.evaluation.pass1 import Pass1
+    from cfr_v2.understanding import score as score_module
+    from cfr_v2.understanding.pass1 import build_pass1_result
+    from cfr_v2.understanding.scoring import CaseText
+
+    monkeypatch.setattr(score_module, "case_text", lambda store, ref: CaseText((("i1", TRANSCRIPT),)))
+    result = build_pass1_result([_extracted("Customer says a late fee was charged", "charged a late fee")],
+                                [_refund()], [], (("i1", TRANSCRIPT),), case_id="GC-1", transcript_ref="sha256:" + "1" * 64)  # fmt: skip
+    trip = RoundTrip(tmp_path, Pass1())
+    trip.export(
+        list(
+            Pass1().rows(
+                ev_run("GC-1", "run-GC-1"), ev_results(**{"c02.pass1": result.model_dump(mode="json")}), FakeReader()
+            )
+        )
+    )
+    trip.answer(
+        "items",
+        {
+            2: {"Correct? (Y/Partly/N)": "Y"},
+            3: {"Correct? (Y/Partly/N)": "N", "Should not be here because": "Not said"},
+        },
+    )
+    trip.answer("cases", {2: {"Missed allegations": 1, "Missed requests": 0, "Missed agent statements": 0,
+                              "What was missed": "The customer paid on time, before the due date"}})  # fmt: skip
+    return trip, FakeContext({"c02.pass1": (result, "sha256:0")})
+
+
+def test_pass1_review_scores_what_the_reviewer_judged_and_counts_the_rest(tmp_path, monkeypatch):
+    trip, ctx = _pass1_review(tmp_path, monkeypatch)
+    gold = PASS1.read([trip.path], ctx)
+    assert gold.problems == [] and len(gold.examples) == 1
+    (example,) = gold.examples
+    assert example.inputs == {"transcript": TRANSCRIPT}
+    label = example.label
+    assert (
+        label.verdicts == {"a1": (True, "CLAIM"), "r1": (False, "refund_or_credit")}
+        and label.missed["allegations"] == 1
+    )
+    fee = _extracted("Customer says a late fee was charged", "charged a late fee after")
+    paid = _extracted("Customer says they paid on time before the due date", "paying on time")
+    best = PASS1.metric(label, SimpleNamespace(allegations=[fee, paid], requests=[], agent_statements=[]))
+    assert (best.score, best.judged, best.unjudged) == (1.0, 2, 0)  # kept, dropped, and the missed one found
+    old = PASS1.metric(label, SimpleNamespace(allegations=[fee], requests=[_refund()], agent_statements=[]))
+    assert old.score == pytest.approx(1 / 3)  # the wrong request kept, the missed allegation still missing
+    assert "requests: 1 the reviewer judged wrong were kept" in old.feedback
+    assert "allegations: 1 of 1 the reviewer says were missed still missing" in old.feedback
+    other = _extracted("Customer says the agent was rude", "Please refund")
+    new = PASS1.metric(label, SimpleNamespace(allegations=[fee, other], requests=[], agent_statements=[]))
+    assert (new.score, new.unjudged) == (pytest.approx(2 / 3), 1)  # a new item nobody judged: counted, not scored
+    typed = PASS1.metric(
+        label,
+        SimpleNamespace(
+            allegations=[_extracted("x y z", "charged a late fee", "IMPACT")], requests=[], agent_statements=[]
+        ),
+    )
+    assert typed.score == pytest.approx(1.5 / 3) and "kept with the wrong type" in typed.feedback
+
+
+def test_pass1_a_review_and_a_gold_workbook_of_one_case_use_the_gold_one(tmp_path, monkeypatch):
+    trip, ctx = _pass1_review(tmp_path, monkeypatch)
+    path = tmp_path / "gold.xlsx"
+    PASS1.template(["GC-1"], path, ctx)
+    _fill(path, "cases", {"1": [("labeller", "AB"), ("allegation_count", 1), ("request_count", 0), ("statement_count", 0),
+                                ("speaker_labels", "reliable"), ("could_not_label", "N")]})  # fmt: skip
+    _fill(path, "allegations", {"1": [("case_no", "GC-1"), ("allegation_no", 1), ("allegation", "Late fee"), ("type", "Claim"),
+                                      ("about", "system"), ("quote", "charged a late fee"), ("ambiguous", "N")]})  # fmt: skip
+    gold = PASS1.read([trip.path, path], ctx)
+    assert [type(e.label).__name__ for e in gold.examples] == ["Label"]
+    assert gold.problems == ["GC-1: in a gold workbook and a review; the gold workbook is used"]
+
+
+def test_pass1_review_from_a_run_whose_pass1_ran_again_is_refused(tmp_path, monkeypatch):
+    trip, ctx = _pass1_review(tmp_path, monkeypatch)
+    ctx.results["c02.pass1"] = (ctx.results["c02.pass1"][0], "sha256:newer")
+    gold = PASS1.read([trip.path], ctx)
+    assert gold.examples == [] and gold.problems == ["GC-1: Pass 1 ran again for its run since the export"]
+
+
+def test_pass1_a_gold_case_that_cant_be_used_leaves_the_review_in_place(tmp_path, monkeypatch):
+    trip, ctx = _pass1_review(tmp_path, monkeypatch)
+    path = tmp_path / "gold.xlsx"
+    PASS1.template(["GC-1"], path, ctx)
+    _fill(path, "cases", {"1": [("labeller", "AB"), ("allegation_count", 0), ("request_count", 0), ("statement_count", 0),
+                                ("speaker_labels", "reliable"), ("could_not_label", "N")]})  # fmt: skip
+    ctx.missing = {"GC-1"}  # the gold path finds no case run for it
+    gold = PASS1.read([trip.path, path], ctx)
+    assert [type(e.label).__name__ for e in gold.examples] == ["ReviewLabel"]
+    assert not any("the gold workbook is used" in p for p in gold.problems)
+
+
+def test_c08_scores_say_how_many_questions_were_judged_and_not():
+    from cfr_v2.optimize.spec_coverage import SPEC as COVERAGE
+    from cfr_v2.optimize.spec_coverage import Label
+
+    scored = COVERAGE.metric(Label({"v1": "NOT_FOUND"}, {"d1": SECTION}, unjudged=4), _read(("v1", "NO", [])))
+    assert (scored.score, scored.judged, scored.unjudged) == (1.0, 1, 4)
+
+
+def test_pass2_regrouping_counts_only_in_the_direction_the_reviewer_asked(tmp_path):
+    trip, ctx = _pass2_review(
+        tmp_path, {3: {"Claim correct? (Y/Partly/N)": "Y", "Grouping": "Should be split"}}, missed=0
+    )
+    (split,) = PASS2.read([trip.path], ctx).examples
+    further = PASS2.metric(split.label, _claims(_claim(["a1", "a2", "a3"])))  # merged further, the opposite
+    assert further.score == 0.0 and "not split or merged as the reviewer asked: 1" in further.feedback
+    trip, ctx = _pass2_review(
+        tmp_path, {2: {"Claim correct? (Y/Partly/N)": "Y", "Grouping": "Should merge with another claim"}}, missed=0
+    )
+    (merge,) = PASS2.read([trip.path], ctx).examples
+    merged = PASS2.metric(merge.label, _claims(_claim(["a1", "a2", "a3"])))
+    assert (merged.score, merged.judged, merged.unjudged) == (1.0, 1, 0)  # its new claim is the regrouping: judged
+    assert PASS2.metric(merge.label, _claims(_claim(["a1"]), _claim(["a2", "a3"]))).score == 0.0
+
+
+def test_pass1_a_review_of_a_case_without_a_transcript_is_a_problem_not_a_failure(tmp_path, monkeypatch):
+    trip, ctx = _pass1_review(tmp_path, monkeypatch)
+    result = ctx.results["c02.pass1"][0].model_copy(update={"transcript_ref": None})
+    ctx.results["c02.pass1"] = (result, "sha256:0")
+    gold = PASS1.read([trip.path], ctx)
+    assert gold.examples == [] and gold.problems == ["GC-1: the case has no transcript"]
+
+
+def test_pass2_a_claim_judged_not_real_and_left_out_is_dropped_though_the_stage_puts_its_allegation_back(tmp_path):
+    trip, ctx = _pass2_review(tmp_path, {2: {"Claim correct? (Y/Partly/N)": "N"}}, missed=0)  # C1 is {a1}
+    (example,) = PASS2.read([trip.path], ctx).examples
+    left_out = PASS2.metric(example.label, _claims(_claim(["a2", "a3"])))  # the stage gives a1 a claim back
+    assert left_out.score == 1.0
+    assert PASS2.metric(example.label, _claims(_claim(["a1"]), _claim(["a2", "a3"]))).score == 0.0  # kept

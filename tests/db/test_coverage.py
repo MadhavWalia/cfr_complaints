@@ -538,6 +538,7 @@ def test_a_reviewed_coverage_workbook_rebuilds_the_readings_calls_to_optimize_on
     # and v2 had nothing to read, so no call was made for it
     (example,) = gold.examples
     assert example.case_id == "again-review" and dict(example.label.outcomes) == {"v1": "ANSWERED"}
+    assert example.label.unjudged == 0  # v1 is reviewed; a point reviewed but scored elsewhere is never unjudged
     sections = json.loads(example.inputs["sections"])
     assert [s["text"] for s in sections] == [PART, RULE]  # the first's first
     assert json.loads(example.inputs["questions"])[0]["id"] == "v1" and example.inputs["earlier_problem"] == ""
@@ -587,3 +588,50 @@ def test_a_case_read_once_rebuilds_its_first_reading_to_optimize_on(running, sto
     assert gold.examples == [] and gold.problems == [
         "once-review: points row 2: marked N but given the outcome C08 gave"
     ]
+
+
+class Worse(Reread):
+    """Partly at first; once shown the second search's section too, it says nothing answers: worse, so the first
+    reading stands (LDR-0064 §6)."""
+
+    def answer(self, request):
+        shown = "".join(m.content for m in request.messages) + json.dumps(request.inputs)
+        if "seven calendar days" in shown:
+            return {"answers": [{"question_id": "v1", "verdict": "NO", "quotes": [], "applies_when": [], "missing": "all of it", "contradicts": [], "follow_up": None}]}  # fmt: skip
+        return super().answer(request)
+
+
+def test_a_point_whose_first_reading_stood_is_labelled_on_its_first_call(running, store, tmp_path):
+    from openpyxl import load_workbook
+
+    from cfr_v2.evaluation import workbook as wb
+    from cfr_v2.evaluation.coverage import Coverage as Review
+    from cfr_v2.evaluation.source import Reader, Run
+    from cfr_v2.optimize.context import Context
+    from cfr_v2.optimize.spec_coverage import SPEC
+
+    ref, _, _ = _again(running, store, model=Worse())
+    _, handle = submit(make_request("worse-review"), release_manifest_ref=ref)
+    assert handle.get_result() == "COVERAGE_READY"
+    reader, stage = Reader(running.db, store), Review()
+    rows = list(
+        stage.rows(
+            Run(run_id("worse-review"), "worse-review", None),
+            reader.results(run_id("worse-review"), stage.tasks),
+            reader,
+        )
+    )
+    assert next(r.values[9] for r in rows if r.values[3] == "v1").startswith("PARTIAL")  # the first reading stood
+    path = tmp_path / "coverage.xlsx"
+    wb.write(path, stage.sheets({}), rows, lambda: [("Stage", stage.title)])
+    book = load_workbook(path)
+    sheet = book["points"]
+    headers = {c.value: c.column for c in sheet[1]}
+    for line in range(2, sheet.max_row + 1):
+        sheet.cell(row=line, column=headers["Is C08 right? (Y/N)"], value="Y")
+    book.save(path)
+    ctx = Context(env={})
+    ctx.__dict__.update(db=running.db, store=store)
+    (example,) = SPEC.read([path], ctx).examples
+    assert dict(example.label.outcomes) == {"v1": "PARTIAL"}
+    assert [s["text"] for s in json.loads(example.inputs["sections"])] == [PART]  # the first call: what it read

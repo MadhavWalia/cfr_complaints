@@ -54,6 +54,11 @@ class Context:
 
         return latest_runs(self.db, list(case_nos)) if case_nos else {}
 
+    def request_ref(self, run_id: str) -> str | None:
+        """The ingestion request a run was admitted from."""
+        with self.db.transaction() as tx:
+            return tx.scalar("SELECT request_ref FROM case_run WHERE case_run_id = %(r)s", {"r": run_id})
+
     def committed(self, run_id: str, task: str, model, revision: int | None = None) -> Any:
         """The run's committed result for ``task`` (at plan ``revision``, if given), parsed as ``model``, with its
         artifact ref; (None, None) if none."""

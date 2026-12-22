@@ -7,7 +7,6 @@ raised: one failed call fails the case (a blocked answer included, verification-
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -25,7 +24,7 @@ from cfr_v2.contracts import (
 from cfr_v2.routing.verticals import VerticalCatalog
 from cfr_v2.telemetry import set_attributes, span
 
-from .build import Checked, ClaimOutcome, apply_review, build_set, check_points, draft_ids
+from .build import Checked, ClaimOutcome, apply_review, build_set, check_points, draft_shown
 from .context import services_catalogue
 from .inputs import SERVICE_KIND, SectionKey, SectionText, case_call, case_level_items, claim_call, services_input
 from .program import VERIFY_PROGRAM_ID, VERIFY_VERSION, Verifier
@@ -107,8 +106,7 @@ async def verify_case(
             verifier, lm=lm, call=call(draft_task), origin_ids=origin_ids, section_ids=section_ids, **fields
         )
         draft = list(drafted.points or ())
-        ids = draft_ids(draft)
-        shown = [{"id": i, **_dump(p)} for i, p in zip(ids, draft, strict=True)]
+        ids, shown = draft_shown(draft)
         reviewed = await run_program(
             verifier,
             lm=lm,
@@ -116,7 +114,7 @@ async def verify_case(
             origin_ids=origin_ids,
             section_ids=section_ids,
             draft_ids=ids,
-            draft=json.dumps(shown, ensure_ascii=False),
+            draft=shown,
             **fields,
         )
         operations = list(reviewed.operations or ())
@@ -187,11 +185,3 @@ async def verify_case(
         run_id=run_id,
         context_packs=[c.pack.ref() for c in calls] + ([case.pack.ref()] if case else []),
     )
-
-
-def _dump(point) -> dict:
-    """A draft point as the review sees it: its fields, JSON-ready."""
-    if isinstance(point, dict):
-        return point
-    dump = getattr(point, "model_dump", None)
-    return dump(mode="json") if callable(dump) else dict(vars(point))

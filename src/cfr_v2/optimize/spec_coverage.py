@@ -51,9 +51,11 @@ class CoverageSpec:
         rows = reviewed(STAGE, SHEET, paths, lambda r: r[RIGHT] is not None)
         gold = GoldSet(problems=rows.problems)
         runs: dict[str, tuple[str, str, dict[str, str]]] = {}  # run -> (case no, report ref, point -> outcome)
+        seen: dict[str, set[str]] = {}  # run -> every point a reviewer answered, used as a label or not
         labelled: dict[tuple[str, str, str], str] = {}  # one label per case and question, whichever runs they came from
         for found in rows.rows:
             r, point_id = found.row, found.row["Point"] or ""
+            seen.setdefault(found.run_id, set()).add(point_id)
             said = (r["C08 says"] or "").split(" ", 1)[0]
             if said not in OUTCOMES:  # UNAVAILABLE: nothing was read
                 continue
@@ -83,16 +85,20 @@ class CoverageSpec:
             except LookupError as exc:
                 gold.problems.append(f"{case_no}: {exc}")
                 continue
-            for ids, inputs, scored in calls:
+            for ids, inputs, scored, settled in calls:
                 labels = {i: outcomes[i] for i in ids if i in outcomes and i in scored}
                 if not labels:
                     continue
                 sections = {s["id"]: s["text"] for s in json.loads(inputs["sections"])}
-                gold.examples.append(GoldExample(case_no, inputs, Label(labels, sections, len(ids) - len(labels))))
+                # Nobody reviewed: asked, decided by the reading, and answered by no reviewer anywhere
+                unjudged = sum(1 for i in ids if i not in seen.get(run_id, set()) and i not in settled)
+                gold.examples.append(GoldExample(case_no, inputs, Label(labels, sections, unjudged)))
         return gold
 
     @staticmethod
-    def _calls(ctx, run_id: str, case_no: str, exported: str) -> list[tuple[tuple[str, ...], dict[str, str], set[str]]]:
+    def _calls(
+        ctx, run_id: str, case_no: str, exported: str
+    ) -> list[tuple[tuple[str, ...], dict[str, str], set[str], set[str]]]:
         """Every call the run's reading made, with the points each may be scored on, rebuilt from its committed
         results as the worker made them (``runtime.coverage_exec``)."""
         from cfr_v2.contracts import (
@@ -133,23 +139,26 @@ class CoverageSpec:
             searched_again = entry.node_id in added
             found = Retrieved(nodes[entry.node_id], load(entry.result_ref, EvidenceResult), searched_again)
             (again if searched_again else first).append(found)
-        searched = {
-            c.point_id
+        final = {
+            c.point_id: c
             for claim in report.claims
             if claim.result_ref
             for c in load(claim.result_ref, CoverageResult).points
-            if c.searched_again
         }
-        reread = {i for i in searched if new_sections(i, first, again)}  # the others kept their first reading
-        before = (
-            {  # the first round's outcomes: the order the second reading asks in (``again.choose``)
-                c.point_id: c.outcome
+        reread = {i for i, c in final.items() if c.searched_again and new_sections(i, first, again)}
+        before = (  # the first round's outcomes: the order the second reading asks in (``again.choose``)
+            {
+                c.point_id: c
                 for claim in report.claims
                 for c in _first_round(ctx, run_id, claim.claim_id, CoverageResult, plan)
             }
             if reread
             else {}
         )
+        # A point whose second reading was worse kept its first (``again.better``): its outcome came from there
+        # ``better`` keeps the first one whole, only adding the second search's sources; a second reading that stood
+        # has its own quotes, missing words and follow-up, so it never equals the first in all of them
+        kept_first = {i for i in reread if i in before and _same_reading(final[i], before[i])}
         points = load(plan.verification_ref, VerificationSet).points
         calls = []
         for node in (n for n in plan.nodes if n.kind is TaskKind.COVERAGE):
@@ -170,24 +179,30 @@ class CoverageSpec:
             )
 
             def scored(evidence, keep):
-                """The ids whose outcome this reading decided: never one records settle, as the stage lets them
-                override what it reads."""
-                return {e.point.point_id for e in evidence if judge_records(e) is None and keep(e.point.point_id)}
+                """The ids whose outcome this reading decided, and those records settle: never scored, as the stage
+                lets records override what it reads."""
+                settled = {e.point.point_id for e in evidence if judge_records(e) is not None}
+                return {
+                    e.point.point_id for e in evidence if e.point.point_id not in settled and keep(e.point.point_id)
+                }, settled
 
             evidence = gather(own, first)
-            ok = scored(evidence, lambda i: i not in reread)
-            calls += [(ids, inputs, ok) for ids, inputs in reading_calls(evidence, subject)]
+            ok, settled = scored(evidence, lambda i: i not in reread or i in kept_first)
+            calls += [(ids, inputs, ok, settled) for ids, inputs in reading_calls(evidence, subject)]
             order = {p.point_id: i for i, p in enumerate(points)}
             to_read = sorted(
                 (p for p in own if p.point_id in reread),
-                key=lambda p: (before.get(p.point_id) is PointOutcome.PARTIAL, order[p.point_id]),
+                key=lambda p: (
+                    getattr(before.get(p.point_id), "outcome", None) is PointOutcome.PARTIAL,
+                    order[p.point_id],
+                ),
             )
             if to_read:
                 everything = [*first, *again]
                 shown = gather([p for p in own if p.point_id not in reread], everything)
                 evidence = gather(to_read, everything)
-                ok = scored(evidence, lambda i: True)
-                calls += [(ids, inputs, ok) for ids, inputs in reading_calls(evidence, subject, shown)]
+                ok, settled = scored(evidence, lambda i: i not in kept_first)
+                calls += [(ids, inputs, ok, settled) for ids, inputs in reading_calls(evidence, subject, shown)]
         return calls
 
     def program(self, ctx) -> dspy.Module:
@@ -214,7 +229,8 @@ class CoverageSpec:
                 scores.append(0.0)
                 wrong.append(f"{point_id}: said {got}; the right outcome is {right}")
         score = sum(scores) / len(scores) if scores else 0.0
-        return Score(score, "; ".join(wrong) + "." if wrong else "Every reviewed question right.")
+        feedback = "; ".join(wrong) + "." if wrong else "Every reviewed question right."
+        return Score(score, feedback, len(label.outcomes), label.unjudged)
 
     @staticmethod
     def _outcome(answer, sections: Mapping[str, str]) -> str | None:
@@ -230,6 +246,10 @@ class CoverageSpec:
         if not found:
             return None
         return "ANSWERED" if verdict == "ANSWERS" and not unfound else "PARTIAL"
+
+
+def _same_reading(final, first) -> bool:
+    return final.model_dump(exclude={"sources"}) == first.model_dump(exclude={"sources"})
 
 
 def _first_round(ctx, run_id: str, claim_id: str | None, model, plan) -> tuple:

@@ -29,6 +29,20 @@ class Prompt:
     instructions: str  # "INSTRUCTIONS" (a constant) or "doc:<Signature class>" (its docstring)
     version_constant: str
     source: Path | None = None  # the module's file, when it isn't under src/cfr_v2 (tests)
+    frozen: str | None = None  # a constant the instructions hold word for word, never optimized (LDR-0065 A1)
+
+    @property
+    def stage(self) -> str:
+        """The stage it belongs to: C05's four prompts are ``c05.verification:<predictor>``."""
+        return self.prompt_id.split(":", 1)[0]
+
+    def frozen_text(self) -> str | None:
+        return getattr(importlib.import_module(self.module), self.frozen) if self.frozen else None
+
+    def keeps_frozen(self, instructions: str) -> bool:
+        """Whether a candidate's instructions still hold the frozen text exactly once."""
+        text = self.frozen_text()
+        return text is None or instructions.count(text) == 1
 
     @property
     def path(self) -> Path:
@@ -86,6 +100,39 @@ PROMPTS: tuple[Prompt, ...] = (
         "route",
         "INSTRUCTIONS",
         "ROUTE_VERSION",
+    ),
+    *(
+        Prompt(
+            f"c05.verification:{predictor}",
+            f"C05 {title}",
+            does,
+            "cfr_v2.verification.program",
+            predictor,
+            constant,
+            "VERIFY_VERSION",
+            frozen="RULES",
+        )
+        for predictor, title, does, constant in (
+            (
+                "claim",
+                "claim points",
+                "A routed claim's verification points, drafted from its context pack.",
+                "DRAFT_CLAIM",
+            ),
+            ("case", "case points", "The case-level check's points on conduct and commitments.", "DRAFT_CASE"),
+            (
+                "review_claim",
+                "claim review",
+                "Operations that correct a claim's draft points against the rules.",
+                "REVIEW_CLAIM",
+            ),
+            (
+                "review_case",
+                "case review",
+                "Operations that correct the case-level draft against the rules.",
+                "REVIEW_CASE",
+            ),
+        )
     ),
     Prompt(
         "c08.coverage",

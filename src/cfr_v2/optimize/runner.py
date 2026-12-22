@@ -39,6 +39,8 @@ Metric = Callable[[Any, dspy.Prediction], Score]
 class Evaluation:
     scores: dict[str, float]  # per case: its examples' mean score
     errors: int  # examples whose call failed (scored 0)
+    judged: int = 0  # the outputs' items a review judged (LDR-0065)
+    unjudged: int = 0  # and those nobody did: counted, never scored
 
     @property
     def mean(self) -> float:
@@ -54,22 +56,27 @@ def evaluate(
 ) -> Evaluation:
     """Each example once; a failed call scores 0 and is counted. Running out of calls stops it."""
 
-    def one(example: GoldExample) -> tuple[str, float, bool]:
+    def one(example: GoldExample) -> tuple[str, Score, bool]:
         with dspy.context(lm=lm, adapter=_ADAPTER, disable_history=True):
             try:
                 prediction = program(**example.inputs)
             except Exception as exc:  # noqa: BLE001 - a failed example scores 0; the run goes on
                 if isinstance(_model_error(exc), CallCapReached):
                     raise CallCapReached(str(_model_error(exc))) from None
-                return example.case_id, 0.0, True
-        return example.case_id, metric(example.label, prediction).score, False
+                return example.case_id, Score(0.0, "the call failed"), True
+        return example.case_id, metric(example.label, prediction), False
 
     with ThreadPoolExecutor(max_workers=threads) as pool:
         results = list(pool.map(one, examples))
     by_case: dict[str, list[float]] = {}
     for case_id, score, _ in results:
-        by_case.setdefault(case_id, []).append(score)
-    return Evaluation({c: sum(s) / len(s) for c, s in by_case.items()}, sum(1 for *_, failed in results if failed))
+        by_case.setdefault(case_id, []).append(score.score)
+    return Evaluation(
+        {c: sum(s) / len(s) for c, s in by_case.items()},
+        sum(1 for *_, failed in results if failed),
+        sum(s.judged for _, s, _ in results),
+        sum(s.unjudged for _, s, _ in results),
+    )
 
 
 def _dspy_metric(metric: Metric):

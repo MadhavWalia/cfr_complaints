@@ -18,7 +18,7 @@ from cfr_v2.llm.dspy_lm import CallBudget, CallCapReached, ProgramCall, _model_e
 
 from .gold import GoldSet, GoldSpec, dataset_hash, split
 from .prompts import Prompt
-from .report import Report, patch
+from .report import Report, patch, unjudged_lines
 from .runner import Budget, Method, Progress, evaluate, instructions_of, optimize
 
 
@@ -79,11 +79,13 @@ def run(
             say(f"optimize: baseline on {len(data.test)} test examples")
             base = evaluate(program, data.test, spec.metric, lm, threads)
             report.baseline, report.errors["baseline"] = base.scores, base.errors
+            report.judged["baseline"] = [base.judged, base.unjudged]
             say(
                 f"optimize: {method}, {budget} budget, on {len(data.train)} train and {len(data.val)} validation examples"
             )
             candidate = optimize(program, data, spec.metric, method=method, budget=budget, lm=lm, threads=threads)
             report.instructions_after = instructions_of(candidate)[prompt.predictor]
+            report.kept_frozen = prompt.keeps_frozen(report.instructions_after)
             if calls.used >= cap:
                 report.stopped = (
                     f"the cap of {cap} model calls was reached while optimizing; the candidate wasn't scored"
@@ -92,6 +94,7 @@ def run(
                 say(f"optimize: candidate on {len(data.test)} test examples")
                 scored = evaluate(candidate, data.test, spec.metric, lm, threads)
                 report.candidate, report.errors["candidate"] = scored.scores, scored.errors
+                report.judged["candidate"] = [scored.judged, scored.unjudged]
         except Exception as exc:  # noqa: BLE001 - the report says how far it got
             found = _model_error(exc) or exc
             report.stopped = (
@@ -125,6 +128,8 @@ def baseline(
         test = evaluate(program, data.test, spec.metric, lm, threads)
     say(f"baseline: validation {val.mean:.3f} ({len(data.val)} examples, {val.errors} failed calls)")
     say(f"baseline: test {test.mean:.3f} ({len(data.test)} examples, {test.errors} failed calls)")
+    for line in unjudged_lines({"baseline": [test.judged, test.unjudged]}):
+        say(line)
     say(f"model calls: {calls.used} of {cap}")
     return val.mean, test.mean
 
