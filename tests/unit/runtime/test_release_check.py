@@ -161,7 +161,7 @@ def test_coverage_is_checked_only_for_a_release_that_has_it():
     stale = ReleaseManifest.build(
         release_id="x", **current.model_dump(exclude={"checksum", "release_id"}) | {"programs": old}
     )
-    with pytest.raises(IncompatibleReleaseError, match="code runs cover-1, release pins cover-0"):
+    with pytest.raises(IncompatibleReleaseError, match="code runs cover-2, release pins cover-0"):
         require_compatible(stale)
 
 

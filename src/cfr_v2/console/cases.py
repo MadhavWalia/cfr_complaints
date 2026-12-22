@@ -24,7 +24,7 @@ from cfr_v2.registry.evidence_services import load_services
 from cfr_v2.results import StageResult as StoredResult
 from cfr_v2.results import Withheld, cited, excerpt, run_tasks
 from cfr_v2.runtime.release_check import Mismatch, has_retrieval, retrieval_problems, stage_mismatches
-from cfr_v2.runtime.stages import STAGES
+from cfr_v2.runtime.stages import FINISHED_STATES, STAGES
 from cfr_v2.telemetry import get_logger
 
 from .status import LINE
@@ -130,9 +130,7 @@ class CaseRow:
     @property
     def pill(self) -> str:
         return {
-            "PLAN_READY": "done",
-            "EVIDENCE_READY": "done",
-            "COVERAGE_READY": "done",
+            **dict.fromkeys(ENDS, "done"),
             "FAILED": "failed",
             "CANCELLED": "waiting",
             "ADMITTED": "waiting",
@@ -193,7 +191,7 @@ class CaseRun:
     stages: tuple[StageResult, ...]
     job: WorkflowJob | None
     retired: tuple[datetime, str | None] | None = None  # when and why, if retired (LDR-0045)
-    nodes: tuple[StageResult, ...] = ()  # its plan's retrievals (C07), by node id: shown under C07's index
+    nodes: tuple[StageResult, ...] = ()  # its plan's own tasks, by node id: retrievals are shown under C07's index
 
 
 @dataclass(frozen=True)
@@ -208,36 +206,86 @@ class Step:
     ended: datetime | None = None  # when it failed or was cancelled in this stage
 
 
-ENDS = ("PLAN_READY", "EVIDENCE_READY", "COVERAGE_READY")  # where a run that went well can end
-TERMINAL = ("PLAN_READY", "EVIDENCE_READY", "COVERAGE_READY", "FAILED", "CANCELLED")
+ENDS = FINISHED_STATES  # where a run that went well can end, by its release (LDR-0053, LDR-0062)
+TERMINAL = (*ENDS, "FAILED", "CANCELLED")
+
+
+REUSED = {"reused": "from the run it re-ran"}
+WILL_REUSE = {"will reuse": "the result of the run it re-runs"}  # a re-run not started yet
+WOULD_HAVE_REUSED = {"would have reused": "the result of the run it re-ran"}  # stopped before it started
+STOPS = ("FAILED", "CANCELLED")
+
+
+def rerun_start(run: CaseRun) -> int | None:
+    """Where in ``STAGES`` a re-run starts (LDR-0045), from what its admission recorded; None for a first run."""
+    admitted = next((e for e in run.events if e.state == "ADMITTED"), None)
+    start = (admitted.detail or {}).get("from") if admitted else None
+    ids = [s.logical_task_id for s in STAGES]
+    return ids.index(start) if start in ids else None
+
+
+def reused_states(run: CaseRun) -> frozenset[str]:
+    """The stages a re-run copied from the run it re-ran: those before the one it re-ran from, but not one that shares
+    its state with it (Pass 1 and Pass 2 are both UNDERSTANDING)."""
+    at = rerun_start(run)
+    return frozenset() if at is None else frozenset(s.state for s in STAGES[:at]) - {STAGES[at].state}
+
+
+def position(run: CaseRun) -> str | None:
+    """The furthest stage of the line the run has reached. A retry records its first stage again, and a re-run records
+    UNDERSTANDING when it starts, though both go on from further along: neither moves a run back."""
+    states = [state for state, _ in LINE]
+    reused, at = reused_states(run), rerun_start(run)
+    seen = [e.state for e in run.events if e.state in states]
+    if at is not None:  # a state it reused stands for the first stage it runs itself
+        seen = [STAGES[at].state if state in reused else state for state in seen]
+    return max(seen, key=states.index, default=None)
 
 
 def steps(run: CaseRun) -> list[Step]:
-    """Every stage of the line, in order: the ones reached with their time, the latest one current
-    while the run goes on, the one it failed or was cancelled in marked so, then the ones not reached."""
-    reached = {e.state: e for e in run.events}
-    last = run.events[-1].state if run.events else None
+    """Every stage of the line, in order: the ones passed, with their time where one was recorded; the ones a re-run
+    reused; where the run is, as current, or failed or cancelled there; then the ones to come. A run that finished stops
+    at its last stage: its release goes no further. Every shape is in tests/unit/console/test_tracker.py."""
+    reached = {e.state: e for e in run.events}  # the latest of each
+    stop = next((reached[s] for s in STOPS if s in reached), None)
+    reused = reused_states(run)
+    started = any(e.state not in ("ADMITTED", *STOPS) for e in run.events)
+    at = position(run)
+    here = [state for state, _ in LINE].index(at) if at else -1
+    finished = stop is None and at in ENDS
     found: list[Step] = []
     previous: datetime | None = None
-    for state, label in LINE:
-        event = reached.get(state)
-        if event is None:
-            if last in ENDS:
+    for i, (state, label) in enumerate(LINE):
+        if state in reused:  # copied at admission; shown as done once the re-run is under way
+            if started:
+                found.append(Step(label, "done", detail=REUSED))
+            else:
+                found.append(Step(label, "todo", detail=WOULD_HAVE_REUSED if stop else WILL_REUSE))
+            continue
+        if i > here:
+            if finished:
                 break  # its release stops there: no retrieval, or no coverage (LDR-0053, LDR-0062)
             found.append(Step(label, "todo"))
             continue
-        kind = "current" if state == last and last not in TERMINAL else "done"
-        found.append(Step(label, kind, event.at, _gap(previous, event.at), event.detail))
-        previous = event.at
-    stopped = next((reached[s] for s in ("FAILED", "CANCELLED") if s in reached), None)
-    if stopped is not None:
-        kind = "failed" if stopped.state == "FAILED" else "stopped"
-        where = max((i for i, step in enumerate(found) if step.kind != "todo"), default=None)
-        if where is None:
-            found.insert(0, Step(STATE_LABELS[stopped.state], kind, stopped.at, None, stopped.detail))
-        else:  # the stage it was in when it failed or was cancelled
-            step = found[where]
-            found[where] = Step(step.label, kind, step.at, step.gap, {**step.detail, **stopped.detail}, stopped.at)
+        event = reached.get(state)
+        when = {"at": event.at, "gap": _gap(previous, event.at), "detail": event.detail} if event else {}
+        if event:
+            previous = event.at
+        if i < here:
+            found.append(Step(label, "done", **when))  # passed: with no record of it, there is no time to show
+        elif stop is not None:  # where it failed or was cancelled
+            kind = "failed" if stop.state == "FAILED" else "stopped"
+            detail = {**(event.detail if event else {}), **stop.detail}
+            found.append(Step(label, kind, when.get("at"), when.get("gap"), detail, stop.at))
+        else:
+            found.append(Step(label, "done" if finished else "current", **when))
+    if stop is not None and here < 0:  # stopped before anything: no stage to mark
+        found.insert(
+            0,
+            Step(
+                STATE_LABELS[stop.state], "failed" if stop.state == "FAILED" else "stopped", stop.at, None, stop.detail
+            ),
+        )
     return found
 
 
@@ -816,6 +864,169 @@ def evidence_view(results: Mapping[str, Any], evidence: Mapping[str, Any]) -> Ev
     review = any(e.get("status") == "FAILED" or e.get("blocked_point_ids") for e in index["entries"])
     unread = sum(1 for _, retrievals in ordered for r in retrievals if r.problem)
     return EvidenceView(tuple((c, tuple(r)) for c, r in ordered), asked, found, searched, review, unread)
+
+
+# --- C08 coverage (LDR-0062 step 7): each claim's readiness, and each question's outcome and quotes --------------
+
+# Badges: 1 to 3 words, sentence case (the DLS Text Badge), with the status they show
+OUTCOME_BADGE = {
+    "ANSWERED": ("Answered", "success"),
+    "PARTIAL": ("Partly answered", "information"),
+    "NOT_FOUND": ("Not found", ""),  # the guidance was searched: none of it answers
+    "UNAVAILABLE": ("Couldn't find out", "caution"),  # never "not found": nothing could look, or check
+}
+READINESS_BADGE = {
+    "READY": ("Ready", "success"),
+    "LIMITED": ("Limited", "caution"),
+    "NOT_ASSESSED": ("Not assessed", ""),
+}
+COVERAGE_REASONS = REASON_WORDS | {
+    "NOTHING_FOUND": "No section came back",
+    "NOT_CONNECTED": "The source isn't connected yet",
+    "FAILED": "The search failed",
+    "BLOCKED": "Blocked by the gateway",
+    "NOT_VERIFIED": "No quote could be found word for word",
+    "NO_DUE_DATE": "No due date to judge it by",
+    "NOT_DUE_YET": "Not due yet",
+    "SEARCHED_LATER": "The records searched start after it was due",
+}
+REVIEW_WORDS = {
+    "LIMITED": "an essential question is open",
+    "NOT_ASSESSED": "a claim has no vertical",
+    "RETRIEVAL_FAILED": "a search failed",
+    "SEARCH_BLOCKED": "a search was blocked",
+    "NOT_VERIFIED": "a quote couldn't be checked",
+}
+
+
+@dataclass(frozen=True)
+class QuoteView:
+    text: str
+    cited: str  # where it is from, or "a section searched" when that section can't be shown
+    url: str | None
+    newer: bool  # the guidance was revised after the event began: it may have said otherwise then
+
+
+@dataclass(frozen=True)
+class PointCoverageView:
+    point_id: str
+    question: str
+    essential: bool
+    outcome: str  # the badge's words
+    tone: str  # its status
+    reason: str | None
+    quotes: tuple[QuoteView, ...]
+    applies_when: tuple[str, ...]
+    missing: str | None
+    searched_again: bool
+    better_search: str | None  # what C08 would search for next; only while it wasn't searched again
+    records: str | None = None  # the facts cited, counted as under C07, never their values
+    searched_through: str | None = None  # an absence holds up to this day
+    disagree: bool = False  # two sources can't both hold: C11 settles it
+
+
+@dataclass(frozen=True)
+class ClaimCoverageView:
+    claim_id: str | None
+    readiness: str
+    tone: str
+    essential: int
+    answered: int  # of the essential questions
+    points: tuple[PointCoverageView, ...]  # its own; a question shared with it is shown under the claim that owns it
+
+
+@dataclass(frozen=True)
+class CoverageView:
+    claims: tuple[ClaimCoverageView, ...]
+    review: tuple[str, ...]  # why a person must look, in words
+    searched_again: int  # questions C08 searched for again (LDR-0064)
+    unread: int = 0  # claims whose result can't be shown
+    essential: int = 0  # the case's essential questions, a shared one once
+    answered: int = 0  # of those
+
+
+def coverage_view(
+    results: Mapping[str, Any], judged: Mapping[str, Any], evidence: Mapping[str, Any], index: Any
+) -> CoverageView | None:
+    """What the case page shows under C08; ``None`` without its report. ``judged``: the claims' coverage results
+    by ref; ``evidence`` and ``index``: what the report was judged on, to say where each quote is from."""
+    report, verification = results.get("c08.coverage"), results.get("c05.verification")
+    if not isinstance(report, Mapping) or not isinstance(report.get("claims"), list):
+        return None
+    points = (verification.get("points") or ()) if isinstance(verification, Mapping) else ()
+    questions = {p.get("point_id"): p.get("question") or "" for p in points if isinstance(p, Mapping)}
+    sections: dict[tuple[Any, ...], Mapping[str, Any]] = {}
+    facts: dict[tuple[Any, Any], Mapping[str, Any]] = {}
+    for entry in (index.get("entries") or ()) if isinstance(index, Mapping) else ():
+        result = evidence.get(entry.get("node_id"))
+        if not isinstance(result, Mapping):
+            continue
+        for passage in result.get("passages") or ():
+            sections.setdefault(_section_key(passage), passage)
+        for fact in result.get("facts") or ():
+            facts[entry.get("node_id"), fact.get("fact_id")] = fact
+    claims, unread, again = [], 0, 0
+    for claim in report["claims"]:
+        result = judged.get(claim.get("result_ref")) if claim.get("result_ref") else None
+        if claim.get("result_ref") and not isinstance(result, Mapping):
+            unread, result = unread + 1, None
+        views = []
+        for c in sorted((result or {}).get("points") or (), key=lambda c: int((c.get("point_id") or "v0")[1:] or 0)):
+            words, tone = OUTCOME_BADGE.get(c.get("outcome"), (c.get("outcome") or "", ""))
+            searched = any(s.get("second_search") for s in c.get("sources") or ())
+            again += searched
+            quotes = []
+            for q in c.get("quotes") or ():
+                where = sections.get(_section_key(q.get("section") or {}))
+                quotes.append(
+                    QuoteView(
+                        (q.get("text") or "").strip(),
+                        cited({**where, "url": None}) if where else "a section searched",
+                        _web_address(where.get("url")) if where else None,
+                        q.get("timing") == "NEWER_THAN_EVENT",
+                    )
+                )
+            follow = (c.get("follow_up") or {}).get("query")
+            cited_facts = [facts.get((f.get("node_id"), f.get("fact_id"))) for f in c.get("facts") or ()]
+            records = _facts_outcome([f for f in cited_facts if f]) if any(cited_facts) else None
+            if c.get("facts") and not all(cited_facts):
+                records = f"{records}, and facts that can't be shown" if records else "Facts that can't be shown"
+            views.append(
+                PointCoverageView(
+                    c.get("point_id") or "",
+                    questions.get(c.get("point_id"), ""),
+                    c.get("priority") == "CORE",
+                    words,
+                    tone,
+                    COVERAGE_REASONS.get(c.get("reason"), c.get("reason")) if c.get("reason") else None,
+                    tuple(quotes),
+                    tuple(c.get("applies_when") or ()),
+                    c.get("missing"),
+                    searched,
+                    follow if follow and not searched and c.get("outcome") != "ANSWERED" else None,
+                    records,
+                    c.get("searched_through"),
+                    bool(c.get("sources_disagree")),
+                )
+            )
+        readiness, tone = READINESS_BADGE.get(claim.get("readiness"), (claim.get("readiness") or "", ""))
+        core = claim.get("core_point_ids") or ()
+        still_open = {o.get("point_id") for o in claim.get("open_points") or ()}
+        claims.append(
+            ClaimCoverageView(
+                claim.get("claim_id"), readiness, tone, len(core), len(set(core) - still_open), tuple(views)
+            )
+        )
+    claims.sort(key=lambda c: c.claim_id is None)  # the case-level check last
+    causes = dict.fromkeys(REVIEW_WORDS.get(f.get("cause"), f.get("cause")) for f in report.get("review") or ())
+    # A question shared by claims is one question: counted once, and open if it is open for any of them
+    core = {p for c in report["claims"] for p in c.get("core_point_ids") or ()}
+    still_open = {o.get("point_id") for c in report["claims"] for o in c.get("open_points") or ()}
+    return CoverageView(tuple(claims), tuple(causes), again, unread, len(core), len(core - still_open))
+
+
+def _section_key(passage: Mapping[str, Any]) -> tuple[Any, ...]:
+    return tuple(passage.get(k) for k in ("service_id", "source_sha256", "section_index", "part"))
 
 
 def _web_address(url: Any) -> str | None:

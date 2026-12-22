@@ -42,7 +42,7 @@ def stage_mismatches(manifest: ReleaseManifest, stages: Sequence[Stage] = STAGES
     late = [
         Mismatch(step.logical_task_id, step.program_version, pinned[step.logical_task_id])
         for step in (RETRIEVAL, COVERAGE)
-        if pinned.get(step.logical_task_id, step.program_version) != step.program_version
+        if pinned.get(step.logical_task_id, step.program_version) not in step.versions
     ]
     return [
         Mismatch(s.logical_task_id, s.program_version, pinned.get(s.logical_task_id))

@@ -38,14 +38,20 @@ class RetrievalStage:
     state: str
     done_state: str
     logical_task_id: str
-    program_version: str
+    program_version: str  # the current one
+    also_runs: tuple[str, ...] = ()  # older versions the worker still runs, for the runs pinned at them
+
+    @property
+    def versions(self) -> tuple[str, ...]:
+        return (*self.also_runs, self.program_version)
 
 
 # C07, after the plan (LDR-0053): its nodes are tasks of their own, so it isn't one of STAGES. A run
 # gets it only if its release lists the program (phase K on); the others end at FINAL_STATE.
 RETRIEVAL = RetrievalStage("RETRIEVING", "EVIDENCE_READY", "c07.retrieval", "retrieve-1")
 # C08, after retrieval (LDR-0062), for a release that lists it as well: the plan's coverage tasks, then the report.
-COVERAGE = RetrievalStage("COVERING", "COVERAGE_READY", "c08.coverage", "cover-1")
+# cover-2 adds the second search (LDR-0064); phase L's runs stay at cover-1, without it.
+COVERAGE = RetrievalStage("COVERING", "COVERAGE_READY", "c08.coverage", "cover-2", also_runs=("cover-1",))
 FINISHED_STATES = (FINAL_STATE, RETRIEVAL.done_state, COVERAGE.done_state)
 
 

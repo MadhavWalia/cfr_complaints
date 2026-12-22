@@ -9,6 +9,7 @@ the INTERNAL bucket with an identity allowed nothing else.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,7 +20,15 @@ from cfr_v2.telemetry import get_logger
 
 logger = get_logger(__name__)
 
-RETRIEVAL_NODE = "retrieve."  # a plan's retrievals (C07) are tasks of their own, named by node
+# A stage's task is named for its component: c02.pass1 … c05.planning, then c07.retrieval and c08.coverage, which hold a
+# plan's index and report. A plan's own tasks (retrieve.c1.documents.chc, coverage.c1, later assess.c1 …) never are.
+STAGE_TASK = re.compile(r"^c\d{2}\.")
+
+
+def is_stage(task: str) -> bool:
+    return STAGE_TASK.match(task) is not None
+
+
 TASKS_SQL = (
     "SELECT logical_task_id, program_version, status, error_code, output_artifact_refs, created_at"
     " FROM task_execution WHERE case_run_id = %(run)s ORDER BY created_at, logical_task_id"
@@ -54,14 +63,15 @@ class RunResults:
 
 
 def run_tasks[T: StageResult](tx, case_run_id: str, make: type[T] = StageResult) -> tuple[tuple[T, ...], tuple[T, ...]]:
-    """The run's stages, and its plan's retrievals, oldest first. ``make`` is the caller's own kind of result."""
+    """The run's stages, and its plan's own tasks (retrievals, coverage …), oldest first. ``make`` is the caller's own
+    kind of result."""
     tasks = [
         make(task, version, status, error, tuple(refs or ()), at)
         for task, version, status, error, refs, at in tx.all(TASKS_SQL, {"run": case_run_id})
     ]
     return (
-        tuple(t for t in tasks if not t.task.startswith(RETRIEVAL_NODE)),
-        tuple(t for t in tasks if t.task.startswith(RETRIEVAL_NODE)),
+        tuple(t for t in tasks if is_stage(t.task)),
+        tuple(t for t in tasks if not is_stage(t.task)),
     )
 
 

@@ -156,6 +156,33 @@ class Reader:
             raise UnreadableEvidenceError(f"{unread} of {len(found)} retrieval results can't be read")
         return found
 
+    def judged_on(self, results: Results) -> tuple[Any, dict[str, Any]]:
+        """The evidence index C08 judged the run on, and its results by node. After a second search (LDR-0064)
+        that is the report's own index, with the second search's retrievals; else C07's."""
+        report = results.get("c08.coverage")
+        ref = report.get("index_ref") if isinstance(report, Mapping) else None
+        if not ref or ref == results.refs.get("c07.retrieval"):
+            return results.get("c07.retrieval"), self.evidence(results)
+        try:
+            index = parse_result(self.reader.result(results.run, ref))
+        except NotShown as exc:
+            raise UnreadableEvidenceError("the index C08 judged on can't be read") from exc
+        found = self.reader.evidence(results.run, index)
+        unread = sum(1 for r in found.values() if not isinstance(r, Mapping))
+        if unread:
+            raise UnreadableEvidenceError(f"{unread} of {len(found)} retrieval results can't be read")
+        return index, found
+
+    def coverage(self, results: Results) -> list[Any]:
+        """The run's coverage results (C08), one per claim with points of its own, as its report lists them. One
+        that can't be read raises, as with the evidence."""
+        report = results.get("c08.coverage")
+        refs = [c.get("result_ref") for c in (report or {}).get("claims") or () if c.get("result_ref")]
+        try:
+            return [parse_result(self.reader.result(results.run, r)) for r in refs]
+        except NotShown as exc:
+            raise UnreadableEvidenceError(f"a coverage result of {len(refs)} can't be read") from exc
+
     def baseline(self, results: Results) -> Any:
         """The baseline profile the run's Pass 2 was given, or None."""
         pass2 = results.get("c02.pass2")

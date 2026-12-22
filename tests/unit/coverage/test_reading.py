@@ -353,3 +353,27 @@ def test_the_trap_command_says_what_is_wrong(monkeypatch, capsys):
     )
     assert main(["traps"]) == 1
     assert "WRONG a plain answer: UNAVAILABLE (NOT_VERIFIED), not ANSWERED" in capsys.readouterr().out
+
+
+async def test_sections_found_for_the_claims_other_points_are_shown_but_only_the_asked_ones_answered():
+    """The second search (LDR-0064) reads one point again: it must see what the first reading of the claim saw."""
+    other = "A hold placed by a hotel is released at checkout."
+    retrieved = got(CHC, passage("v1"), passage("v2", text=other, n=4), points=("v1", "v2"))
+    client = replies([answer("v1", quotes=(("placed by a hotel is released at checkout", "d2"),))])
+    evidence = gather([rule("v1")], [retrieved])
+    (c,) = await cover(evidence, SUBJECT, gateway_lm(client, "m"), shown=gather([rule("v2")], [retrieved]))
+    assert c.outcome is ANSWERED and c.quotes[0].section.section_index == 4  # quoted from v2's section
+    text = sent(client)
+    assert other in text  # shown, though found for v2
+    assert '"id": "v2"' not in text and '"id": "v1"' in text  # only v1 is asked about
+
+
+def test_the_claims_other_sections_are_left_out_past_the_limit_never_the_points_own():
+    from cfr_v2.coverage.reading import MAX_SECTION_CHARS, _sections
+
+    big = "x" * (MAX_SECTION_CHARS - 10)
+    own = gather([rule("v1")], [got(CHC, passage("v1", text=big))])
+    others = gather([rule("v2")], [got(CHC, passage("v2", text="a hold is released", n=5), points=("v2",))])
+    assert [s.ref.section_index for s in _sections(own, others).values()] == [0]
+    small = gather([rule("v1")], [got(CHC, passage("v1"))])
+    assert [s.ref.section_index for s in _sections(small, others).values()] == [0, 5]

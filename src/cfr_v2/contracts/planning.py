@@ -205,6 +205,27 @@ class PlanValidationReport(Contract):
         return self
 
 
+class RevisedPlan(Contract):
+    """A plan revised after C05, by C08's second search (LDR-0064): the plan at its new revision, and what
+    the revision added. It holds every task of the plan before it, which keeps its results."""
+
+    plan: ExecutionPlan
+    revision: PlanRevision
+
+    @model_validator(mode="after")
+    def _one_revision(self) -> RevisedPlan:
+        if self.revision.trigger is PlanRevisionTrigger.INITIAL:
+            raise ValueError("the first plan is C05's PlanningResult")
+        if (self.plan.run_id, self.plan.revision) != (self.revision.run_id, self.revision.revision):
+            raise ValueError("the plan and its revision must be the same run and revision")
+        ids = {n.node_id for n in self.plan.nodes}
+        if not self.revision.added_node_ids or not set(self.revision.added_node_ids) <= ids:
+            raise ValueError("a revision adds tasks, and they are in its plan")
+        if set(self.revision.cancelled_node_ids) & ids:
+            raise ValueError("a cancelled task isn't in the plan")
+        return self
+
+
 class PlanningResult(Contract):
     """``c05.planning``'s one artifact (the runtime stores one per stage): a valid plan, its revision
     and the controller's report. An invalid plan is never stored: the stage fails instead."""

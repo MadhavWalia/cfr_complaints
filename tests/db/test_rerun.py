@@ -79,3 +79,37 @@ def test_a_run_re_run_from_selection_reuses_pass_1_and_2_and_runs_the_rest(runni
     )  # fmt: skip
     [again] = plan(sources, results, existing, start=start, manifest_ref=new, include_failed=False)
     assert again.status == "exists"
+
+
+@pytest.mark.parametrize("start_at", ["pass1", "pass2", "selection", "routing", "verification", "planning"])
+def test_a_re_runs_page_shows_every_stage_and_which_were_reused(running, store, start_at):
+    """The tracker once stopped at the first stage a re-run skipped, hiding the rest (2026-12-22)."""
+    from cfr_v2.console import cases
+    from cfr_v2.runtime import STAGES
+
+    old = pin_manifest(ReleaseManifest.build(release_id="cfr-v2-track-old"), store=store, db=running.db)
+    new = pin_manifest(ReleaseManifest.build(release_id="cfr-v2-track-new"), store=store, db=running.db)
+    case = f"TR-{start_at}"
+    submit(make_request(case), release_manifest_ref=old)
+    wait_for_state(running.settings.state_database_url, [run_id(case)], FINAL_STATE, timeout=60)
+    start, stage = stage_for(start_at)
+    sources, results, existing = read(
+        running.db, ids=[run_id(case)], release=None, cases=None, sample=None, seed=None, manifest_ref=new,
+        stage_id=stage.logical_task_id,
+    )  # fmt: skip
+    [item] = plan(sources, results, existing, start=start, manifest_ref=new, include_failed=False)
+    with running.db.transaction() as tx:
+        assert create(tx, item, stage=stage, manifest_ref=new, max_attempts=3)
+    if running.runner is not None:
+        running.runner.wake(Lane(item.source.lane))
+    wait_for_state(running.settings.state_database_url, [item.rerun_id], FINAL_STATE, timeout=60)
+
+    shown = cases.steps(cases.read_case(running.db, item.rerun_id))
+    labels = dict(cases.LINE)
+    assert [s.label for s in shown] == [
+        labels[s] for s in ("ADMITTED", "UNDERSTANDING", "SELECTING", "ROUTING", "PLANNING", FINAL_STATE)
+    ]
+    assert {s.kind for s in shown} == {"done"}
+    reused = {s.label for s in shown if s.detail == cases.REUSED}
+    expected = {labels[s.state] for s in STAGES[:start]} - {labels[stage.state]}
+    assert reused == expected

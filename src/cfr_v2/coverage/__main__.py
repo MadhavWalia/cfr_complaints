@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         "--times", type=int, default=1, choices=range(1, 11), metavar="1-10", help="how often (default 1)"
     )
     summary = sub.add_parser("summary", help="how C08 judged a release's cases, in counts only")
-    summary.add_argument("--release", required=True, help="the release, such as cfr-v2-phase-l")
+    summary.add_argument("--release", required=True, help="the release, such as cfr-v2-phase-m")
     args = parser.parse_args(argv)
     if args.command == "summary":
         return run_summary(args.release)

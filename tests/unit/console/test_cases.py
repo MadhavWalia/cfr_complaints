@@ -465,7 +465,7 @@ def test_a_new_release_is_written_from_the_releases_page(repo, monkeypatch):
     form = {
         "csrf": app.state.csrf,
         "base": "cfr-v2-phase-l",
-        "release_id": "cfr-v2-phase-m",
+        "release_id": "cfr-v2-phase-n",
         "procedure_snapshot": "__other__",
         "procedure_snapshot_other": snapshot,
         "routing_verticals": verticals,
@@ -477,17 +477,17 @@ def test_a_new_release_is_written_from_the_releases_page(repo, monkeypatch):
         in client.get(f"/releases?chc_snapshot={form['chc_snapshot_other']}").text
     )  # from a finished CHC build's next step
     sent = client.post("/releases/new", data=form, follow_redirects=False)
-    assert sent.status_code == 303 and sent.headers["location"].startswith("/releases?written=cfr-v2-phase-m&base=")
-    assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-m").procedure_snapshot == snapshot
-    assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-m").chc_snapshot == form["chc_snapshot_other"]
+    assert sent.status_code == 303 and sent.headers["location"].startswith("/releases?written=cfr-v2-phase-n&base=")
+    assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-n").procedure_snapshot == snapshot
+    assert ReleaseRegistry(repo / "registry").load("cfr-v2-phase-n").chc_snapshot == form["chc_snapshot_other"]
     shown = client.get(sent.headers["location"]).text
-    assert 'Wrote <span class="mono">registry/releases/cfr-v2-phase-m.yaml</span>' in shown
-    assert "procedure_snapshot" in shown and "git add registry/releases/cfr-v2-phase-m.yaml" in shown
+    assert 'Wrote <span class="mono">registry/releases/cfr-v2-phase-n.yaml</span>' in shown
+    assert "procedure_snapshot" in shown and "git add registry/releases/cfr-v2-phase-n.yaml" in shown
     # its snapshot has no store here, so it can't be made current yet
     assert "Can&#39;t be made current" in shown or "Can't be made current" in shown
 
     again = client.post("/releases/new", data=form)
-    assert again.status_code == 422 and "cfr-v2-phase-m already exists" in again.text
+    assert again.status_code == 422 and "cfr-v2-phase-n already exists" in again.text
     assert f'value="{snapshot}"' in again.text  # the typed ref is kept
     assert client.post("/releases/new", data={k: v for k, v in form.items() if k != "csrf"}).status_code == 403
 
@@ -1019,3 +1019,177 @@ def test_a_broken_evidence_services_file_blocks_its_releases_and_the_page_still_
     app = create_app(ConsoleSettings.load(repo, workspace=repo / "var"))
     page = TestClient(app, base_url="http://127.0.0.1:8765").get("/releases")
     assert page.status_code == 200 and "it can&#39;t retrieve" in page.text
+
+
+# --- C08 coverage (LDR-0062 step 7) ------------------------------------------------------------------
+
+SECTION_A = {"service_id": "documents.chc", "source_sha256": "a" * 64, "section_index": 1, "part": 1}
+SECTION_NEW = {"service_id": "documents.chc", "source_sha256": "a" * 64, "section_index": 7, "part": 1}
+C08_INDEX = {
+    "entries": [
+        *C07_INDEX["entries"],
+        _entry("retrieve.c1.documents.chc.again", "documents.chc", "c1", "ANSWERED"),
+    ]
+}
+C08_EVIDENCE = C07_EVIDENCE | {
+    "retrieve.c1.documents.chc.again": {
+        "status": "ANSWERED",
+        "passages": [{"point_id": "v1", "rank": 1, "document": "NEW-DOC", "section": "Days", "text": "x", "url": "https://help.example.com/new", **SECTION_NEW}],
+    }
+}  # fmt: skip
+C08_RESULT_C1 = {
+    "claim_id": "c1",
+    "plan_revision": 1,
+    "points": [
+        {
+            "point_id": "v1", "priority": "CORE", "outcome": "ANSWERED",
+            "sources": [{"node_id": "retrieve.c1.documents.chc", "service_id": "documents.chc", "reason": None},
+                        {"node_id": "retrieve.c1.documents.chc.again", "service_id": "documents.chc", "reason": None, "second_search": True}],
+            "quotes": [{"section": SECTION_NEW, "text": "QUOTED-<i>WORDS</i>", "timing": "NEWER_THAN_EVENT"},
+                       {"section": SECTION_A, "text": "FROM-A-GONE-SECTION", "timing": "UNKNOWN"}],
+            "applies_when": ["ZEPHYR-CARD"], "follow_up": {"query": "NEVER-SHOWN-ONCE-SEARCHED"},
+        },
+    ],
+}  # fmt: skip
+C08_RESULT_CASE = {
+    "claim_id": None,
+    "plan_revision": 0,
+    "points": [
+        {"point_id": "v2", "priority": "CORE", "outcome": "UNAVAILABLE", "reason": "BLOCKED", "sources": [{"node_id": "retrieve.case.documents.chc", "service_id": "documents.chc", "reason": "BLOCKED"}]},
+        {"point_id": "v3", "priority": "SUPPORTING", "outcome": "PARTIAL", "missing": "MISSING-PART", "follow_up": {"query": "BETTER-QUERY"},
+         "quotes": [{"section": SECTION_A, "text": "PART-QUOTE"}], "sources": [{"node_id": "retrieve.case.documents.chc", "service_id": "documents.chc", "reason": None}]},
+    ],
+}  # fmt: skip
+C08_REPORT = {
+    "index_ref": "sha256:" + "9" * 64,
+    "plan_revision": 1,
+    "claims": [
+        {"claim_id": None, "readiness": "LIMITED", "core_point_ids": ["v2"], "open_points": [{"point_id": "v2", "outcome": "UNAVAILABLE", "reason": "BLOCKED"}], "result_ref": "sha256:case"},
+        {"claim_id": "c1", "readiness": "READY", "core_point_ids": ["v1"], "open_points": [], "result_ref": "sha256:c1"},
+        {"claim_id": "c2", "readiness": "NOT_ASSESSED"},
+    ],
+    "review": [{"cause": "LIMITED", "claim_id": None, "point_ids": ["v2"]}, {"cause": "SEARCH_BLOCKED", "claim_id": None, "point_ids": ["v2"]}],
+}  # fmt: skip
+JUDGED = {"sha256:c1": C08_RESULT_C1, "sha256:case": C08_RESULT_CASE}
+
+
+def _coverage(judged=JUDGED):
+    results = {"c08.coverage": C08_REPORT, "c05.verification": C05_VERIFICATION}
+    return cases.coverage_view(results, judged, C08_EVIDENCE, C08_INDEX)
+
+
+def test_coverage_shows_each_claims_readiness_with_the_case_level_check_last():
+    view = _coverage()
+    assert [(c.claim_id, c.readiness, c.tone, c.essential, c.answered) for c in view.claims] == [
+        ("c1", "Ready", "success", 1, 1),
+        ("c2", "Not assessed", "", 0, 0),
+        (None, "Limited", "caution", 1, 0),
+    ]
+    assert view.review == ("an essential question is open", "a search was blocked")
+    assert (view.searched_again, view.unread) == (1, 0)
+    assert cases.coverage_view({"c08.coverage": Withheld("no")}, {}, {}, None) is None
+
+
+def test_each_question_shows_its_outcome_quotes_and_where_they_are_from():
+    (v1,) = _coverage().claims[0].points
+    assert (v1.outcome, v1.tone, v1.essential, v1.searched_again) == ("Answered", "success", True, True)
+    new, gone = v1.quotes
+    assert (new.cited, new.url, new.newer) == ("NEW-DOC · Days", "https://help.example.com/new", True)
+    assert (gone.cited, gone.url, gone.newer) == ("a section searched", None, False)  # its section isn't in the index
+    assert v1.applies_when == ("ZEPHYR-CARD",) and v1.better_search is None  # searched again: never a third
+    blocked, partial = _coverage().claims[2].points
+    assert (blocked.outcome, blocked.tone, blocked.reason) == ("Couldn't find out", "caution", "Blocked by the gateway")
+    assert (partial.outcome, partial.essential, partial.missing, partial.better_search) == (
+        "Partly answered", False, "MISSING-PART", "BETTER-QUERY",
+    )  # fmt: skip
+
+
+def test_a_claims_result_that_cant_be_read_is_counted_not_hidden():
+    view = _coverage({"sha256:c1": Withheld("GONE")})
+    assert view.unread == 2 and all(not c.points for c in view.claims)
+
+
+def test_every_outcome_readiness_reason_and_cause_has_words():
+    from cfr_v2.contracts import CoverageReason, PointOutcome, Readiness, ReviewCause, UnansweredReason
+
+    assert set(cases.OUTCOME_BADGE) == {o.value for o in PointOutcome}
+    assert all(0 < len(w.split()) <= 3 for w, _ in (*cases.OUTCOME_BADGE.values(), *cases.READINESS_BADGE.values()))
+    assert set(cases.READINESS_BADGE) == {r.value for r in Readiness}
+    assert {r.value for r in (*UnansweredReason, *CoverageReason)} <= set(cases.COVERAGE_REASONS)
+    assert set(cases.REVIEW_WORDS) == {c.value for c in ReviewCause}
+
+
+def test_the_case_page_shows_coverage_from_the_index_it_was_judged_on(client, monkeypatch):
+    client.app.state.store = InMemoryArtifactStore()
+    for task, result in (
+        ("c05.verification", C05_VERIFICATION),
+        ("c07.retrieval", C07_INDEX),
+        ("c08.coverage", C08_REPORT),
+    ):
+        monkeypatch.setitem(RESULTS, task, result)
+    run = fake_case()
+    serve_fake_case(monkeypatch, run, withheld="none")
+    extra = {"sha256:c1": C08_RESULT_C1, "sha256:case": C08_RESULT_CASE, C08_REPORT["index_ref"]: C08_INDEX}
+    by_ref = {s.refs[0]: s.task for s in run.stages}
+    monkeypatch.setattr(
+        ResultReader, "result", lambda reader, case, ref: json.dumps(extra.get(ref) or RESULTS[by_ref[ref]]).encode()
+    )
+    asked = []
+
+    def evidence(reader, case, index):
+        asked.append(sorted(e["node_id"] for e in index["entries"]))
+        return {k: v for k, v in C08_EVIDENCE.items() if k in {e["node_id"] for e in index["entries"]}}
+
+    monkeypatch.setattr(ResultReader, "evidence", evidence)
+    page = client.get("/cases/run-1").text
+    assert asked[1] == ["retrieve.c1.documents.chc.again"]  # only the second search's results are read again
+    for text in (
+        "C08 coverage",
+        "1 of 2 essential questions answered · 1 searched again",
+        "A person must look: an essential question is open; a search was blocked.",
+        '<span class="badge success">Ready</span> 1 of 1 essential answered',
+        '<span class="badge success">Answered</span>',
+        "searched again",
+        "“QUOTED-&lt;i&gt;WORDS&lt;/i&gt;”",
+        '<a href="https://help.example.com/new" target="_blank" rel="noopener noreferrer">NEW-DOC · Days</a>',
+        "revised after the event",
+        "Applies when: ZEPHYR-CARD",
+        "Blocked by the gateway",
+        "Not answered: MISSING-PART",
+        "A better search: BETTER-QUERY",
+    ):
+        assert text in page, text
+    assert "<i>WORDS" not in page and "NEVER-SHOWN-ONCE-SEARCHED" not in page
+
+
+def test_a_question_shared_by_claims_is_counted_once_for_the_case():
+    report = {
+        "index_ref": "sha256:" + "9" * 64,
+        "claims": [
+            {"claim_id": "c1", "readiness": "READY", "core_point_ids": ["v1"], "open_points": []},
+            {"claim_id": "c2", "readiness": "LIMITED", "core_point_ids": ["v1", "v2"], "open_points": [{"point_id": "v2", "outcome": "NOT_FOUND"}]},
+        ],
+    }  # fmt: skip
+    view = cases.coverage_view({"c08.coverage": report}, {}, {}, None)
+    assert (view.essential, view.answered) == (2, 1)
+    assert [(c.essential, c.answered) for c in view.claims] == [(1, 1), (2, 1)]  # each claim counts its own
+
+
+def test_a_question_answered_by_records_shows_them_counted_and_any_disagreement():
+    index = {"entries": [_entry("retrieve.c1.structured_data", "structured_data", "c1", "ANSWERED")]}
+    evidence = {"retrieve.c1.structured_data": {"status": "ANSWERED", "facts": [
+        {"fact_id": "f1", "point_id": "v1", "name": "charge_reversed", "value": {"value": "SECRET-AMOUNT"}},
+        {"fact_id": "f2", "point_id": "v1", "absent": True},
+    ]}}  # fmt: skip
+    point = {
+        "point_id": "v1", "priority": "CORE", "outcome": "ANSWERED", "searched_through": "2026-07-05", "sources_disagree": True,
+        "sources": [{"node_id": "retrieve.c1.structured_data", "service_id": "structured_data", "reason": None}],
+        "facts": [{"node_id": "retrieve.c1.structured_data", "fact_id": "f1"}, {"node_id": "retrieve.c1.structured_data", "fact_id": "f2"},
+                  {"node_id": "retrieve.c1.structured_data", "fact_id": "f9"}],
+    }  # fmt: skip
+    report = {"claims": [{"claim_id": "c1", "readiness": "READY", "core_point_ids": ["v1"], "result_ref": "sha256:r"}]}
+    view = cases.coverage_view({"c08.coverage": report}, {"sha256:r": {"points": [point]}}, evidence, index)
+    (v1,) = view.claims[0].points
+    assert v1.records == "1 fact, 1 shown not to be recorded, and facts that can't be shown"
+    assert (v1.searched_through, v1.disagree) == ("2026-07-05", True)
+    assert "SECRET-AMOUNT" not in repr(v1)  # counted, never shown
