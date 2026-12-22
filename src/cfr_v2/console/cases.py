@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from cfr_v2.contracts import ReleaseManifest
+from cfr_v2.contracts import PointCoverage, ReleaseManifest
+from cfr_v2.contracts.evidence import DOCUMENT_SERVICES
+from cfr_v2.coverage.again import SECOND_SEARCHES_PER_CASE, qualifies, searches_again
 from cfr_v2.registry.evidence_services import load_services
 from cfr_v2.results import StageResult as StoredResult
 from cfr_v2.results import Withheld, cited, excerpt, run_tasks
@@ -929,6 +931,17 @@ class PointCoverageView:
     records: str | None = None  # the facts cited, counted as under C07, never their values
     searched_through: str | None = None  # an absence holds up to this day
     disagree: bool = False  # two sources can't both hold: C11 settles it
+    second_search: str | None = None  # what the second search did, or why there wasn't one (LDR-0064 addendum)
+    services: tuple[str, ...] = ()  # the sources first asked about it, in plan order
+    open: bool = False
+
+
+@dataclass(frozen=True)
+class SourceGroupView:
+    """The questions asked of one source, or of the same few sources together, under a claim."""
+
+    label: str  # its services, "structured_data and documents.chc"
+    points: tuple[PointCoverageView, ...]  # open first, then answered, each by id
 
 
 @dataclass(frozen=True)
@@ -939,6 +952,7 @@ class ClaimCoverageView:
     essential: int
     answered: int  # of the essential questions
     points: tuple[PointCoverageView, ...]  # its own; a question shared with it is shown under the claim that owns it
+    groups: tuple[SourceGroupView, ...] = ()  # the same questions, by the sources asked (LDR-0064 addendum)
 
 
 @dataclass(frozen=True)
@@ -949,13 +963,21 @@ class CoverageView:
     unread: int = 0  # claims whose result can't be shown
     essential: int = 0  # the case's essential questions, a shared one once
     answered: int = 0  # of those
+    searches_again: bool = True  # False: the run's C08 version has no second search, said once for the section
 
 
 def coverage_view(
-    results: Mapping[str, Any], judged: Mapping[str, Any], evidence: Mapping[str, Any], index: Any
+    results: Mapping[str, Any],
+    judged: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+    index: Any,
+    first: Mapping[str | None, Any] | None = None,
+    version: str | None = None,
 ) -> CoverageView | None:
     """What the case page shows under C08; ``None`` without its report. ``judged``: the claims' coverage results
-    by ref; ``evidence`` and ``index``: what the report was judged on, to say where each quote is from."""
+    by ref; ``evidence`` and ``index``: what the report was judged on, to say where each quote is from. ``first``:
+    the first round's result of each claim a second search replaced, by claim id; ``version``: C08's, which says
+    whether the run searches again at all."""
     report, verification = results.get("c08.coverage"), results.get("c05.verification")
     if not isinstance(report, Mapping) or not isinstance(report.get("claims"), list):
         return None
@@ -971,16 +993,39 @@ def coverage_view(
             sections.setdefault(_section_key(passage), passage)
         for fact in result.get("facts") or ():
             facts[entry.get("node_id"), fact.get("fact_id")] = fact
-    claims, unread, again = [], 0, 0
+    try:
+        again = version is None or searches_again(version)
+    except ValueError:  # a version this code doesn't run: say nothing about why there was no second search
+        again = True
+    order: dict[str, int] = {}  # the services in the order the plan asked them
+    for entry in (index.get("entries") or ()) if isinstance(index, Mapping) else ():
+        order.setdefault(entry.get("service_id"), len(order))
+    read: list[tuple[Mapping[str, Any], Mapping[str, Any] | None]] = []
     for claim in report["claims"]:
         result = judged.get(claim.get("result_ref")) if claim.get("result_ref") else None
-        if claim.get("result_ref") and not isinstance(result, Mapping):
-            unread, result = unread + 1, None
+        read.append((claim, result if isinstance(result, Mapping) else None))
+    searched_ids = sorted(
+        {
+            c.get("point_id")
+            for _, result in read
+            for c in (result or {}).get("points") or ()
+            if any(s.get("second_search") for s in c.get("sources") or ())
+        },
+        key=_point_number,
+    )
+    claims, unread, searched_count = [], 0, len(searched_ids)
+    for claim, result in read:
+        if claim.get("result_ref") and result is None:
+            unread += 1
+        earlier = (first or {}).get(claim.get("claim_id"))
+        before = {
+            c.get("point_id"): c
+            for c in ((earlier if isinstance(earlier, Mapping) else result) or {}).get("points") or ()
+        }
         views = []
-        for c in sorted((result or {}).get("points") or (), key=lambda c: int((c.get("point_id") or "v0")[1:] or 0)):
+        for c in sorted((result or {}).get("points") or (), key=lambda c: _point_number(c.get("point_id"))):
             words, tone = OUTCOME_BADGE.get(c.get("outcome"), (c.get("outcome") or "", ""))
             searched = any(s.get("second_search") for s in c.get("sources") or ())
-            again += searched
             quotes = []
             for q in c.get("quotes") or ():
                 where = sections.get(_section_key(q.get("section") or {}))
@@ -1013,6 +1058,16 @@ def coverage_view(
                     records,
                     c.get("searched_through"),
                     bool(c.get("sources_disagree")),
+                    _second_search(c, before.get(c.get("point_id")), again, searched_ids),
+                    tuple(
+                        sorted(
+                            dict.fromkeys(
+                                s.get("service_id") or "" for s in c.get("sources") or () if not s.get("second_search")
+                            ),
+                            key=lambda v: (order.get(v, len(order)), v),
+                        )
+                    ),
+                    c.get("outcome") != "ANSWERED",
                 )
             )
         readiness, tone = READINESS_BADGE.get(claim.get("readiness"), (claim.get("readiness") or "", ""))
@@ -1020,7 +1075,13 @@ def coverage_view(
         still_open = {o.get("point_id") for o in claim.get("open_points") or ()}
         claims.append(
             ClaimCoverageView(
-                claim.get("claim_id"), readiness, tone, len(core), len(set(core) - still_open), tuple(views)
+                claim.get("claim_id"),
+                readiness,
+                tone,
+                len(core),
+                len(set(core) - still_open),
+                tuple(views),
+                _by_source(views, order),
             )
         )
     claims.sort(key=lambda c: c.claim_id is None)  # the case-level check last
@@ -1028,7 +1089,72 @@ def coverage_view(
     # A question shared by claims is one question: counted once, and open if it is open for any of them
     core = {p for c in report["claims"] for p in c.get("core_point_ids") or ()}
     still_open = {o.get("point_id") for c in report["claims"] for o in c.get("open_points") or ()}
-    return CoverageView(tuple(claims), tuple(causes), again, unread, len(core), len(core - still_open))
+    return CoverageView(tuple(claims), tuple(causes), searched_count, unread, len(core), len(core - still_open), again)
+
+
+def _point_number(point_id: Any) -> int:
+    digits = str(point_id or "v0")[1:]
+    return int(digits) if digits.isdigit() else 0
+
+
+def _by_source(points: Sequence[PointCoverageView], order: Mapping[str, int]) -> tuple[SourceGroupView, ...]:
+    """Single sources first, in plan order, then the questions asked of several together: each question once."""
+    groups: dict[tuple[str, ...], list[PointCoverageView]] = {}
+    for p in points:
+        groups.setdefault(p.services, []).append(p)
+    keys = sorted(groups, key=lambda k: (len(k) > 1, [order.get(v, len(order)) for v in k], k))
+    return tuple(
+        SourceGroupView(
+            " and ".join(k) or "no source",
+            tuple(sorted(groups[k], key=lambda p: (not p.open, _point_number(p.point_id)))),
+        )
+        for k in keys
+    )
+
+
+def _lower(words: str) -> str:
+    return words[:1].lower() + words[1:]
+
+
+def _second_search(
+    final: Mapping[str, Any], before: Mapping[str, Any] | None, again: bool, searched: Sequence[str]
+) -> str | None:
+    """What the second search did for a question, or why it had none (LDR-0064 addendum). None: a question the
+    first round answered, which needed none."""
+    tried = [s for s in final.get("sources") or () if s.get("second_search")]
+    before = before or final
+    was = before.get("outcome")
+    if tried:
+        query = ((before.get("follow_up") or {}) if before is not final else {}).get("query")
+        said = f"Searched again with “{query}”." if query else "Searched again."
+        if all(s.get("reason") in ("FAILED", "BLOCKED") for s in tried):
+            return f"{said} The search failed, so the first outcome stands."
+        now = final.get("outcome")
+        if before is final or was not in OUTCOME_BADGE or now not in OUTCOME_BADGE:
+            return said  # the first round can't be read: no outcome before is named
+        if now != was:
+            return f"{said} {OUTCOME_BADGE[was][0]} → {_lower(OUTCOME_BADGE[now][0])}."
+        return f"{said} Still {_lower(OUTCOME_BADGE[now][0])}: nothing better came back."
+    if was == "ANSWERED":
+        return None
+    if not again:
+        return None  # said once, for the whole section
+    if was == "UNAVAILABLE":
+        return "Not searched again: the first search couldn't look."
+    if before.get("priority") != "CORE":
+        return "Not searched again: only essential questions are."
+    if not all(str(s.get("service_id") or "").startswith(DOCUMENT_SERVICES) for s in before.get("sources") or ()):
+        return "Not searched again: it needs records, which a new document search can't add."
+    if not (before.get("follow_up") or {}).get("query"):
+        return "Not searched again: C08 suggested no better search."
+    try:
+        due = qualifies(PointCoverage.model_validate(before))
+    except ValueError:
+        due = False
+    if due and len(searched) >= SECOND_SEARCHES_PER_CASE:
+        named = ", ".join(searched[:-1]) + f" and {searched[-1]}" if len(searched) > 1 else searched[0]
+        return f"Not searched again: the case's {len(searched)} second searches went to {named}."
+    return "Not searched again."  # an open question always says, even when the reason can't be told
 
 
 def _section_key(passage: Mapping[str, Any]) -> tuple[Any, ...]:
