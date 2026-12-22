@@ -220,7 +220,7 @@
       <ul class="items">{% for c in coverage.claims %}<li>
         <p>{% if c.claim_id %}{{ claim_text(c.claim_id) }}{% else %}The requests and agent statements no vertical reviews.{% endif %}</p>
         <p class="tags"><span class="badge{{ " " ~ c.tone if c.tone }}">{{ c.readiness }}</span>{% if c.essential %} {{ c.answered }} of {{ c.essential }} essential answered{% elif c.readiness != "Not assessed" %} no essential question{% endif %}</p>
-        {% for g in c.groups %}<h4 class="source-head"><span class="mono">{{ g.label }}</span> <span class="count">· {{ g.points | length }}</span></h4>
+        {% if c.groups %}<ul class="points">{% for g in c.groups %}<li><details class="point-fold source-fold"><summary><span class="point-title"><span class="mono">{{ g.label }}</span> <span class="count">· {{ g.points | length }} question{{ "" if g.points | length == 1 else "s" }}, {{ g.open }} not answered</span></span></summary>
         <ul class="points">{% for p in g.points %}<li><details class="point-fold"><summary><span class="point-title"><span class="mono">{{ p.point_id }}</span> <span class="badge{{ " " ~ p.tone if p.tone }}">{{ p.outcome }}</span>{% if p.essential %} <span class="muted">essential</span>{% endif %}{% if p.searched_again %} <span class="muted">· searched again</span>{% endif %}</span><span class="point-preview" aria-hidden="true">{{ p.question }}</span></summary>
         <div class="point-body"><p>{{ p.question }}</p>
           {% if p.reason %}<p class="tags">{{ p.reason }}</p>{% endif %}
@@ -231,7 +231,7 @@
           {% if p.missing %}<p class="tags">Not answered: {{ p.missing }}</p>{% endif %}
           {% if p.second_search %}<p class="tags"><strong>Second search.</strong> {{ p.second_search }}</p>{% endif %}
           {% if p.better_search %}<p class="tags">A better search: {{ p.better_search }}</p>{% endif %}
-        </div></details></li>{% endfor %}</ul>{% endfor %}
+        </div></details></li>{% endfor %}</ul></details></li>{% endfor %}</ul>{% endif %}
       </li>{% endfor %}</ul>
       {% endif %}
       <details class="raw">{{ show("JSON") }}
