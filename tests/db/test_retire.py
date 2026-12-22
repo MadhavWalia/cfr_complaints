@@ -99,3 +99,16 @@ def test_the_list_shows_each_cases_latest_run_unless_asked_and_older_ones_can_be
         apply(tx, "retire", [first], "duplicate")
     assert listed() == {again, other} and listed(retired="only") == {first}
     assert listed(retired="show") == {first, again, other}
+    # A newer run under another release hides the older one only when every release is shown
+    later = pin_manifest(ReleaseManifest.build(release_id="cfr-v2-runs-later"), store=store, db=running.db)
+    elsewhere = "00000000-0000-4000-8000-0000000000bb"
+    with running.db.transaction() as tx:
+        repo = CaseStateRepository(tx)
+        assert repo.create_rerun(
+            repo.case_run(other), case_run_id=elsewhere, release_manifest_ref=later, rerun_from="c04.routing"
+        )
+        repo.record_state(elsewhere, "ADMITTED")
+    assert listed() == {again, other}  # under cfr-v2-runs, its newest is still its own
+    every_release = cases.CaseFilters()
+    shown = {r.case_run_id for r in cases.list_cases(running.db, release=None, filters=every_release).rows}
+    assert {again, elsewhere} <= shown and not {first, other} & shown
