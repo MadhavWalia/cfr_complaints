@@ -87,6 +87,15 @@ PROMPTS: tuple[Prompt, ...] = (
         "INSTRUCTIONS",
         "ROUTE_VERSION",
     ),
+    Prompt(
+        "c08.coverage",
+        "C08 reading",
+        "Whether the guidance found answers each question, with exact quotes, from the questions and sections.",
+        "cfr_v2.coverage.program",
+        "read",
+        "INSTRUCTIONS",
+        "COVER_VERSION",
+    ),
 )
 BY_ID: dict[str, Prompt] = {p.prompt_id: p for p in PROMPTS}
 

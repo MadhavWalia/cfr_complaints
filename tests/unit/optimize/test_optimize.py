@@ -228,6 +228,7 @@ def test_failed_examples_never_reach_the_logs(toy, tmp_path, caplog, capfd):
 def test_each_pipeline_program_exposes_its_instructions_and_keeps_its_prompt():
     """One named predictor per program holds the editable instructions; per-call signatures add the
     taxonomy, claim ids or verticals around them, giving exactly the prompt the stage sent before."""
+    from cfr_v2.coverage import program as coverage
     from cfr_v2.registry.evidence_sources import load_taxonomy
     from cfr_v2.routing import router
     from cfr_v2.selection import selector
@@ -240,6 +241,7 @@ def test_each_pipeline_program_exposes_its_instructions_and_keeps_its_prompt():
         "c02.pass2": (pass2.Pass2(taxonomy), lambda p: (p.signature(), f"{pass2.INSTRUCTIONS}\n\n{pass2.render_source_types(taxonomy)}")),
         "c03.primary_selection": (selector.Selector(), lambda p: (p.signature(["c1", "c2"]), selector.INSTRUCTIONS)),
         "c04.routing": (router.Router(CATALOG), lambda p: (p.signature(["S1"]), router.INSTRUCTIONS + CATALOG.text)),
+        "c08.coverage": (coverage.Reader(), None),
     }  # fmt: skip
     for prompt in PROMPTS:
         program, built = programs[prompt.prompt_id]
@@ -249,3 +251,18 @@ def test_each_pipeline_program_exposes_its_instructions_and_keeps_its_prompt():
         if built is not None:
             signature, before = built(program)
             assert signature.instructions == dspy.Signature({"x": (str, dspy.InputField())}, before).instructions
+
+
+def test_every_prompts_version_is_the_one_the_worker_pins():
+    """An optimized prompt's patch bumps its version constant (LDR-0065): it must reach the worker's pins in the same
+    change, or the runs pinned at the new version, or the old one, would have no program to run."""
+    from cfr_v2.coverage.again import VERSIONS
+    from cfr_v2.coverage.program import COVER_VERSION
+    from cfr_v2.runtime.stages import COVERAGE, STAGES
+
+    pinned = {s.logical_task_id: s.program_version for s in STAGES} | {
+        COVERAGE.logical_task_id: COVERAGE.program_version
+    }
+    for prompt in PROMPTS:
+        assert prompt.source_version() == pinned[prompt.prompt_id], prompt.prompt_id
+    assert VERSIONS == COVERAGE.versions and VERSIONS[-1] == COVER_VERSION  # every C08 version the worker still runs

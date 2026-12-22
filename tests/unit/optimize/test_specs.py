@@ -28,6 +28,9 @@ from cfr_v2.optimize.specs import SPECS
 from cfr_v2.registry.evidence_sources import load_taxonomy
 from cfr_v2.selection.selector import selector_inputs
 from cfr_v2.understanding.pass2 import program_inputs
+from tests.unit.evaluation.fakes import FakeReader, RoundTrip
+from tests.unit.evaluation.fakes import results as ev_results
+from tests.unit.evaluation.fakes import run as ev_run
 from tests.unit.routing.test_router import CATALOG
 from tests.unit.selection.test_selector import ALLEGATIONS, REQUESTS, STATEMENTS, _claim_set
 
@@ -118,36 +121,60 @@ def test_every_prompt_has_a_spec():
 # --- C03 -------------------------------------------------------------------------------------
 
 
-def test_c03_template_reads_back_as_the_stages_own_inputs(tmp_path):
-    ctx = FakeContext()
-    path = tmp_path / "c03.xlsx"
-    assert SELECTION.template(["GC-1", "GC-2"], path, ctx) == []
-    book = load_workbook(path)
-    assert book.sheetnames == ["read me", "_lists", "cases", "claims", "requests", "_frozen"]
-    assert book["claims"].protection.sheet and book["cases"]["C2"].protection.locked is False  # context locked
-    assert "keep it on this machine" in book["read me"]["A3"].value.lower()
-    _fill(path, "cases", {"1": [("primary_claim_no", 1)], "2": [("unclear", "Y")]})
-    gold = SELECTION.read([path], ctx)
-    assert gold.problems == [] and [e.case_id for e in gold.examples] == ["GC-1", "GC-2"]
-    first = gold.examples[0]
-    assert first.inputs == selector_inputs(CLAIM_SET) | {"claim_ids": ["c2", "c1"]}  # as raised
-    assert (first.label.primary, gold.examples[1].label.unclear) == ("c2", True)
+def _selection_review(tmp_path, answers: dict, name="selection.xlsx", claim_set=None):
+    """A Selection review workbook as the Evaluation page exports it: one row per case, from ``answers``
+    (case number -> C03's answer)."""
+    from cfr_v2.evaluation.selection import Selection
+
+    trip = RoundTrip(tmp_path, Selection())
+    trip.path = tmp_path / name
+    pass2 = (claim_set or CLAIM_SET).model_dump(mode="json")
+    trip.export(
+        [row for case_no, answer in answers.items()
+         for row in Selection().rows(ev_run(case_no, f"run-{case_no}"),
+                                     ev_results(**{"c02.pass2": pass2, "c03.primary_selection": answer}), FakeReader())]
+    )  # fmt: skip
+    return trip
 
 
-def test_c03_checks_the_answers_and_the_frozen_inputs(tmp_path):
+def _picked(claim_id):
+    return {"status": "SELECTED", "claim_id": claim_id, "rationale": "x"}
+
+
+def test_c03_labels_come_from_the_reviewed_selection_workbook(tmp_path):
     ctx = FakeContext()
-    path = tmp_path / "c03.xlsx"
-    SELECTION.template(["GC-1", "GC-2", "GC-3"], path, ctx)
-    _fill(path, "cases", {"1": [("primary_claim_no", 7)], "2": [("primary_claim_no", 1), ("unclear", "Y")],
-                          "3": [("primary_claim_no", 2)]})  # fmt: skip
-    gold = SELECTION.read([path], ctx)
-    assert [e.case_id for e in gold.examples] == ["GC-3"]
-    assert any("GC-1" in p and "one of 1 to 2" in p for p in gold.problems)
-    assert any("GC-2" in p and "choose one" in p for p in gold.problems)
-    changed = FakeContext({"c02.pass2": (CLAIM_SET, "ref-newer")})
-    assert any("changed since the template" in p for p in SELECTION.read([path], changed).problems)
-    one = FakeContext({"c02.pass2": (_claim_set(CLAIM_SET.claims[:1]), "ref")})
-    assert any("without the model" in p for p in SELECTION.template(["GC-9"], tmp_path / "one.xlsx", one))
+    trip = _selection_review(tmp_path, {
+        "GC-1": _picked("c2"), "GC-2": _picked("c1"), "GC-3": {"status": "AMBIGUOUS", "candidate_claim_ids": ["c1", "c2"]},
+        "GC-4": _picked("c1"), "GC-5": _picked("c1"), "GC-6": {"status": "NO_ELIGIBLE_CLAIM"},
+    })  # fmt: skip
+    trip.answer("cases", {2: {"Correct? (Y/N)": "Y"}, 3: {"Correct? (Y/N)": "N", "Right primary (if not)": "C1"},
+                          4: {"Correct? (Y/N)": "y"}, 6: {"Correct? (Y/N)": "N"}, 7: {"Correct? (Y/N)": "Y"}})  # fmt: skip
+    gold = SELECTION.read([trip.path], ctx)
+    assert [e.case_id for e in gold.examples] == ["GC-1", "GC-2", "GC-3", "GC-6"]  # GC-4 left unanswered
+    first, second, third, fourth = (e.label for e in gold.examples)
+    assert (first.primary, second.primary) == ("c2", "c2")  # C1 is c2: claims in the order raised
+    assert third.unclear and fourth.none
+    assert gold.examples[0].inputs == selector_inputs(CLAIM_SET) | {"claim_ids": ["c2", "c1"]}
+    assert gold.problems == ["GC-5: cases row 6: marked N with no right primary given"]
+
+
+def test_c03_review_problems_are_named_and_never_guessed(tmp_path):
+    ctx = FakeContext()
+    first = _selection_review(tmp_path, {"GC-1": _picked("c2")}, "ab.xlsx")
+    first.answer("cases", {2: {"Correct? (Y/N)": "Y"}})
+    second = _selection_review(tmp_path, {"GC-1": _picked("c2")}, "cd.xlsx")
+    second.answer("cases", {2: {"Correct? (Y/N)": "N", "Right primary (if not)": "C2"}})
+    gold = SELECTION.read([first.path, second.path], ctx)
+    assert [e.label.primary for e in gold.examples] == ["c2"]  # the first workbook's answer
+    assert gold.problems == ["cd.xlsx: cases row 2: ab.xlsx answers it differently; ab.xlsx's answer is used"]
+    one = _selection_review(tmp_path, {"GC-9": _picked("c1")}, "one.xlsx", _claim_set(CLAIM_SET.claims[:1]))
+    one.answer("cases", {2: {"Correct? (Y/N)": "Y"}})
+    assert SELECTION.read([one.path], ctx).examples == []  # decided without the model
+    other = FakeContext({"c02.pass2": (_claim_set(CLAIM_SET.claims[:1]), "ref")})
+    assert any("don't match the run's" in p for p in SELECTION.read([first.path], other).problems)
+    routing = tmp_path / "routing.xlsx"
+    RoundTrip(tmp_path, __import__("cfr_v2.evaluation.routing", fromlist=["Routing"]).Routing()).export([], {})
+    assert "no sheet 'cases'" in SELECTION.read([routing], ctx).problems[0]
 
 
 def _selection(status, claim_id=None, candidates=()):
@@ -164,6 +191,9 @@ def test_c03_metric():
     assert SELECTION.metric(clear, _selection("AMBIGUOUS", None, ["c1", "c2"])).score == 0.25
     assert SELECTION.metric(unclear, _selection("AMBIGUOUS", None, ["c1", "c2"])).score == 1.0
     assert SELECTION.metric(unclear, _selection("SELECTED", "c1")).score == 0.0
+    none = Label(None, False, ("c1", "c2"), none=True)
+    assert SELECTION.metric(none, _selection("NO_ELIGIBLE_CLAIM")).score == 1.0
+    assert SELECTION.metric(none, _selection("SELECTED", "c1")).score == 0.0
 
 
 # --- Pass 2 ----------------------------------------------------------------------------------
@@ -221,25 +251,43 @@ def test_pass2_metric():
 # --- C04 -------------------------------------------------------------------------------------
 
 
-def test_c04_template_and_the_frozen_sections(tmp_path):
+def _routing_review(tmp_path, claim_set=None, routing=None):
+    from cfr_v2.evaluation.routing import Routing
+
+    trip = RoundTrip(tmp_path, Routing())
+    parsed = {"c02.pass2": (claim_set or CLAIM_SET).model_dump(mode="json"), "c03.primary_selection": _picked("c2"),
+              "c04.routing": (routing or ROUTING_RESULT).model_dump(mode="json")}  # fmt: skip
+    trip.export(list(Routing().rows(ev_run("GC-1", "run-GC-1"), ev_results(**parsed), FakeReader())),
+                {"verticals": (*CATALOG.ids, "UNMAPPED", "NO_ELIGIBLE_VERTICAL")})  # fmt: skip
+    return trip
+
+
+def test_c04_labels_come_from_the_reviewed_routing_workbook_with_the_same_sections(tmp_path):
     from cfr_v2.routing.router import ClaimInput, claim_inputs
 
-    ctx = FakeContext()
-    path = tmp_path / "c04.xlsx"
-    assert ROUTING.template(["GC-1"], path, ctx) == []
-    sheet = load_workbook(path)["claims"]
-    assert sheet["E2"].value == "S1: Procedure 1.pdf / 1.1 Section\nS2: Procedure 2.pdf / 2.4 Section"
-    assert sheet["F2"].value == "UNMAPPED" and sheet["G2"].protection.locked is False
-    _fill(path, "claims", {"1": [("correct", CATALOG.ids[0])], "2": [("correct", "NO_ELIGIBLE_VERTICAL")]})
-    gold = ROUTING.read([path], ctx)
+    ctx = FakeContext({**FakeContext().results, "c04.routing": (ROUTING_RESULT, "sha256:2")})  # the export's ref
+    trip = _routing_review(tmp_path)
+    trip.answer("routing", {2: {"Correct? (Y/N)": "N", "Correct vertical (if not)": CATALOG.ids[0]},
+                            3: {"Correct? (Y/N)": "Y"}})  # fmt: skip
+    gold = ROUTING.read([trip.path], ctx)
     assert gold.problems == [] and len(gold.examples) == 2
     first = gold.examples[0]
     assert first.inputs["section_ids"] == ["S1", "S2"] and "SECTION-TEXT 2.4" in first.inputs["sections"]
     claim = next(c for c in ClaimInput.from_claim_set(CLAIM_SET) if c.claim_id == "c1")
     assert first.inputs["claim"] == claim_inputs(claim, [])["claim"]
-    assert first.label.correct == CATALOG.ids[0] and not gold.examples[1].inputs["section_ids"]
-    _fill(path, "claims", {"1": [("correct", "nowhere")]})
-    assert any("isn't a current vertical" in p for p in ROUTING.read([path], ctx).problems)
+    assert first.label.correct == CATALOG.ids[0] and gold.examples[1].label.correct == "NO_ELIGIBLE_VERTICAL"
+    rerouted = ROUTING.read([trip.path], FakeContext())  # the run's routing now isn't the one exported
+    assert rerouted.examples == [] and all("routed again since the export" in p for p in rerouted.problems)
+
+
+def test_c04_a_correct_vertical_no_longer_defined_is_a_problem(tmp_path):
+    ctx = FakeContext({**FakeContext().results, "c04.routing": (ROUTING_RESULT, "sha256:2")})
+    trip = _routing_review(tmp_path)
+    trip.answer("routing", {2: {"Correct? (Y/N)": "N", "Correct vertical (if not)": CATALOG.ids[0]}})
+    ctx.catalog = SimpleNamespace(ids=("somewhere-else",))
+    assert ROUTING.read([trip.path], ctx).problems == [
+        f"GC-1: routing row 2: {CATALOG.ids[0]!r} isn't a current vertical"
+    ]
 
 
 def test_c04_metric():
@@ -329,11 +377,9 @@ def test_a_run_over_the_c03_spec_end_to_end(tmp_path, monkeypatch):
     from tests.unit.optimize.test_optimize import _fill as fill_schema
 
     ctx = FakeContext()
-    cases = [f"GC-{i}" for i in range(24)]
-    path = tmp_path / "c03.xlsx"
-    SELECTION.template(cases, path, ctx)
-    _fill(path, "cases", {str(i): [("primary_claim_no", 1)] for i in range(1, 25)})  # claim 1 is c2
-    gold = SELECTION.read([path], ctx)
+    trip = _selection_review(tmp_path, {f"GC-{i}": _picked("c2") for i in range(24)})
+    trip.answer("cases", {line: {"Correct? (Y/N)": "Y"} for line in range(2, 26)})  # claim 1 is c2
+    gold = SELECTION.read([trip.path], ctx)
     assert len(gold.examples) == 24
 
     def responder(request):
@@ -355,12 +401,140 @@ def test_a_run_over_the_c03_spec_end_to_end(tmp_path, monkeypatch):
     assert '+SELECT_VERSION = "select-2"' in patch and "src/cfr_v2/selection/selector.py" in patch
 
 
-def test_two_labellers_who_disagree_are_named(tmp_path):
-    ctx = FakeContext()
-    first, second = tmp_path / "ab.xlsx", tmp_path / "cd.xlsx"
-    for path, answer in ((first, 1), (second, 2)):
-        SELECTION.template(["GC-1"], path, ctx)
-        _fill(path, "cases", {"1": [("primary_claim_no", answer)]})
-    gold = SELECTION.read([first, second], ctx)
-    assert gold.examples[0].label.primary == "c2"  # the first workbook's
-    assert gold.problems == ["GC-1: labellers disagree; cd.xlsx's answer is not used"]
+def test_a_review_exported_before_its_rows_named_their_run_is_refused(tmp_path):
+    trip = _selection_review(tmp_path, {"GC-1": _picked("c2")})
+    trip.answer("cases", {2: {"Correct? (Y/N)": "Y"}})
+    book = load_workbook(trip.path)
+    del book["_check"]
+    book.save(trip.path)
+    gold = SELECTION.read([trip.path], FakeContext())
+    assert gold.examples == [] and "names no run for its rows" in gold.problems[0]
+
+
+def test_a_prompt_labelled_by_its_review_has_no_template(tmp_path, capsys):
+    from cfr_v2.optimize.__main__ import main
+
+    assert main(["template", "c04.routing", "--case-no", "GC-1", "--out", str(tmp_path / "x.xlsx")]) == 2
+    assert "python -m cfr_v2.evaluation export routing" in capsys.readouterr().err
+    assert not (tmp_path / "x.xlsx").exists()
+
+
+def _restated(claim_set, claim_id, statement):
+    claims = tuple(
+        c.model_copy(update={"statement": statement}) if c.claim_id == claim_id else c for c in claim_set.claims
+    )
+    return _claim_set(claims)
+
+
+def test_c03_a_claim_set_committed_again_since_the_export_is_refused_even_with_the_same_count(tmp_path):
+    trip = _selection_review(tmp_path, {"GC-1": _picked("c2")})
+    trip.answer("cases", {2: {"Correct? (Y/N)": "Y"}})
+    changed = FakeContext({"c02.pass2": (_restated(CLAIM_SET, "c1", "ANOTHER CLAIM"), "ref")})
+    gold = SELECTION.read([trip.path], changed)
+    assert gold.examples == [] and gold.problems == ["GC-1: cases row 2: its claims don't match the run's"]
+
+
+def test_c03_one_case_reviewed_from_two_runs_gives_one_example(tmp_path):
+    from cfr_v2.evaluation.selection import Selection
+
+    trip = RoundTrip(tmp_path, Selection())
+    pass2 = CLAIM_SET.model_dump(mode="json")
+    trip.export([row for run_id, answer in (("run-a", _picked("c2")), ("run-b", _picked("c1")))
+                 for row in Selection().rows(ev_run("GC-1", run_id),
+                                             ev_results(**{"c02.pass2": pass2, "c03.primary_selection": answer}), FakeReader())])  # fmt: skip
+    trip.answer("cases", {2: {"Correct? (Y/N)": "Y"}, 3: {"Correct? (Y/N)": "Y"}})  # C1 (c2), then C2 (c1)
+    gold = SELECTION.read([trip.path], FakeContext())
+    assert [e.label.primary for e in gold.examples] == ["c2"]
+    assert gold.problems == ["GC-1: cases row 3: another row of the case says otherwise; the first is used"]
+
+
+def test_c04_matches_a_claim_the_export_trimmed(tmp_path):
+    claim_set = _restated(CLAIM_SET, "c1", CLAIM_SET.claims[0].statement + "  \n")
+    routing = ROUTING_RESULT.model_copy(update={"claim_set_hash": claim_set.claim_set_hash})
+    ctx = FakeContext({**FakeContext().results, "c02.pass2": (claim_set, "ref"), "c04.routing": (routing, "sha256:2")})
+    trip = _routing_review(tmp_path, claim_set, routing)
+    trip.answer("routing", {2: {"Correct? (Y/N)": "Y"}, 3: {"Correct? (Y/N)": "Y"}})
+    gold = ROUTING.read([trip.path], ctx)
+    assert gold.problems == [] and len(gold.examples) == 2
+
+
+# --- C08 (LDR-0065) ----------------------------------------------------------------------------------
+
+
+SECTION = "A pending hold is released seven calendar days after the merchant cancels the customer\u2019s purchase."
+LONG = "is released seven calendar days after the merchant cancels"
+
+
+def _read(*answers):
+    """Answers as the reading gives them: (id, verdict, [(section id, quoted text), ...])."""
+    return SimpleNamespace(answers=[SimpleNamespace(question_id=i, verdict=v, quotes=[SimpleNamespace(section_id=d, text=t) for d, t in q])
+                                    for i, v, q in answers])  # fmt: skip
+
+
+def test_c08_metric_scores_each_reviewed_question_and_half_between_partial_and_not_found():
+    from cfr_v2.optimize.spec_coverage import SPEC as COVERAGE
+    from cfr_v2.optimize.spec_coverage import Label
+
+    label = Label({"v1": "ANSWERED", "v2": "NOT_FOUND", "v3": "PARTIAL"}, {"d1": SECTION, "d2": "Something else."})
+    right = COVERAGE.metric(
+        label, _read(("v1", "ANSWERS", [("d1", LONG)]), ("v2", "NO", []), ("v3", "PARTLY", [("d1", LONG)]))
+    )
+    assert (right.score, right.feedback) == (1.0, "Every reviewed question right.")
+    close = COVERAGE.metric(
+        label, _read(("v1", "ANSWERS", [("d1", LONG)]), ("v2", "PARTLY", [("d1", LONG)]), ("v3", "NO", []))
+    )
+    assert close.score == 2 / 3 and "v2: said PARTIAL; the right outcome is NOT_FOUND" in close.feedback
+    across = COVERAGE.metric(label, _read(("v1", "NO", []), ("v3", "ANSWERS", [("d1", LONG)])))
+    assert across.score == 0.0 and "v2: no answer the stage could use" in across.feedback  # not answered at all
+
+
+def test_c08_metric_reads_quotes_as_the_stage_does():
+    from cfr_v2.optimize.spec_coverage import SPEC as COVERAGE
+    from cfr_v2.optimize.spec_coverage import Label
+
+    label = Label({"v1": "ANSWERED"}, {"d1": SECTION, "d2": "Something else entirely."})
+    assert (
+        COVERAGE.metric(label, _read(("v1", "ANSWERS", [("d2", LONG)]))).score == 1.0
+    )  # credited to the wrong section
+    straight = "after the merchant cancels the customer's purchase"  # the section has a curly apostrophe
+    assert COVERAGE.metric(label, _read(("v1", "ANSWERS", [("d1", straight)]))).score == 1.0
+    assert COVERAGE.metric(label, _read(("v1", "ANSWERS", [("d1", "seven calendar days")]))).score == 0.0  # too short
+    partly = COVERAGE.metric(
+        label, _read(("v1", "ANSWERS", [("d1", LONG), ("d1", "words that are not in any section")]))
+    )
+    assert partly.score == 0.0 and "said PARTIAL" in partly.feedback  # only partly shown: the stage calls it partial
+
+
+def test_c08_instructions_say_the_quote_cap_the_contract_sets():
+    from cfr_v2.contracts import QUOTES_MAX
+    from cfr_v2.coverage.program import INSTRUCTIONS
+
+    assert f"1 to {QUOTES_MAX} passages" in INSTRUCTIONS  # written out, so an optimized prompt can be patched in
+
+
+def test_c08_reading_runs_without_an_event_loop_for_the_optimizer():
+    from cfr_v2.coverage.program import Reader
+
+    assert BY_ID["c08.coverage"].current_instructions() == Reader().read.signature.instructions
+    assert callable(Reader().forward)
+
+
+def test_c08_an_optimized_prompt_is_written_back_with_the_version_bumped():
+    from cfr_v2.optimize.report import patch
+
+    diff = patch(BY_ID["c08.coverage"], "Read the sections and answer each question.")
+    assert (
+        '+INSTRUCTIONS = """Read the sections and answer each question."""' in diff
+        and '+COVER_VERSION = "cover-3"' in diff
+    )
+    assert "src/cfr_v2/coverage/program.py" in diff
+
+
+def test_c04_marked_wrong_but_given_the_same_vertical_is_no_label(tmp_path):
+    ctx = FakeContext({**FakeContext().results, "c04.routing": (ROUTING_RESULT, "sha256:2")})
+    trip = _routing_review(tmp_path)
+    trip.answer("routing", {2: {"Correct? (Y/N)": "N", "Correct vertical (if not)": "UNMAPPED"}})  # as routed
+    gold = ROUTING.read([trip.path], ctx)
+    assert gold.examples == [] and gold.problems == [
+        "GC-1: routing row 2: marked N but given the vertical it was routed to"
+    ]

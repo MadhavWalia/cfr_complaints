@@ -11,13 +11,11 @@ from typing import Literal
 import dspy
 from pydantic import BaseModel, Field
 
-from cfr_v2.contracts import QUOTES_MAX
-
 COVER_PROGRAM_ID = "c08.coverage"
 COVER_VERSION = "cover-2"  # bump on any change to the instructions, fields, inputs, checks or rules; cover-2: the second search (LDR-0064)
 VERDICTS = ("ANSWERS", "PARTLY", "NO")
 
-INSTRUCTIONS = f"""Decide which of an investigator's questions are answered by the guidance a search found. You receive the questions, each with what would settle it, and sections of American Express procedures and help articles. A search always returns its closest sections, so many of them, or all, may have nothing to do with a question. You also receive the customer's claim and when it happened, only so that you understand the questions.
+INSTRUCTIONS = """Decide which of an investigator's questions are answered by the guidance a search found. You receive the questions, each with what would settle it, and sections of American Express procedures and help articles. A search always returns its closest sections, so many of them, or all, may have nothing to do with a question. You also receive the customer's claim and when it happened, only so that you understand the questions.
 
 For each question, give one answer:
 - ANSWERS: the sections say what the guidance is on exactly what is asked.
@@ -33,7 +31,7 @@ HOW TO JUDGE
 - When unsure between two verdicts, give the lower one. NO is a normal answer.
 
 FIELDS
-- quotes: for ANSWERS and PARTLY, 1 to {QUOTES_MAX} passages that show it, each with its section_id. Copy the words exactly, as one unbroken passage: a whole sentence, or a whole table row, with any "not", "unless" or limit it has. Never join separate passages, shorten with "...", correct or translate. For NO, an empty list.
+- quotes: for ANSWERS and PARTLY, 1 to 3 passages that show it, each with its section_id. Copy the words exactly, as one unbroken passage: a whole sentence, or a whole table row, with any "not", "unless" or limit it has. Never join separate passages, shorten with "...", correct or translate. For NO, an empty list.
 - applies_when: conditions the quoted guidance sets, such as a product, a market, an amount or a time limit, each in a few words. Empty when it sets none.
 - missing: for PARTLY and NO, what the sections don't say, in one sentence. For ANSWERS, null.
 - contradicts: ids of sections that give guidance on this question that can't all be followed. Empty when there are none.
@@ -87,3 +85,6 @@ class Reader(dspy.Module):
 
     async def aforward(self, **inputs: str) -> dspy.Prediction:
         return await self.read.acall(**inputs)
+
+    def forward(self, **inputs: str) -> dspy.Prediction:  # the optimizer's (LDR-0065)
+        return self.read(**inputs)
