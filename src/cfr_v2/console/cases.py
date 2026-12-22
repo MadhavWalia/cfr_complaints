@@ -943,6 +943,12 @@ class SourceGroupView:
     label: str  # its services, "structured_data and documents.chc"
     points: tuple[PointCoverageView, ...]  # open first, then answered, each by id
 
+    @property
+    def open(self) -> int:
+        """Its questions not fully answered, supporting ones too: shown as "not answered", never as "open", which
+        the claim line keeps for its essential questions."""
+        return sum(p.open for p in self.points)
+
 
 @dataclass(frozen=True)
 class ClaimCoverageView:

@@ -1171,7 +1171,10 @@ def test_the_case_page_shows_coverage_from_the_index_it_was_judged_on(client, mo
         "Blocked by the gateway",
         "Not answered: MISSING-PART",
         "A better search: BETTER-QUERY",
-        '<h4 class="source-head"><span class="mono">documents.chc</span> <span class="count">· 1</span></h4>',
+        (
+            '<details class="point-fold source-fold"><summary><span class="point-title"><span class="mono">documents.chc</span>'
+            ' <span class="count">· 1 question, 0 not answered</span></span></summary>'
+        ),
         "<strong>Second search.</strong> Searched again with “FIRST-QUERY”. Partly answered → answered.",
     ):
         assert text in page, text
@@ -1266,6 +1269,7 @@ def test_questions_are_grouped_by_the_sources_first_asked_single_ones_first_in_p
         ("documents.chc", ["v3", "v5", "v1"]),  # open first, each by id; a second search isn't a source of its own
         ("structured_data and documents.chc", ["v2"]),  # several sources: one group, the question once
     ]
+    assert [g.open for g in view.claims[0].groups] == [0, 2, 1]
     assert sorted(p.point_id for g in view.claims[0].groups for p in g.points) == [
         p.point_id for p in view.claims[0].points
     ]
