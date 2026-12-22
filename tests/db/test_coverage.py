@@ -636,3 +636,34 @@ def test_a_point_whose_first_reading_stood_is_labelled_on_its_first_call(running
     (example,) = SPEC.read([path], ctx).examples
     assert dict(example.label.outcomes) == {"v1": "PARTIAL"}
     assert [s["text"] for s in json.loads(example.inputs["sections"])] == [PART]  # the first call: what it read
+
+
+def test_the_second_search_diagnosis_reads_each_point_searched_again(running, store):
+    from cfr_v2.coverage.__main__ import read_searched
+    from cfr_v2.coverage.again_summary import lines, tally
+    from cfr_v2.results import ResultReader
+
+    better, _, _ = _again(running, store)
+    _, handle = submit(make_request("diag-better"), release_manifest_ref=better)
+    assert handle.get_result() == "COVERAGE_READY"
+    worse, _, _ = _again(running, store, model=Worse())
+    _, handle = submit(make_request("diag-worse"), release_manifest_ref=worse)
+    assert handle.get_result() == "COVERAGE_READY"
+    reader = ResultReader(running.db, store, principal="test", purpose="check")
+    read = read_searched(running.db, reader, "cfr-v2-coverage-test")
+    cases = [c for c in read if c]
+    assert read.unreadable == 0 and len(cases) == 2
+    by_outcome = {s.final.outcome.value: s for (s,) in cases}
+    improved, kept = by_outcome["ANSWERED"], by_outcome["PARTIAL"]
+    assert (improved.first.outcome.value, improved.brought, improved.improved) == ("PARTIAL", "new sections", True)
+    assert (kept.first.outcome.value, kept.brought, kept.improved, kept.first_stood) == (
+        "PARTIAL",
+        "new sections",
+        False,
+        True,
+    )
+    assert not improved.first_stood
+    assert improved.follow_up == BETTER_QUERY and improved.query == "pending hold"  # as its retrieval asked it
+    assert len(improved.sections_first) == len(improved.sections_again) == 1
+    text = "\n".join(lines(tally(read_searched(running.db, reader, "cfr-v2-coverage-test"))))
+    assert "points searched again: 2, in 2 cases" in text and "diag-" not in text
