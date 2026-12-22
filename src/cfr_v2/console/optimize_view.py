@@ -25,6 +25,18 @@ class Run:
     def candidate(self) -> float | None:
         return _mean(self.report.candidate) if self.report and self.report.candidate else None
 
+    def unjudged(self, name: str) -> float | None:
+        """The share of ``baseline``'s or ``candidate``'s items nobody reviewed (LDR-0065); None on a gold set."""
+        from cfr_v2.optimize.report import unjudged_share
+
+        return unjudged_share(self.report.judged.get(name)) if self.report else None
+
+    @property
+    def untrusted(self) -> bool:
+        from cfr_v2.optimize.report import UNTRUSTED
+
+        return any((self.unjudged(n) or 0) > UNTRUSTED for n in ("baseline", "candidate"))
+
 
 @dataclass
 class PromptRow:
@@ -32,6 +44,8 @@ class PromptRow:
     version: str
     gold_sets: list[Job] = field(default_factory=list)  # checked gold sets, newest first
     runs: list[Run] = field(default_factory=list)
+    review: tuple[str, str] | None = None  # the Evaluation stage whose review labels it: its key and title
+    gold: bool = False  # it also has its own gold workbook to fill (Pass 1)
 
     @property
     def last_run(self) -> Run | None:
@@ -58,7 +72,7 @@ def overview(runner: JobRunner) -> list[PromptRow]:
     from cfr_v2.optimize.prompts import PROMPTS
 
     jobs = runner.list()
-    rows = {p.prompt_id: PromptRow(p, p.source_version()) for p in PROMPTS}
+    rows = {p.prompt_id: PromptRow(p, p.source_version(), **_labels(p.prompt_id)) for p in PROMPTS}
     for job in jobs:
         row = rows.get(_prompt_of(job))
         if row is None:
@@ -68,6 +82,19 @@ def overview(runner: JobRunner) -> list[PromptRow]:
         elif job.command == "optimize.run":
             row.runs.append(load_run(runner, job))
     return list(rows.values())
+
+
+def _labels(prompt_id: str) -> dict[str, Any]:
+    """Where a prompt's labels come from (LDR-0065): its stage's review, and Pass 1's own gold workbooks too."""
+    from cfr_v2.evaluation import STAGES
+    from cfr_v2.optimize.specs import SPECS
+
+    spec = SPECS.get(prompt_id)
+    stage = getattr(spec, "review_stage", None) or getattr(spec, "reads_review", None)
+    return {
+        "review": (stage, STAGES[stage].title) if stage in STAGES else None,
+        "gold": spec is not None and hasattr(spec, "template"),
+    }
 
 
 @dataclass(frozen=True)

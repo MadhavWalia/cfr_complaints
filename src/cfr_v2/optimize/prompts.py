@@ -77,7 +77,7 @@ PROMPTS: tuple[Prompt, ...] = (
     Prompt(
         "c02.pass2",
         "C02 Pass 2",
-        "Claims, accounts, event windows and evidence needs, from Pass 1's items.",
+        "Claims, their accounts and event windows, from Pass 1's items.",
         "cfr_v2.understanding.pass2",
         "ground",
         "INSTRUCTIONS",

@@ -82,6 +82,7 @@ def in_missed(item_text: str, missed_words: str) -> bool:
 
 class Pass1Spec:
     prompt_id = "c02.pass1"
+    reads_review = REVIEW  # besides its gold workbooks, which have a template (so no ``review_stage``)
 
     def template(self, case_ids: Sequence[str], out: Path, ctx) -> list[str]:
         from cfr_v2.understanding.gold import write_template
