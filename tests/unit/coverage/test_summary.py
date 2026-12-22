@@ -100,6 +100,8 @@ def test_only_what_is_over_the_limit_counts_as_left_out_by_it():
 
 
 def test_a_run_at_a_version_this_code_doesnt_run_is_counted_apart():
-    t = tally([case([point(NOT_FOUND, follow_up=SearchSpec(query="q"))], version="cover-9")])
-    assert (t.unknown_version, t.would_qualify, t.left_out) == (1, 0, 0)
+    searched = point(ANSWERED, source(), source(second=True), quotes=(quote(),), point_id="v2")
+    t = tally([case([point(NOT_FOUND, follow_up=SearchSpec(query="q")), searched], revision=1, version="cover-9")])
+    assert (t.unknown_version, t.would_qualify, t.left_out, t.searched_again) == (1, 0, 0, {})
+    assert not any(line.startswith(("second searches:", "searched again:")) for line in lines(t))  # counted apart
     assert "runs at a C08 version this code doesn't run, so not counted for second searches: 1" in "\n".join(lines(t))

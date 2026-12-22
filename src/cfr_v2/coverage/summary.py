@@ -56,7 +56,7 @@ def tally(cases: Iterable[tuple[CoverageReport, Sequence[CoverageResult]]]) -> T
         for claim in report.claims:
             (t.case_level if claim.claim_id is None else t.readiness)[claim.readiness.value] += 1
         t.review.update(f.cause.value for f in report.review)
-        searches = 0
+        searches, again = 0, Counter()  # what qualifies still, and the outcomes of the points searched again
         for point in (p for r in results for p in r.points):
             t.outcomes[kind_of(point), point.priority.value, point.outcome.value] += 1
             if point.priority is PointPriority.CORE and point.is_open:
@@ -70,12 +70,13 @@ def tally(cases: Iterable[tuple[CoverageReport, Sequence[CoverageResult]]]) -> T
             t.follow_ups += point.follow_up is not None
             searches += qualifies(point)
             if point.searched_again:
-                t.searched_again[point.outcome.value] += 1
+                again[point.outcome.value] += 1
         second = _searches_again(results)
         if second is None:
             t.unknown_version += 1
         elif second:
-            searched = sum(p.searched_again for r in results for p in r.points)
+            t.searched_again.update(again)  # a run at an unknown version is counted apart, its searches too
+            searched = sum(again.values())
             t.cases_searched += searched > 0
             # ``choose`` takes the first qualifying points up to the limit, those searched among them; a point it
             # chose that still qualifies had no document store to search again
