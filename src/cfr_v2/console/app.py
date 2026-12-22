@@ -575,6 +575,40 @@ def create_app(settings: ConsoleSettings) -> FastAPI:  # noqa: C901
             raise HTTPException(status_code=404, detail="No such case run.")
         return run
 
+    def _coverage(run, report: Any, index: Any, found: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+        """C08's claim results by ref, and the index the report was judged on. After a second search (LDR-0064)
+        that index is the report's own, and ``found`` gets the new searches' results. One that can't be read is
+        left out: the page says so."""
+        judged: dict[str, Any] = {}
+        if not isinstance(report, dict):
+            return judged, index
+        for claim in report.get("claims") or ():
+            ref = claim.get("result_ref") if isinstance(claim, dict) else None
+            if not ref:
+                continue
+            try:
+                judged[ref] = parse_result(results_reader().result(run, ref))
+            except Exception as exc:  # noqa: BLE001 - one unreadable result mustn't hide the case
+                logger.warning("console: coverage result unreadable: %s", type(exc).__name__)
+        ref = report.get("index_ref")
+        if (
+            not ref
+            or not isinstance(index, dict)
+            or ref == next((s.refs[0] for s in run.stages if s.task == "c07.retrieval" and s.refs), None)
+        ):
+            return judged, index
+        try:
+            revised = parse_result(results_reader().result(run, ref))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("console: coverage index unreadable: %s", type(exc).__name__)
+            return judged, index
+        if not isinstance(revised, dict):
+            return judged, index
+        first = {e.get("node_id") for e in index.get("entries") or ()}
+        new = {"entries": [e for e in revised.get("entries") or () if e.get("node_id") not in first]}
+        found.update(results_reader().evidence(run, new))
+        return judged, revised
+
     @app.get("/cases/{case_run_id}", response_class=HTMLResponse)
     def case_page(request: Request, case_run_id: str):
         run = _case(case_run_id)
@@ -607,6 +641,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:  # noqa: C901
         found: dict[str, Any] = {}  # read only for a run with an index: reading it showed the store works
         if isinstance(index, dict):
             found = results_reader().evidence(run, index)
+        judged, judged_index = _coverage(run, results.get("c08.coverage"), index, found)
         return page(
             request,
             "case.html",
@@ -619,6 +654,7 @@ def create_app(settings: ConsoleSettings) -> FastAPI:  # noqa: C901
             customer=customer_data(pass2, baseline) if isinstance(pass2, dict) else None,
             plan=cases.plan_view(results),
             evidence=cases.evidence_view(results, found),
+            coverage=cases.coverage_view(results, judged, found, judged_index),
             trace_url=cases.trace_url(settings.grafana_url, run),
             logs_url=cases.logs_url(settings.grafana_url, run),
         )

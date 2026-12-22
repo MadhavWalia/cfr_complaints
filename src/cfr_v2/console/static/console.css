@@ -913,6 +913,7 @@ tr.chosen td:first-child a { color: var(--text-brand-alt); }
 .range { color: var(--text-subtle); font-size: 0.875rem; white-space: nowrap; }
 .n { color: var(--text-subtle); font-size: 0.875rem; white-space: nowrap; }
 .badge.caution { color: var(--status-caution-text); background: var(--status-caution-subtle); border-color: var(--status-caution); }
+.badge.success { color: var(--status-success-text); background: var(--status-success-subtle); border-color: var(--status-success); }
 .score-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: var(--s3) var(--s5); margin: 0 0 var(--s5); }
 .score-facts div { display: grid; gap: 2px; }
 .score-facts dt { font-size: 0.875rem; color: var(--text-subtle); }
