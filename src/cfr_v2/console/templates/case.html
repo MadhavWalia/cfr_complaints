@@ -214,13 +214,14 @@
       </li>{% endfor %}</ul>
       {% endif %}
       {% if stage.task == "c08.coverage" and coverage %}
-      <p class="tags">{{ coverage.answered }} of {{ coverage.essential }} essential question{{ "" if coverage.essential == 1 else "s" }} answered{% if coverage.searched_again %} · {{ coverage.searched_again }} searched again{% endif %}{% if coverage.review %} · <span class="badge caution">Needs review</span>{% endif %}</p>
+      <p class="tags">{{ coverage.answered }} of {{ coverage.essential }} essential question{{ "" if coverage.essential == 1 else "s" }} answered{% if coverage.searched_again %} · {{ coverage.searched_again }} searched again{% elif not coverage.searches_again %} · this run's release doesn't search again{% endif %}{% if coverage.review %} · <span class="badge caution">Needs review</span>{% endif %}</p>
       {% if coverage.review %}<p class="muted">A person must look: {{ coverage.review | join("; ") }}.</p>{% endif %}
       {% if coverage.unread %}<p class="muted">The results of {{ coverage.unread }} claim{{ "" if coverage.unread == 1 else "s" }} can't be shown.</p>{% endif %}
       <ul class="items">{% for c in coverage.claims %}<li>
         <p>{% if c.claim_id %}{{ claim_text(c.claim_id) }}{% else %}The requests and agent statements no vertical reviews.{% endif %}</p>
         <p class="tags"><span class="badge{{ " " ~ c.tone if c.tone }}">{{ c.readiness }}</span>{% if c.essential %} {{ c.answered }} of {{ c.essential }} essential answered{% elif c.readiness != "Not assessed" %} no essential question{% endif %}</p>
-        {% if c.points %}<ul class="points">{% for p in c.points %}<li><details class="point-fold"><summary><span class="point-title"><span class="mono">{{ p.point_id }}</span> <span class="badge{{ " " ~ p.tone if p.tone }}">{{ p.outcome }}</span>{% if p.essential %} <span class="muted">essential</span>{% endif %}{% if p.searched_again %} <span class="muted">· searched again</span>{% endif %}</span><span class="point-preview" aria-hidden="true">{{ p.question }}</span></summary>
+        {% for g in c.groups %}<h4 class="source-head"><span class="mono">{{ g.label }}</span> <span class="count">· {{ g.points | length }}</span></h4>
+        <ul class="points">{% for p in g.points %}<li><details class="point-fold"><summary><span class="point-title"><span class="mono">{{ p.point_id }}</span> <span class="badge{{ " " ~ p.tone if p.tone }}">{{ p.outcome }}</span>{% if p.essential %} <span class="muted">essential</span>{% endif %}{% if p.searched_again %} <span class="muted">· searched again</span>{% endif %}</span><span class="point-preview" aria-hidden="true">{{ p.question }}</span></summary>
         <div class="point-body"><p>{{ p.question }}</p>
           {% if p.reason %}<p class="tags">{{ p.reason }}</p>{% endif %}
           {% if p.records %}<p class="tags">Records: {{ p.records }}{% if p.searched_through %}, searched through {{ p.searched_through }}{% endif %}</p>{% endif %}
@@ -228,8 +229,9 @@
           {% if p.quotes %}<ol class="passages">{% for q in p.quotes %}<li><p>“{{ q.text }}”</p><p class="muted">{% if q.url %}<a href="{{ q.url }}" target="_blank" rel="noopener noreferrer">{{ q.cited }}</a>{% else %}{{ q.cited }}{% endif %}{% if q.newer %} · revised after the event: it may have said otherwise then{% endif %}</p></li>{% endfor %}</ol>{% endif %}
           {% if p.applies_when %}<p class="tags">Applies when: {{ p.applies_when | join("; ") }}</p>{% endif %}
           {% if p.missing %}<p class="tags">Not answered: {{ p.missing }}</p>{% endif %}
+          {% if p.second_search %}<p class="tags"><strong>Second search.</strong> {{ p.second_search }}</p>{% endif %}
           {% if p.better_search %}<p class="tags">A better search: {{ p.better_search }}</p>{% endif %}
-        </div></details></li>{% endfor %}</ul>{% endif %}
+        </div></details></li>{% endfor %}</ul>{% endfor %}
       </li>{% endfor %}</ul>
       {% endif %}
       <details class="raw">{{ show("JSON") }}

@@ -3,6 +3,7 @@ the releases read from the registry, and the pages when Postgres is down."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -1127,9 +1128,22 @@ def test_the_case_page_shows_coverage_from_the_index_it_was_judged_on(client, mo
         ("c08.coverage", C08_REPORT),
     ):
         monkeypatch.setitem(RESULTS, task, result)
-    run = fake_case()
+    first_c1 = {"claim_id": "c1", "plan_revision": 0, "points": [
+        {"point_id": "v1", "priority": "CORE", "outcome": "PARTIAL", "missing": "M", "follow_up": {"query": "FIRST-QUERY"},
+         "quotes": [{"section": SECTION_A, "text": "W"}], "sources": [C08_RESULT_C1["points"][0]["sources"][0]]},
+    ]}  # fmt: skip
+    nodes = tuple(
+        cases.StageResult("coverage.c1", "cover-2", "SUCCEEDED", None, (ref,), AT)
+        for ref in ("sha256:c1first", "sha256:c1")
+    )
+    run = dataclasses.replace(fake_case(), nodes=nodes)
     serve_fake_case(monkeypatch, run, withheld="none")
-    extra = {"sha256:c1": C08_RESULT_C1, "sha256:case": C08_RESULT_CASE, C08_REPORT["index_ref"]: C08_INDEX}
+    extra = {
+        "sha256:c1": C08_RESULT_C1,
+        "sha256:c1first": first_c1,
+        "sha256:case": C08_RESULT_CASE,
+        C08_REPORT["index_ref"]: C08_INDEX,
+    }
     by_ref = {s.refs[0]: s.task for s in run.stages}
     monkeypatch.setattr(
         ResultReader, "result", lambda reader, case, ref: json.dumps(extra.get(ref) or RESULTS[by_ref[ref]]).encode()
@@ -1157,6 +1171,8 @@ def test_the_case_page_shows_coverage_from_the_index_it_was_judged_on(client, mo
         "Blocked by the gateway",
         "Not answered: MISSING-PART",
         "A better search: BETTER-QUERY",
+        '<h4 class="source-head"><span class="mono">documents.chc</span> <span class="count">· 1</span></h4>',
+        "<strong>Second search.</strong> Searched again with “FIRST-QUERY”. Partly answered → answered.",
     ):
         assert text in page, text
     assert "<i>WORDS" not in page and "NEVER-SHOWN-ONCE-SEARCHED" not in page
@@ -1193,3 +1209,136 @@ def test_a_question_answered_by_records_shows_them_counted_and_any_disagreement(
     assert v1.records == "1 fact, 1 shown not to be recorded, and facts that can't be shown"
     assert (v1.searched_through, v1.disagree) == ("2026-07-05", True)
     assert "SECRET-AMOUNT" not in repr(v1)  # counted, never shown
+
+
+# --- C08 questions by source, and what the second search did (LDR-0064 addendum) ---------------------------
+
+
+def _src(service, node=None, reason=None, again=False):
+    return {
+        "node_id": node or f"retrieve.c1.{service}",
+        "service_id": service,
+        "reason": reason,
+        "second_search": again,
+    }
+
+
+def _pc(point_id, outcome, sources, priority="CORE", follow=None, quoted=True):
+    point = {"point_id": point_id, "priority": priority, "outcome": outcome, "sources": sources}
+    if outcome in ("ANSWERED", "PARTIAL") and quoted:
+        point["quotes"] = [{"section": SECTION_A, "text": "SOME WORDS"}]
+    if outcome == "PARTIAL":
+        point["missing"] = "THE REST"
+    if follow:
+        point["follow_up"] = {"query": follow}
+    return point
+
+
+ORDER_INDEX = {
+    "entries": [
+        _entry("retrieve.c1.structured_data", "structured_data", "c1", "ANSWERED"),
+        _entry("retrieve.c1.documents.cfr_procedures", "documents.cfr_procedures", "c1", "ANSWERED"),
+        _entry("retrieve.c1.documents.chc", "documents.chc", "c1", "PARTIAL"),
+    ]
+}
+
+
+def _one_claim(points, first=None, version=None, index=ORDER_INDEX):
+    report = {
+        "plan_revision": 1,
+        "claims": [{"claim_id": "c1", "readiness": "LIMITED", "core_point_ids": [], "result_ref": "sha256:r"}],
+    }
+    return cases.coverage_view({"c08.coverage": report}, {"sha256:r": {"claim_id": "c1", "points": points}}, {}, index,
+                               {"c1": {"claim_id": "c1", "plan_revision": 0, "points": first}} if first else None, version)  # fmt: skip
+
+
+def test_questions_are_grouped_by_the_sources_first_asked_single_ones_first_in_plan_order():
+    view = _one_claim([
+        _pc("v1", "ANSWERED", [_src("documents.chc")]),
+        _pc("v2", "PARTIAL", [_src("structured_data"), _src("documents.chc")]),
+        _pc("v3", "NOT_FOUND", [_src("documents.chc"), _src("documents.chc", "retrieve.c1.documents.chc.again", "NOTHING_FOUND", True)]),
+        _pc("v4", "ANSWERED", [_src("documents.cfr_procedures")]),
+        _pc("v5", "PARTIAL", [_src("documents.chc")], "SUPPORTING"),
+    ])  # fmt: skip
+    groups = [(g.label, [p.point_id for p in g.points]) for g in view.claims[0].groups]
+    assert groups == [
+        ("documents.cfr_procedures", ["v4"]),
+        ("documents.chc", ["v3", "v5", "v1"]),  # open first, each by id; a second search isn't a source of its own
+        ("structured_data and documents.chc", ["v2"]),  # several sources: one group, the question once
+    ]
+    assert sorted(p.point_id for g in view.claims[0].groups for p in g.points) == [
+        p.point_id for p in view.claims[0].points
+    ]
+
+
+def test_a_question_searched_again_says_with_what_and_how_its_outcome_moved():
+    first = [
+        _pc("v1", "PARTIAL", [_src("documents.chc")], follow="HOLD PERIOD QUERY"),
+        _pc("v2", "PARTIAL", [_src("documents.chc")], follow="SECOND QUERY"),
+        _pc("v3", "NOT_FOUND", [_src("documents.chc")], follow="THIRD QUERY"),
+    ]
+    again = _src("documents.chc", "retrieve.c1.documents.chc.again", None, True)
+    failed = _src("documents.chc", "retrieve.c1.documents.chc.again", "FAILED", True)
+    view = _one_claim(
+        [
+            _pc("v1", "ANSWERED", [_src("documents.chc"), again], follow="NEWER-SUGGESTION"),
+            _pc("v2", "PARTIAL", [_src("documents.chc"), again]),
+            _pc("v3", "NOT_FOUND", [_src("documents.chc"), failed]),
+        ],
+        first,
+        "cover-2",
+    )
+    said = {p.point_id: p.second_search for p in view.claims[0].points}
+    assert said == {
+        "v1": "Searched again with “HOLD PERIOD QUERY”. Partly answered → answered.",
+        "v2": "Searched again with “SECOND QUERY”. Still partly answered: nothing better came back.",
+        "v3": "Searched again with “THIRD QUERY”. The search failed, so the first outcome stands.",
+    }
+    assert all(p.better_search is None for p in view.claims[0].points)  # never a third search
+
+
+def test_a_question_not_searched_again_says_why():
+    chosen = [_pc(f"v{n}", "PARTIAL", [_src("documents.chc"), _src("documents.chc", "retrieve.c1.documents.chc.again", None, True)]) for n in (1, 2, 3)]  # fmt: skip
+    open_ = [
+        _pc("v4", "PARTIAL", [_src("documents.chc")], "SUPPORTING", follow="Q"),
+        _pc("v5", "PARTIAL", [_src("structured_data"), _src("documents.chc")], follow="Q"),
+        _pc("v6", "PARTIAL", [_src("documents.chc")]),
+        _pc("v7", "UNAVAILABLE", [_src("documents.chc", reason="BLOCKED")], quoted=False),
+        _pc("v8", "PARTIAL", [_src("documents.chc")], follow="Q"),
+        _pc("v9", "ANSWERED", [_src("documents.chc")]),
+    ]
+    said = {p.point_id: p.second_search for p in _one_claim([*chosen, *open_], version="cover-2").claims[0].points}
+    assert {k: v for k, v in said.items() if k not in ("v1", "v2", "v3")} == {
+        "v4": "Not searched again: only essential questions are.",
+        "v5": "Not searched again: it needs records, which a new document search can't add.",
+        "v6": "Not searched again: C08 suggested no better search.",
+        "v7": "Not searched again: the first search couldn't look.",
+        "v8": "Not searched again: the case's 3 second searches went to v1, v2 and v3.",
+        "v9": None,  # answered the first time: it needed none
+    }
+    view = _one_claim([_pc("v1", "PARTIAL", [_src("documents.chc")], follow="Q")], version="cover-1")
+    (older,) = view.claims[0].points
+    assert older.second_search is None and not view.searches_again  # said once, for the section
+    assert older.better_search == "Q"
+
+
+def test_without_the_first_round_a_search_again_names_no_query_nor_an_outcome_before():
+    again = _src("documents.chc", "retrieve.c1.documents.chc.again", None, True)
+    (v1,) = _one_claim([_pc("v1", "ANSWERED", [_src("documents.chc"), again], follow="NEWER")]).claims[0].points
+    assert v1.second_search == "Searched again."  # not "still answered": the second search may be what answered it
+
+
+def test_an_outcome_the_second_reading_moved_down_is_shown_as_a_move():
+    first = [_pc("v1", "NOT_FOUND", [_src("documents.chc", reason="NOTHING_FOUND")], follow="Q")]
+    blocked = _src("documents.chc", "retrieve.c1.documents.chc.again", "BLOCKED", True)
+    unread = {
+        **_pc("v1", "UNAVAILABLE", [_src("documents.chc", reason="NOTHING_FOUND"), {**blocked, "reason": None}]),
+        "reason": "NOT_VERIFIED",
+    }
+    (v1,) = _one_claim([unread], first, "cover-2").claims[0].points
+    assert v1.second_search == "Searched again with “Q”. Not found → couldn't find out."
+
+
+def test_an_open_question_always_says_something_about_a_second_search():
+    (v1,) = _one_claim([_pc("v1", "PARTIAL", [_src("documents.chc")], follow="Q")], version="cover-2").claims[0].points
+    assert v1.second_search == "Not searched again."  # it qualified, yet wasn't searched, and no slot went elsewhere
