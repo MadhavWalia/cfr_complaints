@@ -339,7 +339,7 @@ def test_the_summary_reads_a_releases_cases_and_gives_counts_only(running, store
     found = tally(read)
     assert (found.runs, read.unreadable, found.readiness) == (2, 0, {"READY": 2, "LIMITED": 2})
     assert found.outcomes["guidance", "CORE", "ANSWERED"] == 2
-    assert found.second_searches == 0  # v2 found nothing at all, so its reading suggested no better search
+    assert (found.left_out, found.would_qualify) == (0, 0)  # v2 found nothing at all: its reading suggested no better search
     text = "\n".join(lines(found))
     assert "summary-1" not in text and "seven calendar days" not in text and "cases: 2" in text
     assert tally(read_cases(running.db, reader, "another-release")).runs == 0

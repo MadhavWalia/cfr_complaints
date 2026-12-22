@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from cfr_v2.contracts import CoverageReport, CoverageResult, PointCoverage, PointOutcome, PointPriority
 
-from .again import SECOND_SEARCHES_PER_CASE, qualifies
+from .again import SECOND_SEARCHES_PER_CASE, qualifies, searches_again
 
 
 def kind_of(point: PointCoverage) -> str:
@@ -35,9 +35,18 @@ class Tally:
     conditions: int = 0
     disagree: int = 0
     follow_ups: int = 0
-    second_searches: int = 0
     searched_again: Counter[str] = field(default_factory=Counter)  # the outcomes of points step 5 searched again
-    over_limit: int = 0  # cases where more than the limit would qualify
+    # Runs whose C08 searches again (LDR-0064): the points it searched again, and those that qualified too but the
+    # case's limit left out, with the cases that searched and those the limit left a point out of
+    cases_searched: int = 0
+    left_out: int = 0
+    cases_left_out: int = 0
+    not_searchable: int = 0  # chosen, within the limit, but no document store could be searched again for them
+    unknown_version: int = 0  # runs at a C08 version this code doesn't run: counted nowhere below
+    # Runs whose C08 doesn't (phase L): what would qualify, and how much of it the limit would leave out
+    would_qualify: int = 0
+    would_leave_out: int = 0
+    over_limit: int = 0
 
 
 def tally(cases: Iterable[tuple[CoverageReport, Sequence[CoverageResult]]]) -> Tally:
@@ -62,9 +71,35 @@ def tally(cases: Iterable[tuple[CoverageReport, Sequence[CoverageResult]]]) -> T
             searches += qualifies(point)
             if point.searched_again:
                 t.searched_again[point.outcome.value] += 1
-        t.second_searches += min(searches, SECOND_SEARCHES_PER_CASE)
-        t.over_limit += searches > SECOND_SEARCHES_PER_CASE
+        second = _searches_again(results)
+        if second is None:
+            t.unknown_version += 1
+        elif second:
+            searched = sum(p.searched_again for r in results for p in r.points)
+            t.cases_searched += searched > 0
+            # ``choose`` takes the first qualifying points up to the limit, those searched among them; a point it
+            # chose that still qualifies had no document store to search again
+            left_out = max(searched + searches - SECOND_SEARCHES_PER_CASE, 0)
+            t.left_out += left_out
+            t.cases_left_out += left_out > 0
+            t.not_searchable += searches - left_out
+        else:
+            t.would_qualify += searches
+            t.would_leave_out += max(searches - SECOND_SEARCHES_PER_CASE, 0)
+            t.over_limit += searches > SECOND_SEARCHES_PER_CASE
     return t
+
+
+def _searches_again(results: Sequence[CoverageResult]) -> bool | None:
+    """Whether the run's C08 version has the second search, by the version its results were judged with; None
+    for a version this code doesn't run, which could be either."""
+    found = False
+    for r in results:
+        try:
+            found |= searches_again(r.program_version)
+        except ValueError:
+            return None
+    return found
 
 
 def lines(t: Tally) -> list[str]:
@@ -97,15 +132,26 @@ def lines(t: Tally) -> list[str]:
     out.append(
         f"with conditions: {t.conditions:,}; sources that disagree: {t.disagree:,}; better searches suggested: {t.follow_ups:,}"
     )
-    per_case = f" ({t.second_searches / t.runs:.1f} a case)" if t.runs else ""
-    out.append(
-        f"qualify for a second search, not yet searched again: {t.second_searches:,}{per_case};"
-        f" {t.over_limit:,} cases have more than {SECOND_SEARCHES_PER_CASE} that qualify"
-    )
-    if t.searched_again:
-        searched = sum(t.searched_again.values())
+    limit = f"the limit of {SECOND_SEARCHES_PER_CASE} a case"
+    searched = sum(t.searched_again.values())
+    if searched or t.left_out or t.not_searchable:
+        out.append(
+            f"second searches: {searched:,} points in {t.cases_searched:,} cases;"
+            f" {limit} left out {t.left_out:,} more that qualified, in {t.cases_left_out:,} cases"
+            + (f"; {t.not_searchable:,} chosen had no document store to search again" if t.not_searchable else "")
+        )
+    if searched:
         out.append(
             f"searched again: {searched:,} points, now "
             + ", ".join(f"{o} {share(t.searched_again[o], searched)}" for o in PointOutcome if t.searched_again[o])
+        )
+    if t.would_qualify:
+        out.append(
+            f"in runs without the second search, would qualify for one: {t.would_qualify:,} points;"
+            f" {limit} would leave out {t.would_leave_out:,}, in {t.over_limit:,} cases"
+        )
+    if t.unknown_version:
+        out.append(
+            f"runs at a C08 version this code doesn't run, so not counted for second searches: {t.unknown_version:,}"
         )
     return out
