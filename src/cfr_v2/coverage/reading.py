@@ -70,15 +70,18 @@ async def cover(
     *,
     due: Mapping[str, date] | None = None,
     trace_id: str | None = None,
+    shown: Sequence[PointEvidence] = (),
 ) -> tuple[PointCoverage, ...]:
-    """Every point's outcome, in order. No call when nothing has to be read."""
+    """Every point's outcome, in order. No call when nothing has to be read. ``shown``: the claim's other points,
+    whose sections are shown too, within the limit, but who aren't asked about: a section found for one question
+    may answer another, as in a reading of the whole claim."""
     due = due or {}
     for e in evidence:
         priority_of(e)  # refused before anything is paid for
     to_read = [e for e in evidence if needs_reading(e, due.get(e.point.point_id))]
     read: dict[str, PointCoverage] = {}
     for batch in batches(to_read):
-        read |= await _read(batch, subject, lm, due, trace_id)
+        read |= await _read(batch, subject, lm, due, trace_id, shown)
     return tuple(read.get(e.point.point_id) or judge_unread(e, due.get(e.point.point_id)) for e in evidence)
 
 
@@ -103,8 +106,9 @@ async def _read(
     lm: dspy.LM,
     due: Mapping[str, date],
     trace_id: str | None,
+    shown: Sequence[PointEvidence] = (),
 ) -> dict[str, PointCoverage]:
-    sections = _sections(batch)
+    sections = _sections(batch, shown)
     by_id = {e.point.point_id: e for e in batch}
     covered: dict[str, PointCoverage] = {}
     problems = dict.fromkeys(by_id, "")
@@ -145,15 +149,22 @@ async def _read(
     return covered
 
 
-def _sections(batch: Sequence[PointEvidence]) -> dict[str, _Section]:
-    """Every section once, numbered in the order first found, with the questions it was found for."""
+def _sections(batch: Sequence[PointEvidence], shown: Sequence[PointEvidence] = ()) -> dict[str, _Section]:
+    """Every section once, numbered in the order first found, with the questions it was found for. The batch's
+    own come first; then those of ``shown``, while they fit under the limit."""
     by_ref: dict[SectionRef, _Section] = {}
-    for e in batch:
+    size, asked = 0, {e.point.point_id for e in batch}
+    for e in (*batch, *(e for e in shown if e.point.point_id not in asked)):
+        own = e.point.point_id in asked
         for passage in e.passages:
             ref = SectionRef.of(passage)
-            section = by_ref.setdefault(ref, _Section(f"d{len(by_ref) + 1}", ref, passage))
-            if e.point.point_id not in section.found_for:
-                section.found_for.append(e.point.point_id)
+            if ref not in by_ref:
+                if not own and size + len(passage.text) > MAX_SECTION_CHARS:
+                    continue
+                by_ref[ref] = _Section(f"d{len(by_ref) + 1}", ref, passage)
+                size += len(passage.text)
+            if e.point.point_id not in by_ref[ref].found_for:
+                by_ref[ref].found_for.append(e.point.point_id)
     return {s.section_id: s for s in by_ref.values()}
 
 

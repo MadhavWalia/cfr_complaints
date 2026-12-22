@@ -252,7 +252,6 @@ def test_phase_k_release_is_phase_j_with_retrieval_and_its_chc_snapshot():
 
 def test_phase_l_release_is_phase_k_with_coverage_and_plan_3():
     """C08 (LDR-0062): the evidence is judged after retrieval."""
-    from cfr_v2.intake.settings import IntakeSettings
     from cfr_v2.runtime.release_check import require_compatible
 
     registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
@@ -264,5 +263,22 @@ def test_phase_l_release_is_phase_k_with_coverage_and_plan_3():
         "c05.planning": "plan-3",
         "c08.coverage": "cover-1",
     }
-    require_compatible(l)  # its stages are this code's, and every connected store is pinned
-    assert IntakeSettings().release_id == "cfr-v2-phase-l"
+    require_compatible(l)  # its stages are this code's (C08's earlier version too), and every connected store is pinned
+
+
+def test_phase_m_release_is_phase_l_with_the_second_search():
+    """C08's second search (LDR-0064): only C08's version changes, and new cases are admitted under it."""
+    from cfr_v2.coverage.again import VERSIONS
+    from cfr_v2.intake.settings import IntakeSettings
+    from cfr_v2.runtime.release_check import require_compatible
+    from cfr_v2.runtime.stages import COVERAGE
+
+    registry = ReleaseRegistry(REPO_ROOT / DEFAULT_REGISTRY_DIR)
+    l, m = registry.load("cfr-v2-phase-l"), registry.load("cfr-v2-phase-m")
+    differ = {f for f in type(l).model_fields if f not in ("release_id", "checksum") and getattr(l, f) != getattr(m, f)}
+    assert differ == {"programs"}
+    before, after = ({p.program_id: p.version for p in r.programs} for r in (l, m))
+    assert {p: v for p, v in after.items() if before.get(p) != v} == {"c08.coverage": "cover-2"}
+    require_compatible(m)
+    assert COVERAGE.versions == VERSIONS  # the worker's stage and C08 agree on what runs
+    assert IntakeSettings().release_id == "cfr-v2-phase-m"

@@ -22,10 +22,10 @@ def registry(tmp_path):
 
 def test_a_new_release_copies_another_and_changes_only_its_routing_pins(registry):
     base = ReleaseRegistry(registry).load("cfr-v2-phase-l")
-    path = write_release(registry, "cfr-v2-phase-l", "cfr-v2-phase-m", {"procedure_snapshot": SNAPSHOT})
-    new = ReleaseRegistry(registry).load("cfr-v2-phase-m")
-    assert path == registry / "releases" / "cfr-v2-phase-m.yaml"
-    assert new.release_id == "cfr-v2-phase-m" and new.procedure_snapshot == SNAPSHOT
+    path = write_release(registry, "cfr-v2-phase-l", "cfr-v2-phase-n", {"procedure_snapshot": SNAPSHOT})
+    new = ReleaseRegistry(registry).load("cfr-v2-phase-n")
+    assert path == registry / "releases" / "cfr-v2-phase-n.yaml"
+    assert new.release_id == "cfr-v2-phase-n" and new.procedure_snapshot == SNAPSHOT
     assert new.programs == base.programs and new.routing_verticals == base.routing_verticals
     source = (registry / "releases" / "cfr-v2-phase-l.yaml").read_text()
     comments = [line for line in source.splitlines() if line.startswith("#")]
@@ -38,8 +38,8 @@ def test_a_new_release_copies_another_and_changes_only_its_routing_pins(registry
         ("cfr-v2-phase-l", "cfr-v2-phase-d", {}, "already exists"),
         ("cfr-v2-phase-l", "Phase F", {}, "lower-case letters"),
         ("cfr-v2-phase-l", "../x", {}, "lower-case letters"),
-        ("nope", "cfr-v2-phase-m", {}, "no release nope"),
-        ("cfr-v2-phase-l", "cfr-v2-phase-m", {"procedure_snapshot": "sha256:abc"}, "a full ref"),
+        ("nope", "cfr-v2-phase-n", {}, "no release nope"),
+        ("cfr-v2-phase-l", "cfr-v2-phase-n", {"procedure_snapshot": "sha256:abc"}, "a full ref"),
     ],
 )
 def test_a_new_release_is_refused_rather_than_written_wrong(registry, base, new, pins, message):

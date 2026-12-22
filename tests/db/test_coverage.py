@@ -3,6 +3,8 @@ judged and committed once, then the report; through a model that is busy, and a 
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from cfr_v2.contracts import (
@@ -14,6 +16,7 @@ from cfr_v2.contracts import (
     Classification,
     CoverageReport,
     CoverageResult,
+    EvidenceIndex,
     EvidencePassage,
     EvidenceRequest,
     EvidenceResult,
@@ -31,6 +34,7 @@ from cfr_v2.contracts import (
     ReleaseManifest,
     RequestPoint,
     ReviewCause,
+    RevisedPlan,
     SearchSpec,
     TaskEdge,
     TaskKind,
@@ -334,7 +338,8 @@ def test_the_summary_reads_a_releases_cases_and_gives_counts_only(running, store
     read = read_cases(running.db, reader, "cfr-v2-coverage-test")
     found = tally(read)
     assert (found.runs, read.unreadable, found.readiness) == (2, 0, {"READY": 2, "LIMITED": 2})
-    assert found.outcomes["guidance", "CORE", "ANSWERED"] == 2 and found.second_searches == 2
+    assert found.outcomes["guidance", "CORE", "ANSWERED"] == 2
+    assert found.second_searches == 0  # v2 found nothing at all, so its reading suggested no better search
     text = "\n".join(lines(found))
     assert "summary-1" not in text and "seven calendar days" not in text and "cases: 2" in text
     assert tally(read_cases(running.db, reader, "another-release")).runs == 0
@@ -370,3 +375,130 @@ def test_a_covered_case_exports_for_review(running, store):
     assert said == {"v1": "ANSWERED", "v2": "NOT_FOUND (NOTHING_FOUND)"}  # no section came back for v2
     quoted = next(r.values[10] for r in rows if r.values[3] == "v1")
     assert QUOTE in quoted and "Holds · Release" in quoted
+
+
+# --- the second search (LDR-0064) -------------------------------------------------------------------
+
+PART = "A pending hold on the Zephyr Card is released once the merchant cancels the purchase."
+PART_QUOTE = "is released once the merchant cancels the purchase"
+BETTER_QUERY = "how many days until a cancelled purchase's pending hold on the Zephyr Card is released"
+
+
+class FirstPart(Guidance):
+    """c1's first search finds only part of the rule, its second search the rule; c2's finds nothing either time."""
+
+    async def retrieve(self, request, context):
+        point = request.points[0]
+        again = point.search.query == BETTER_QUERY
+        self.asked.append((request.claim_id, again))
+        found = ()
+        if request.claim_id == "c1":
+            found = (
+                EvidencePassage(
+                    point_id=point.point_id, service_id=CHC, snapshot=REF, document="Holds", source_sha256=H,
+                    section_index=1 if again else 0, section="Release", part=1, text=RULE if again else PART, rank=1,
+                ),
+            )  # fmt: skip
+        return EvidenceResult(
+            request_id=request.request_id, service_id=CHC, service_version="1",
+            status=EvidenceResultStatus.ANSWERED if found else EvidenceResultStatus.NOT_FOUND,
+            passages=found, unanswered_point_ids=() if found else (point.point_id,),
+        )  # fmt: skip
+
+
+class Reread(Model):
+    """Partly, with a better search, until it is shown the whole rule (the second section, d2). ``busy_on``: the
+    call that gets a 429, once."""
+
+    def __init__(self, busy_on=None):
+        super().__init__()
+        self.busy_on, self.calls = busy_on, 0
+
+    def answer(self, request):
+        self.calls += 1
+        if self.calls == self.busy_on:
+            raise ModelRateLimitedError("429")
+        shown = "".join(m.content for m in request.messages) + json.dumps(request.inputs)
+        if "seven calendar days" in shown:
+            return {"answers": [{"question_id": "v1", "verdict": "ANSWERS", "quotes": [{"section_id": "d2", "text": QUOTE}], "applies_when": [], "missing": None, "contradicts": [], "follow_up": None}]}  # fmt: skip
+        follow_up = {"query": BETTER_QUERY, "low_level_keywords": ["pending hold", "days"], "high_level_keywords": ["holds"]}  # fmt: skip
+        return {"answers": [{"question_id": "v1", "verdict": "PARTLY", "quotes": [{"section_id": "d1", "text": PART_QUOTE}], "applies_when": [], "missing": "how many days it takes", "contradicts": [], "follow_up": follow_up}]}  # fmt: skip
+
+
+def _again(running, store, *, model=None, version=COVERAGE.program_version):
+    ref, _, model = _start(running, store, model=model or Reread(), version=version)
+    guidance = FirstPart()
+    running.retrieval.adapters[CHC] = guidance
+    return ref, guidance, model
+
+
+def _commits(running, case):
+    with running.db.transaction() as tx:
+        return CaseStateRepository(tx).committed_results(run_id(case))
+
+
+def test_an_essential_question_left_open_is_searched_again_and_the_better_answer_stands(running, store):
+    ref, guidance, model = _again(running, store)
+    _, handle = submit(make_request("again"), release_manifest_ref=ref)
+    assert handle.get_result() == "COVERAGE_READY"
+    states, commits, attempts, _, load = _read(running, store, "again")
+    assert states[-2:] == ["COVERING", "COVERAGE_READY"]  # no state of its own
+    assert sorted(guidance.asked) == [("c1", False), ("c1", True), ("c2", False)]  # c2 had no better search
+    assert len(model.client.requests) == 2  # the first reading, then c1's again
+    by_revision = {(c.logical_task_id, c.plan_revision) for c in _commits(running, "again")}
+    assert {
+        ("plan.revision", 1),
+        (f"retrieve.c1.{CHC}.again", 1),
+        ("coverage.c1", 0),
+        ("coverage.c1", 1),
+    } <= by_revision
+    assert ("coverage.c2", 1) not in by_revision  # nothing of c2's was searched again
+    revised = load("plan.revision", RevisedPlan)
+    assert revised.revision.added_node_ids == (f"retrieve.c1.{CHC}.again",)
+    report = load(COVERAGE.logical_task_id, CoverageReport)
+    assert report.plan_revision == 1
+    assert [(c.claim_id, c.readiness) for c in report.claims] == [("c1", Readiness.READY), ("c2", Readiness.LIMITED)]
+    c1 = CoverageResult.model_validate_json(
+        store.get(report.claims[0].result_ref, classification=Classification.INTERNAL, authorization=READER)
+    )
+    (v1,) = c1.points
+    assert (c1.plan_revision, v1.outcome, v1.searched_again) == (1, PointOutcome.ANSWERED, True)
+    assert [q.text for q in v1.quotes] == [QUOTE]
+    index = EvidenceIndex.model_validate_json(
+        store.get(report.index_ref, classification=Classification.INTERNAL, authorization=READER)
+    )
+    assert (index.plan_revision, len(index.entries)) == (1, 3)
+    assert report.index_ref in commits[COVERAGE.logical_task_id].output_artifact_refs
+    assert attempts.pop("coverage.c1") == ["COMMITTED", "COMMITTED"]  # once per revision
+    assert all(a == ["COMMITTED"] for a in attempts.values())
+
+    # The review workbook shows both sections, the new one marked
+    from cfr_v2.evaluation.coverage import Coverage as Review
+    from cfr_v2.evaluation.source import Reader, Run
+
+    reader, stage = Reader(running.db, store), Review()
+    stored = reader.results(run_id("again"), stage.tasks)
+    rows = list(stage.rows(Run(run_id("again"), "again", None), stored, reader))
+    v1_row = next(r.values for r in rows if r.values[3] == "v1")
+    assert v1_row[9] == "ANSWERED (searched again)" and "second search" in v1_row[8] and RULE[:40] in v1_row[8]
+
+
+def test_a_retry_after_the_second_search_doesnt_search_or_read_again(running, store):
+    ref, guidance, model = _again(running, store, model=Reread(busy_on=2))  # the second reading is busy once
+    _, handle = submit(make_request("again-busy"), release_manifest_ref=ref)
+    assert handle.get_result() == "COVERAGE_READY"
+    assert sorted(guidance.asked) == [("c1", False), ("c1", True), ("c2", False)]
+    assert len(model.client.requests) == 3  # the first reading once, the second twice
+    _, _, attempts, _, _ = _read(running, store, "again-busy")
+    assert attempts.pop("coverage.c1") == ["COMMITTED", "COMMITTED"]
+    assert all(a == ["COMMITTED"] for a in attempts.values())
+
+
+def test_a_phase_l_run_keeps_one_round(running, store):
+    ref, guidance, model = _again(running, store, version="cover-1")
+    _, handle = submit(make_request("once"), release_manifest_ref=ref)
+    assert handle.get_result() == "COVERAGE_READY"
+    _, commits, _, _, load = _read(running, store, "once")
+    assert sorted(guidance.asked) == [("c1", False), ("c2", False)] and len(model.client.requests) == 1
+    assert "plan.revision" not in commits and load(COVERAGE.logical_task_id, CoverageReport).plan_revision == 0
+    assert commits[COVERAGE.logical_task_id].program_version == "cover-1"

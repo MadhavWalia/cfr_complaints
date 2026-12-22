@@ -19,8 +19,8 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 from cfr_v2.contracts import (
@@ -33,6 +33,7 @@ from cfr_v2.contracts import (
     ExecutionPlan,
     PlanningResult,
     ReleaseManifest,
+    RevisedPlan,
     TaskKind,
     TaskNode,
     TaskResult,
@@ -148,9 +149,26 @@ def _judge(
     committed: Mapping[tuple[str, str, str, int], str],
     saved: Mapping[str, Any],
 ) -> None:
-    """C08: the plan's coverage tasks, then the report, which finishes the run."""
+    """C08: the plan's coverage tasks, the second search when its version has one, then the report, which
+    finishes the run."""
     assert rt.retrieval is not None and rt.retrieval.coverage is not None
     started = time.perf_counter()
+
+    async def search_again(revised: RevisedPlan, plan_ref: str) -> tuple[EvidenceIndex, list[tuple[Retrieved, str]]]:
+        """The revision's added retrievals, run as any other, at its revision (LDR-0064)."""
+        again = _Executor(
+            rt,
+            retrieval.run_id,
+            plan_ref,
+            revised.plan,
+            retrieval.manifest,
+            committed,
+            saved,
+            only=revised.revision.added_node_ids,
+        )
+        index = await again.run()
+        return index, [(replace(r, second_search=True), ref) for r, ref in again.retrieved]
+
     executor = CoverageExecutor(
         rt,
         rt.retrieval.coverage,
@@ -162,13 +180,14 @@ def _judge(
         committed=committed,
         saved=saved,
         concurrency=rt.retrieval.settings.node_concurrency,
+        search_again=search_again,
     )
     with rt.db.transaction() as tx:
         CaseStateRepository(tx).record_state(retrieval.run_id, COVERAGE.state)
     with span(
         "stage.c08.coverage",
         stage=COVERAGE.logical_task_id,
-        program_version=COVERAGE.program_version,
+        program_version=executor.version,
         case_run_id=retrieval.run_id,
     ) as stage_span:
         try:
@@ -201,14 +220,16 @@ class _Executor:
         manifest: ReleaseManifest,
         committed: Mapping[tuple[str, str, str, int], str],
         saved: Mapping[str, Any],
+        *,
+        only: Collection[str] | None = None,  # these retrievals of the plan, not all: a revision's added ones
     ) -> None:
-        self.rt, self.run_id, self.plan_ref, self.plan = rt, run_id, plan_ref, plan
+        self.rt, self.run_id, self.plan_ref, self.plan, self.manifest = rt, run_id, plan_ref, plan, manifest
         self.committed, self.saved = committed, saved
         self.context = RetrievalContext(run_id, manifest)
         self.pins = {pin: getattr(manifest, pin) for pin in STORE_PINS}
         by_id = {n.node_id: n for n in plan.nodes}
         order = plan.topological_order() or ()  # the contract refuses a plan with a cycle
-        self.nodes = [by_id[i] for i in order if by_id[i].kind is TaskKind.RETRIEVAL]
+        self.nodes = [by_id[i] for i in order if by_id[i].kind is TaskKind.RETRIEVAL and (only is None or i in only)]
         self._found: dict[str, tuple[Retrieved, str]] = {}  # each node and its result, for C08
         index_hash = canonical_hash({"plan_ref": plan_ref, "pins": self.pins})
         self.index_key = (RETRIEVAL.logical_task_id, index_hash, RETRIEVAL.program_version, plan.revision)

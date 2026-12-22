@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from cfr_v2.contracts import QUOTES_MAX
 
 COVER_PROGRAM_ID = "c08.coverage"
-COVER_VERSION = "cover-1"  # bump on any change to the instructions, fields, inputs, checks or rules
+COVER_VERSION = "cover-2"  # bump on any change to the instructions, fields, inputs, checks or rules; cover-2: the second search (LDR-0064)
 VERDICTS = ("ANSWERS", "PARTLY", "NO")
 
 INSTRUCTIONS = f"""Decide which of an investigator's questions are answered by the guidance a search found. You receive the questions, each with what would settle it, and sections of American Express procedures and help articles. A search always returns its closest sections, so many of them, or all, may have nothing to do with a question. You also receive the customer's claim and when it happened, only so that you understand the questions.

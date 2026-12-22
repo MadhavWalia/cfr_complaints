@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from cfr_v2.evaluation import STAGES
 from cfr_v2.evaluation.coverage import RIGHT, SHOULD, Coverage
 from tests.unit.evaluation.fakes import FakeReader, find, results, run
@@ -48,6 +50,9 @@ COVERAGE = [
 class Reader(FakeReader):
     def evidence(self, results):
         return EVIDENCE
+
+    def judged_on(self, results):
+        return results.get("c07.retrieval"), self.evidence(results)
 
     def coverage(self, results):
         return COVERAGE
@@ -144,3 +149,73 @@ def test_an_answer_c08_couldnt_find_out_is_counted_as_missed(roundtrip):
     trip.answer("points", {2: {RIGHT: "N", SHOULD: "ANSWERED"}})
     judged = {row[0]: row[1] for row in find(trip.score(), "Judgements")}
     assert judged["Wrongly missing: the reviewer says ANSWERED, C08 doesn't"] == 1.0
+
+
+def test_a_point_searched_again_shows_the_new_sections_last_once_each(roundtrip):
+    """LDR-0064: the report's own index holds the second search; a section both searches found is shown once."""
+    again = "retrieve.c1.documents.chc.again"
+    index = {"entries": [*INDEX["entries"], {**INDEX["entries"][0], "node_id": again, "result_ref": "sha256:y"}]}
+    new = {"service_id": "documents.chc", "source_sha256": H, "section_index": 12, "part": 1}
+    evidence = EVIDENCE | {
+        again: {
+            "status": "ANSWERED",
+            "passages": [
+                _passage("v2", 1, url="https://help.example.com/three", text="Finch Card holds last ten days.", **new),
+                _passage("v2", 2, url="https://help.example.com/two", service_id="documents.chc", source_sha256=H, section_index=9, part=1),
+            ],
+        }
+    }  # fmt: skip
+    sources = [
+        {"node_id": "retrieve.c1.documents.chc", "service_id": "documents.chc", "reason": None},
+        {"node_id": again, "service_id": "documents.chc", "reason": None, "second_search": True},
+    ]
+    covered = [{"claim_id": "c1", "points": [_covered("v2", "ANSWERED", sources=sources, quotes=[{"section": new, "text": "Finch Card holds last ten days"}])]}]  # fmt: skip
+
+    class Again(Reader):
+        def judged_on(self, results):
+            return index, evidence
+
+        def coverage(self, results):
+            return covered
+
+    parsed = {
+        "c02.pass2": PASS2,
+        "c05.verification": VERIFICATION,
+        "c07.retrieval": INDEX,
+        "c08.coverage": {"claims": []},
+    }
+    trip = roundtrip(Coverage())
+    trip.export(list(Coverage().rows(run(), results(**parsed), Again())))
+    (row,) = trip.rows("points")
+    assert row["C08 says"] == "ANSWERED (searched again)"
+    found = row["Sections found"]
+    assert found.count("help.example.com/two") == 1  # found by both searches: once, as the first's
+    assert found.index("help.example.com/two") < found.index("help.example.com/three")
+    assert "[documents.chc · second search]" in found and found.count("second search") == 1
+
+
+def test_the_index_c08_judged_on_is_the_reports_after_a_second_search(monkeypatch):
+    import cfr_v2.evaluation.source as module
+    from cfr_v2.results import NotShown
+
+    second = {"entries": [], "plan_revision": 1}
+
+    class Inner:
+        def result(self, run, ref):
+            if ref != "sha256:second":
+                raise NotShown(ref)
+            return b"{}"
+
+        def evidence(self, run, index):
+            return {"node": {"status": "ANSWERED"}} if index == second else {"first": {}}
+
+    monkeypatch.setattr(module, "parse_result", lambda raw: second)
+    source = module.Reader.__new__(module.Reader)
+    source.reader = Inner()
+    first = results(**{"c07.retrieval": INDEX, "c08.coverage": {"index_ref": "sha256:0"}})
+    assert source.judged_on(first) == (INDEX, {"first": {}})  # the report names C07's own index
+    later = results(**{"c07.retrieval": INDEX, "c08.coverage": {"index_ref": "sha256:second"}})
+    assert source.judged_on(later) == (second, {"node": {"status": "ANSWERED"}})
+    unread = results(**{"c07.retrieval": INDEX, "c08.coverage": {"index_ref": "sha256:gone"}})
+    with pytest.raises(module.UnreadableEvidenceError):
+        source.judged_on(unread)

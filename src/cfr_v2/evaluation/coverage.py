@@ -42,12 +42,14 @@ def coverage_rows(
     names = {c.get("claim_id"): f"C{i}: {c.get('statement', '')}" for i, c in enumerate(ordered_claims(pass2), 1)}
     verticals = {c.get("claim_id"): c.get("vertical_id") or "" for c in verification.get("claims") or ()}
     points = {p.get("point_id"): p for p in verification.get("points") or () if isinstance(p, Mapping)}
-    found: dict[str, list[Mapping[str, Any]]] = {}
+    # Each point's sections, once each: the first search's come first in the index, so a section both searches
+    # found counts as the first's
+    found: dict[str, dict[tuple[Any, ...], tuple[Mapping[str, Any], str]]] = {}
     sections: dict[tuple[Any, ...], Mapping[str, Any]] = {}
     for entry in index.get("entries") or ():
         result = evidence.get(entry.get("node_id"))
         for passage in (result or {}).get("passages") or () if isinstance(result, Mapping) else ():
-            found.setdefault(passage.get("point_id"), []).append(passage)
+            found.setdefault(passage.get("point_id"), {}).setdefault(_key(passage), (passage, entry.get("node_id")))
             sections.setdefault(_key(passage), passage)
     for result in coverage:
         claim_id = result.get("claim_id")
@@ -56,7 +58,11 @@ def coverage_rows(
                 continue  # only records could answer it: nothing was read
             point_id = covered.get("point_id")
             point = points.get(point_id) or {}
-            read = sorted(found.get(point_id) or (), key=lambda p: (p.get("service_id") or "", p.get("rank") or 0))
+            again = {s.get("node_id") for s in covered.get("sources") or () if s.get("second_search")}
+            read = sorted(
+                (found.get(point_id) or {}).values(),
+                key=lambda f: (f[1] in again, f[0].get("service_id") or "", f[0].get("rank") or 0),
+            )
             yield Row(
                 POINTS,
                 (
@@ -69,8 +75,9 @@ def coverage_rows(
                     point.get("question") or "",
                     point.get("expected_evidence") or "",
                     "\n\n".join(
-                        f"{n}. {cited(p)} [{p.get('service_id', '')}]\n{excerpt(p.get('text', ''), SECTION_CHARS)}"
-                        for n, p in enumerate(read, start=1)
+                        f"{n}. {cited(p)} [{p.get('service_id', '')}{' · second search' if node in again else ''}]\n"
+                        f"{excerpt(p.get('text', ''), SECTION_CHARS)}"
+                        for n, (p, node) in enumerate(read, start=1)
                     ),
                     _said(covered),
                     "\n\n".join(_quoted(q, sections) for q in covered.get("quotes") or ()),
@@ -92,6 +99,8 @@ def _said(covered: Mapping[str, Any]) -> str:
     extra = [reason] if reason else []
     if covered.get("sources_disagree"):
         extra.append("sources disagree")
+    if any(s.get("second_search") for s in covered.get("sources") or ()):
+        extra.append("searched again")
     return f"{outcome} ({', '.join(extra)})" if extra else outcome
 
 
@@ -126,8 +135,9 @@ class Coverage:
                         "Sections found",
                         90,
                         wrap=True,
-                        note="Every section the searches found for this point, best first: where it is from, then its "
-                        f"first {SECTION_CHARS:,} characters. C08 read these, and those found for the claim's other points",
+                        note="Every section the searches found for this point, best first, the second search's last: where "
+                        f"it is from, then its first {SECTION_CHARS:,} characters. C08 read these, and those found for the "
+                        "claim's other points",
                     ),
                     Column(
                         "C08 says",
@@ -171,9 +181,8 @@ class Coverage:
         if not all(isinstance(r, Mapping) for r in (pass2, verification, index, report)):
             return
         stamped = stamp(run, results, self.task)
-        yield from coverage_rows(
-            run, pass2, verification, index, reader.evidence(results), reader.coverage(results), stamped
-        )
+        index, evidence = reader.judged_on(results)
+        yield from coverage_rows(run, pass2, verification, index, evidence, reader.coverage(results), stamped)
 
     def score(self, review: Review) -> Report:
         rows = review.rows[POINTS]

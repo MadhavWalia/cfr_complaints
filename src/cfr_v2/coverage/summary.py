@@ -1,7 +1,7 @@
 """How C08 judged a release's cases, in counts only: safe to share, as nothing in it is a case's.
 
 What a trial needs before anything else is built on C08: how often the guidance answered, how often
-an answer couldn't be shown, why points stay open, and how many second searches step 5 would make.
+an answer couldn't be shown, why points stay open, and what the second search (step 5) does or would do.
 """
 
 from __future__ import annotations
@@ -12,23 +12,13 @@ from dataclasses import dataclass, field
 
 from cfr_v2.contracts import CoverageReport, CoverageResult, PointCoverage, PointOutcome, PointPriority
 
-SECOND_SEARCHES_PER_CASE = 3  # LDR-0062 §5
+from .again import SECOND_SEARCHES_PER_CASE, qualifies
 
 
 def kind_of(point: PointCoverage) -> str:
     """Guidance, records, or both, by the services asked."""
     guidance = {s.is_guidance for s in point.sources}
     return "both" if len(guidance) == 2 else "guidance" if True in guidance else "records"
-
-
-def would_search_again(point: PointCoverage) -> bool:
-    """An essential guidance point that fell short, and wasn't searched again yet: step 5's trigger."""
-    return (
-        point.priority is PointPriority.CORE
-        and kind_of(point) == "guidance"
-        and point.outcome in (PointOutcome.NOT_FOUND, PointOutcome.PARTIAL)
-        and not point.searched_again
-    )
 
 
 @dataclass
@@ -46,6 +36,7 @@ class Tally:
     disagree: int = 0
     follow_ups: int = 0
     second_searches: int = 0
+    searched_again: Counter[str] = field(default_factory=Counter)  # the outcomes of points step 5 searched again
     over_limit: int = 0  # cases where more than the limit would qualify
 
 
@@ -68,7 +59,9 @@ def tally(cases: Iterable[tuple[CoverageReport, Sequence[CoverageResult]]]) -> T
             t.conditions += bool(point.applies_when)
             t.disagree += point.sources_disagree
             t.follow_ups += point.follow_up is not None
-            searches += would_search_again(point)
+            searches += qualifies(point)
+            if point.searched_again:
+                t.searched_again[point.outcome.value] += 1
         t.second_searches += min(searches, SECOND_SEARCHES_PER_CASE)
         t.over_limit += searches > SECOND_SEARCHES_PER_CASE
     return t
@@ -106,7 +99,13 @@ def lines(t: Tally) -> list[str]:
     )
     per_case = f" ({t.second_searches / t.runs:.1f} a case)" if t.runs else ""
     out.append(
-        f"step 5 would search again {t.second_searches:,} times{per_case};"
+        f"qualify for a second search, not yet searched again: {t.second_searches:,}{per_case};"
         f" {t.over_limit:,} cases have more than {SECOND_SEARCHES_PER_CASE} that qualify"
     )
+    if t.searched_again:
+        searched = sum(t.searched_again.values())
+        out.append(
+            f"searched again: {searched:,} points, now "
+            + ", ".join(f"{o} {share(t.searched_again[o], searched)}" for o in PointOutcome if t.searched_again[o])
+        )
     return out

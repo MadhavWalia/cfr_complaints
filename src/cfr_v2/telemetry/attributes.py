@@ -86,6 +86,11 @@ SPAN_ATTRIBUTES: frozenset[str] = frozenset(
         "asked_again",
         "not_verified",
         "answered",
+        "chosen",  # step 5 (LDR-0064): points searched again, the searches, those with new sections, and what changed
+        "searches",
+        "with_new_sections",
+        "improved",
+        "unchanged",
         # C03 selection (counts and statuses only)
         "selection_status",
         "candidates",
